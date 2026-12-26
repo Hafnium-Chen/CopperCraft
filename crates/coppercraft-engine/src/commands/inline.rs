@@ -3,20 +3,72 @@
 //! commands given `inline: true` cut; without it they say in `warnings` that the part is shorted.
 
 use super::break_wire::leave_pieces;
-use super::sheet_mut;
 use crate::{Result, Sel, Session};
 use coppercraft_model::contact::{CONTACT_REACH, ROUNDING, terminals};
-use coppercraft_model::geom::{Point, distance_to_segment};
+use coppercraft_model::geom::{Point, Rect, RectGrid, distance_to_segment};
 use coppercraft_model::{Id, Project, sch};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-/// The two pin ends of a part that has two pins and no more, when both can join a wire.
+/// The two pin ends of a part that goes in line with a wire: it has two pins and no more, both can
+/// join a wire, and they point away from each other. The pins of a header or connector point the
+/// same way, and a wire down them is meant to join them.
 fn two_pins(item: &sch::Item) -> Option<(Point, Point)> {
     let sch::Kind::Component(c) = &item.kind else { return None };
-    match terminals(item)[..] {
-        [a, b] if a != b && c.symbol.pins.len() == 2 && c.part_count <= 1 => Some((a, b)),
-        _ => None,
+    let [p, q] = &c.symbol.pins[..] else { return None };
+    let [a, b] = terminals(item)[..] else { return None };
+    let across = p.hot() - q.hot();
+    let along = |angle: f64| {
+        let (sin, cos) = angle.to_radians().sin_cos();
+        (across.x as f64 * cos + across.y as f64 * sin) / p.hot().distance(q.hot())
+    };
+    (a != b && c.part_count <= 1 && along(p.angle) > 0.99 && along(q.angle) < -0.99).then_some((a, b))
+}
+
+/// A two-pin part and what the sheet has near it.
+struct Part {
+    id: Id,
+    name: String,
+    a: Point,
+    b: Point,
+    /// The wires with a segment near the pins or between them.
+    wires: Vec<Id>,
+    /// Something that is not a wire joins between the pins.
+    joined: bool,
+    /// A No ERC mark between the pins: the wire is there on purpose.
+    marked: bool,
+}
+
+impl Part {
+    fn of(item: &sch::Item) -> Option<Part> {
+        let ((a, b), sch::Kind::Component(c)) = (two_pins(item)?, &item.kind) else { return None };
+        Some(Part { id: item.id, name: c.designator.clone(), a, b, wires: vec![], joined: false, marked: false })
+    }
+
+    fn bounds(&self) -> Rect {
+        Rect::new(self.a, self.b).inflate(CONTACT_REACH as i64 + 1)
+    }
+
+    fn between(&self, p: Point) -> bool {
+        distance_to_segment(p, self.a, self.b) <= CONTACT_REACH && p.distance(self.a).min(p.distance(self.b)) > CONTACT_REACH
+    }
+
+    /// Whether `lines` together run straight from pin to pin, end to end or over each other.
+    fn shorted(&self, lines: &[(Id, &[Point])]) -> bool {
+        let (d, length) = (self.b - self.a, self.a.distance(self.b));
+        // How far along from pin to pin a point is, and how far to the side.
+        let place = |p: Point| ((p - self.a).dot(d) as f64 / length, d.cross(p - self.a) as f64 / length);
+        let mut runs: Vec<(f64, f64)> = vec![];
+        for w in lines.iter().flat_map(|l| l.1.windows(2)) {
+            let (mut p, mut q) = (place(w[0]), place(w[1]));
+            if p.0 > q.0 { std::mem::swap(&mut p, &mut q) }
+            let (from, to) = (p.0.max(0.0), q.0.min(length));
+            let side = |t: f64| p.1 + (q.1 - p.1) * (t - p.0) / (q.0 - p.0);
+            if to > from && side(from).abs() <= ROUNDING && side(to).abs() <= ROUNDING { runs.push((from, to)) }
+        }
+        runs.sort_by(|m, n| m.0.total_cmp(&n.0));
+        let end = runs.iter().fold(0.0, |end: f64, r| if r.0 <= end + ROUNDING { end.max(r.1) } else { end });
+        end >= length - ROUNDING
     }
 }
 
@@ -48,67 +100,140 @@ fn without_run(points: &[Point], a: Point, b: Point) -> Vec<[Vec<Point>; 2]> {
     out
 }
 
-/// The wire to cut for the part `id`, by index, and the pieces to leave of it: the one wire that
-/// runs straight from pin to pin, one of `wires`, with nothing else joined to it between them.
-fn cut_for(sheet: &sch::Sheet, id: Id, wires: &HashSet<Id>) -> Option<(usize, [Vec<Point>; 2])> {
-    let (a, b) = two_pins(sheet.items.iter().find(|i| i.id == id)?)?;
-    let mut found = None;
-    for (ii, item) in sheet.items.iter().enumerate() {
-        let sch::Kind::Wire { points, .. } = &item.kind else { continue };
-        for left in without_run(points, a, b) {
-            // A second wire, or a second pass of this one, would still join the pins.
-            if found.replace((ii, left)).is_some() { return None }
-        }
-    }
-    let (ii, left) = found.filter(|f| wires.contains(&sheet.items[f.0].id))?;
-    let sch::Kind::Wire { points: cut, .. } = &sheet.items[ii].kind else { return None };
-    let between = |p: &Point| distance_to_segment(*p, a, b) <= CONTACT_REACH && p.distance(a).min(p.distance(b)) > CONTACT_REACH;
-    let joined = sheet.items.iter().enumerate().any(|(jj, item)| match &item.kind {
-        _ if jj == ii || item.id == id => false,
-        // A wire joins by its ends, and by a corner on a corner; one that only crosses does not.
-        sch::Kind::Wire { points, .. } => [points.first(), points.last()].into_iter().flatten().any(between) || points.iter().any(|p| between(p) && cut.iter().any(|c| c.distance(*p) <= ROUNDING)),
-        sch::Kind::Junction { at } => between(at),
-        sch::Kind::BusEntry { a, b } => between(a) || between(b),
-        _ => terminals(item).iter().any(between),
-    });
-    (!joined).then_some((ii, left))
+#[cfg(test)]
+thread_local! {
+    /// How many things the search has looked at, for the test that it does not grow with the parts.
+    static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Cut the wire under each of `parts` on sheet `si`, or with `inline` false only warn of it. What
-/// was done goes into the command's reply `out`.
-fn cut(s: &mut Session, si: usize, parts: &[Id], wires: &mut HashSet<Id>, inline: bool, out: &mut Value) -> Result<()> {
+fn look<T>(thing: T) -> T {
+    #[cfg(test)]
+    LOOKED.set(LOOKED.get() + 1);
+    thing
+}
+
+/// Fill in what is near each of `parts`, in one pass over the sheet, and return the index of every
+/// wire that is near one.
+fn survey(sheet: &sch::Sheet, parts: &mut [Part]) -> HashMap<Id, usize> {
+    let grid = RectGrid::from_entries(10_160_000, parts.iter().enumerate().map(|(k, p)| (k, p.bounds())).collect());
+    let mut index = HashMap::new();
+    for (ii, item) in sheet.items.iter().map(look).enumerate() {
+        let points = match &item.kind {
+            sch::Kind::Wire { points, .. } => {
+                for w in points.windows(2) {
+                    grid.any_candidate(Rect::new(w[0], w[1]), |k, _| {
+                        if parts[k].wires.last() != Some(&item.id) { parts[k].wires.push(item.id) }
+                        index.insert(item.id, ii);
+                        false
+                    });
+                }
+                continue;
+            }
+            sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => vec![*at],
+            sch::Kind::BusEntry { a, b } => vec![*a, *b],
+            _ => terminals(item),
+        };
+        for p in points {
+            for k in grid.candidates_at(p) {
+                let part = &mut parts[k];
+                if part.id == item.id || !part.between(p) { continue }
+                if matches!(item.kind, sch::Kind::NoErc { .. }) { part.marked = true } else { part.joined = true }
+            }
+        }
+    }
+    index
+}
+
+/// The points of those of `wires` that are on the sheet.
+fn lines<'a>(sheet: &'a sch::Sheet, index: &HashMap<Id, usize>, wires: &[Id]) -> Vec<(Id, &'a [Point])> {
+    wires.iter().map(look).filter_map(|w| match &sheet.items[*index.get(w)?].kind {
+        sch::Kind::Wire { points, .. } => Some((*w, points.as_slice())),
+        _ => None,
+    }).collect()
+}
+
+/// The wire to cut for `part`, and the pieces to leave of it: the one of `lines` that runs straight
+/// from pin to pin, with nothing else joined to it between them.
+fn cut_for(part: &Part, lines: &[(Id, &[Point])]) -> Option<(Id, [Vec<Point>; 2])> {
+    let mut runs = lines.iter().flat_map(|(id, points)| without_run(points, part.a, part.b).into_iter().map(move |left| (*id, *points, left)));
+    // A second wire, or a second pass of this one, would still join the pins.
+    let (Some((wire, cut, left)), None) = (runs.next(), runs.next()) else { return None };
+    // A wire joins by its ends, and by a corner on a corner; one that only crosses does not.
+    let joins = |points: &[Point]| [points.first(), points.last()].into_iter().flatten().any(|p| part.between(*p)) || points.iter().any(|p| part.between(*p) && cut.iter().any(|c| c.distance(*p) <= ROUNDING));
+    let joined = part.joined || part.marked || lines.iter().any(|(id, points)| *id != wire && joins(points));
+    (!joined).then_some((wire, left))
+}
+
+/// Cut the wire under each of `parts` on sheet `si`, or with `inline` false only warn of it. Only
+/// `wires` are cut, and a wire drawn to a pin of the part itself is not (see `meant`). What was
+/// done goes into the command's reply `out`.
+fn cut(s: &mut Session, si: usize, mut parts: Vec<Part>, mut index: HashMap<Id, usize>, mut wires: HashSet<Id>, meant: impl Fn(&Part, &[Vec<Point>; 2]) -> bool, inline: bool, out: &mut Value) {
     let mut add = |key: &str, v: Value| match out[key].as_array_mut() {
         Some(list) => list.push(v),
         None => out[key] = json!([v]),
     };
-    for &id in parts {
-        let sheet = sheet_mut(s, si)?;
-        let Some((ii, left)) = cut_for(sheet, id, wires) else { continue };
-        let name = sheet.items.iter().find_map(|i| if let sch::Kind::Component(c) = &i.kind { (i.id == id).then(|| c.designator.clone()) } else { None });
-        let name = name.unwrap_or_default();
-        if !inline {
-            add("warnings", json!(format!("a wire joins both pins of {name}, so the part is shorted out: undo this and run it again with `inline`: true, which takes out the wire between the pins, or cut the wire there with edit.break_wire")));
+    // As the wires were before any cut: the end that a cut leaves on the next part is not drawn to it.
+    let sheet = &s.project.sheets[si];
+    let kept: Vec<bool> = parts.iter().map(|part| lines(sheet, &index, &part.wires).iter().filter(|l| wires.contains(&l.0)).any(|l| without_run(l.1, part.a, part.b).iter().any(|left| meant(part, left)))).collect();
+    for k in 0..parts.len() {
+        let part = &parts[k];
+        let near = lines(&s.project.sheets[si], &index, &part.wires);
+        let found = cut_for(part, &near).filter(|f| wires.contains(&f.0) && !kept[k]);
+        let Some((wire, left)) = found.filter(|_| inline) else {
+            // Wires that came with the part are as they were; a No ERC mark says it is meant.
+            if !part.marked && near.iter().any(|l| wires.contains(&l.0)) && part.shorted(&near) {
+                let name = &part.name;
+                let fix = if !inline && !kept[k] && cut_for(part, &near).is_some() {
+                    "undo this and run it again with `inline`: true, which takes out the wire between the pins, or cut the wire there with edit.break_wire"
+                } else {
+                    "if that is not meant, move the part, or take out what joins its pins (edit.break_wire cuts a wire)"
+                };
+                add("shorted", json!(name));
+                add("warnings", json!(format!("a wire joins both pins of {name}, so the part is shorted out: {fix}")));
+            }
             continue;
-        }
-        let wire = sheet.items[ii].id;
+        };
+        let ii = index.remove(&wire).expect("the wire was found by its index");
         let ids = leave_pieces(s, si, ii, left);
-        wires.extend(ids.iter().map(|i| Id(*i)));
-        add("wires_split", json!({"sheet": si, "wire": wire.0, "part": id.0, "designator": name, "wires": ids}));
+        for v in index.values_mut().filter(|v| **v > ii) { *v = *v + ids.len() - 1 }
+        for (n, id) in ids.iter().map(|i| Id(*i)).enumerate() {
+            index.insert(id, ii + n);
+            wires.insert(id);
+        }
+        add("wires_split", json!({"sheet": si, "wire": wire.0, "part": part.id.0, "designator": part.name, "wires": ids}));
+        // The parts still to come are near one of the pieces, or no longer near the wire.
+        let pieces = lines(&s.project.sheets[si], &index, &ids.into_iter().map(Id).collect::<Vec<_>>());
+        for next in parts[k + 1..].iter_mut().filter(|p| p.wires.contains(&wire)) {
+            next.wires.retain(|w| *w != wire);
+            let bounds = next.bounds();
+            next.wires.extend(pieces.iter().filter(|l| l.1.windows(2).any(|w| Rect::new(w[0], w[1]).intersects(&bounds))).map(|l| l.0));
+        }
     }
-    Ok(())
 }
 
 /// After a command put `parts` where they are: set each in line with the wire it landed on. Only
 /// wires that are as they were in `before` count, not ones that came, moved or stretched with it.
+/// A wire from pin to pin is left, and one that starts or ends on a part that was there before:
+/// it may have been drawn to that pin, and the part moved away and back.
 pub(super) fn landed(s: &mut Session, before: &Project, parts: &[Sel], inline: bool, out: &mut Value) -> Result<()> {
-    let sheets: std::collections::BTreeSet<usize> = parts.iter().filter_map(|p| if let Sel::Sheet { sheet, .. } = p { Some(*sheet) } else { None }).collect();
-    for si in sheets {
+    let mut sheets: std::collections::BTreeMap<usize, HashSet<Id>> = Default::default();
+    for p in parts {
+        if let Sel::Sheet { sheet, id } = *p { sheets.entry(sheet).or_default().insert(Id(id)); }
+    }
+    for (si, here) in sheets {
         let (Some(old), Some(now)) = (before.sheets.get(si), s.project.sheets.get(si)) else { continue };
-        let here: Vec<Id> = parts.iter().filter_map(|p| match *p { Sel::Sheet { sheet, id } if sheet == si => Some(Id(id)), _ => None }).collect();
-        if !now.items.iter().any(|i| here.contains(&i.id) && two_pins(i).is_some()) { continue }
-        let was: std::collections::HashMap<Id, &sch::Kind> = old.items.iter().filter(|i| matches!(i.kind, sch::Kind::Wire { .. })).map(|i| (i.id, &i.kind)).collect();
-        let mut wires = now.items.iter().filter(|i| was.get(&i.id) == Some(&&i.kind)).map(|i| i.id).collect();
-        cut(s, si, &here, &mut wires, inline, out)?;
+        let mut parts: Vec<Part> = now.items.iter().map(look).filter(|i| here.contains(&i.id)).filter_map(|i| Part::of(i)).collect();
+        if parts.is_empty() { continue }
+        let index = survey(now, &mut parts);
+        if index.is_empty() { continue }
+        let mut wires = HashSet::new();
+        let mut old_parts = HashSet::new();
+        for i in old.items.iter().map(look) {
+            if here.contains(&i.id) { old_parts.insert(i.id); }
+            if index.get(&i.id).is_some_and(|ii| now.items[*ii].kind == i.kind) { wires.insert(i.id); }
+        }
+        let meant = |part: &Part, left: &[Vec<Point>; 2]| left.iter().all(Vec::is_empty) || old_parts.contains(&part.id) && left.iter().any(Vec::is_empty);
+        cut(s, si, parts, index, wires, meant, inline, out);
     }
     Ok(())
 }
@@ -116,9 +241,43 @@ pub(super) fn landed(s: &mut Session, before: &Project, parts: &[Sel], inline: b
 /// After `wire` was drawn on sheet `si`: end it at the pins of every part it runs through. A wire
 /// that starts or ends on the part itself is left, as it was drawn to that pin.
 pub(super) fn drawn(s: &mut Session, si: usize, wire: Id, inline: bool, out: &mut Value) -> Result<()> {
-    let sheet = sheet_mut(s, si)?;
+    let sheet = super::sheet_mut(s, si)?;
     let Some(sch::Kind::Wire { points, .. }) = sheet.items.iter().find(|i| i.id == wire).map(|i| &i.kind) else { return Ok(()) };
-    let through = |i: &sch::Item| two_pins(i).is_some_and(|(a, b)| without_run(points, a, b).iter().any(|left| left.iter().all(|p| !p.is_empty())));
-    let parts: Vec<Id> = sheet.items.iter().filter(|i| through(i)).map(|i| i.id).collect();
-    cut(s, si, &parts, &mut HashSet::from([wire]), inline, out)
+    let along = |part: &Part| points.windows(2).any(|w| Rect::new(w[0], w[1]).intersects(&part.bounds()));
+    let mut parts: Vec<Part> = sheet.items.iter().filter_map(|i| Part::of(i)).filter(along).collect();
+    if parts.is_empty() { return Ok(()) }
+    let index = survey(sheet, &mut parts);
+    cut(s, si, parts, index, HashSet::from([wire]), |_, left| left.iter().any(Vec::is_empty), inline, out);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every part used to read the whole sheet again, so 300 parts over a big sheet were slow to move.
+    #[test]
+    fn many_parts_read_the_sheet_once() {
+        const MIL: i64 = 25_400;
+        let (parts, rows) = (100, 1000);
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        let mut ids = vec![];
+        for k in 0..parts {
+            let at = [k * 1000 * MIL, 0];
+            let out = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": at, "designator": format!("R{}", k + 1)})).unwrap();
+            ids.push(json!({"in": "sheet", "sheet": 0, "id": out["id"]}));
+        }
+        for k in 0..rows {
+            let y = (k + 1) * 500 * MIL;
+            let kind = sch::Kind::Wire { points: vec![Point { x: -1000 * MIL, y }, Point { x: parts * 1000 * MIL, y }], style: Default::default() };
+            super::super::push_sch(&mut s, 0, kind).unwrap();
+        }
+        let items = s.project.sheets[0].items.len();
+        LOOKED.set(0);
+        let out = s.run("edit.move", json!({"items": ids, "dx": 0, "dy": 500 * MIL, "inline": true})).unwrap();
+        assert_eq!(out["wires_split"].as_array().map(Vec::len), Some(parts as usize));
+        let looked = LOOKED.get();
+        assert!(looked < 4 * items, "looked at {looked} things on a sheet of {items}");
+    }
 }

@@ -302,3 +302,91 @@ fn without_inline_nothing_is_cut_and_the_result_says_so() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(wires(&opened), wires(&s));
 }
+
+#[test]
+fn a_wire_down_the_pins_of_a_connector_is_not_cut() {
+    for part in ["HDR-1x02-2.54", "JST-PH-2", "TERM-2-5.08"] {
+        let mut s = sheet();
+        let j = s.run("sch.place.part", json!({"sheet": 0, "part": part, "at": [4000 * MIL, 3000 * MIL], "designator": "J1"})).unwrap();
+        let sch::Kind::Component(c) = &s.project.sheets[0].items[0].kind else { panic!() };
+        let pins: Vec<_> = c.symbol.pins.iter().map(|p| c.placement.apply(p.hot())).collect();
+        let x = pins[0].x / MIL;
+        assert_eq!((pins.len(), pins[1].x / MIL), (2, x), "{part}");
+        let line = vec![(x, 5000), (x, 1000)];
+        let out = s.run("sch.place.wire", json!({"sheet": 0, "points": at(&line), "inline": true})).unwrap();
+        assert!(out.get("wires_split").is_none(), "{part}");
+        for dy in [100, -100] {
+            let out = s.run("edit.move", moved(&j["id"], 0, dy)).unwrap();
+            assert!(out.get("wires_split").is_none(), "{part}");
+        }
+        assert_eq!(wires(&s), [line], "{part}");
+    }
+}
+
+#[test]
+fn moving_a_part_away_and_back_leaves_wires_drawn_to_its_pins() {
+    for p in [[(1800, 1000), (2200, 1000)], [(1800, 1000), (3000, 1000)], [(1000, 1000), (2200, 1000)]] {
+        let mut s = sheet();
+        let id = resistor(&mut s, "R1", (2000, 1000), 0, false)["id"].clone();
+        wire(&mut s, &p);
+        s.run("edit.move", moved(&id, 0, 1000)).unwrap();
+        let out = s.run("edit.move", moved(&id, 0, -1000)).unwrap();
+        assert_eq!(wires(&s), [p.to_vec()]);
+        assert_eq!(out["shorted"], json!(["R1"]), "{out}");
+    }
+}
+
+#[test]
+fn parts_side_by_side_moved_onto_a_wire_all_go_in_line() {
+    let mut s = sheet();
+    let items: Vec<Value> = [1600, 2000, 2400].iter().enumerate().map(|(k, x)| {
+        let id = resistor(&mut s, &format!("R{}", k + 1), (*x, 3000), 0, false)["id"].clone();
+        json!({"in": "sheet", "sheet": 0, "id": id})
+    }).collect();
+    wire(&mut s, &[(1000, 1000), (3000, 1000)]);
+    let out = s.run("edit.move", json!({"items": items, "dx": 0, "dy": -2000 * MIL, "inline": true})).unwrap();
+    assert_eq!(out["wires_split"].as_array().map(Vec::len), Some(3), "{out}");
+    assert_eq!(wires(&s), [vec![(1000, 1000), (1400, 1000)], vec![(2600, 1000), (3000, 1000)]]);
+}
+
+#[test]
+fn a_no_erc_mark_between_the_pins_keeps_the_wire() {
+    let mut s = sheet();
+    let line = vec![(1000, 1000), (3000, 1000)];
+    wire(&mut s, &line);
+    s.project.sheets[0].items.push(sch::Item { id: coppercraft_model::Id(900_000), origin: None, style: Default::default(), kind: sch::Kind::NoErc { at: coppercraft_model::geom::pt(2000 * MIL, 1000 * MIL), violation: None } }.into());
+    let out = resistor(&mut s, "R1", (2000, 1000), 0, true);
+    assert_eq!(wires(&s), [line]);
+    assert!(out.get("wires_split").is_none() && out.get("warnings").is_none(), "{out}");
+}
+
+#[test]
+fn two_wires_that_meet_between_the_pins_stay_and_the_result_says_shorted() {
+    let halves = [vec![(1000, 1000), (2000, 1000)], vec![(2000, 1000), (3000, 1000)]];
+    for inline in [true, false] {
+        let mut s = sheet();
+        halves.iter().for_each(|w| { wire(&mut s, w); });
+        let out = resistor(&mut s, "R1", (2000, 1000), 0, inline);
+        assert_eq!(wires(&s), halves);
+        assert_eq!(out["shorted"], json!(["R1"]), "{out}");
+        assert!(out["warnings"][0].as_str().unwrap().contains("both pins of R1"));
+        assert!(out["message"].as_str().unwrap().contains("R1 shorted out"), "{out}");
+    }
+    // With a gap between them nothing is shorted.
+    let mut s = sheet();
+    wire(&mut s, &[(1000, 1000), (1900, 1000)]);
+    wire(&mut s, &[(2100, 1000), (3000, 1000)]);
+    let out = resistor(&mut s, "R1", (2000, 1000), 0, true);
+    assert!(out.get("shorted").is_none(), "{out}");
+}
+
+#[test]
+fn a_harness_line_under_a_part_is_not_cut() {
+    let mut s = sheet();
+    let line = [coppercraft_model::geom::pt(1000 * MIL, 1000 * MIL), coppercraft_model::geom::pt(3000 * MIL, 1000 * MIL)];
+    let kind = sch::Kind::SignalHarness { points: line.to_vec(), name: "H".into() };
+    s.project.sheets[0].items.push(sch::Item { id: coppercraft_model::Id(900_000), origin: None, style: Default::default(), kind: kind.clone() }.into());
+    let out = resistor(&mut s, "R1", (2000, 1000), 0, true);
+    assert!(out.get("wires_split").is_none() && out.get("shorted").is_none(), "{out}");
+    assert_eq!(s.project.sheets[0].items[0].kind, kind);
+}
