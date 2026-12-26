@@ -43,6 +43,7 @@ mod footprint_cutout;
 mod footprints;
 mod hierarchy;
 mod hole_keepout;
+mod inline_parts;
 mod kept_import_warnings;
 mod missing_buttons;
 mod models_3d;

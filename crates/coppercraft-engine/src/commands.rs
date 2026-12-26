@@ -179,6 +179,7 @@ mod sheets;
 pub use sheets::file_name as sheet_file_name;
 mod top_sheet;
 mod break_wire;
+mod inline;
 pub use break_wire::{WireCut, cut_contacts, cut_ends, cut_pieces, wire_cut, wire_point};
 pub mod sheet_sync;
 mod select;
@@ -535,19 +536,23 @@ struct MoveArgs {
     t: Targets,
     dx: Len,
     dy: Len,
+    #[serde(default)]
+    inline: bool,
 }
 
-cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy. An embedded board array moves with all its copies; the panel's outline, rails, slots and tabs stay where they are (pcb.panel.auto lays them out again). A locked schematic part refuses to move (untick Locked in its Properties first).", edits: true,
+cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy. An embedded board array moves with all its copies; the panel's outline, rails, slots and tabs stay where they are (pcb.panel.auto lays them out again). A locked schematic part refuses to move (untick Locked in its Properties first). With `inline` true a two-pin part that lands on a wire with both pins sits in line with it, as in sch.place.part, and `wires_split` says which wire was cut.", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
         let a: MoveArgs = params("edit.move", v)?;
         let d = pt(a.dx.0, a.dy.0);
         let items = targets(s, a.t)?;
         drag::refuse_locked(s, &items)?;
-        for sel in bare::with_openings(s, items) {
+        let (before, mut out) = (s.project.clone(), json!({}));
+        for sel in bare::with_openings(s, items.clone()) {
             transform(s, sel, &|p| p + d, 0.0)?;
         }
-        Ok(json!({}))
+        inline::landed(s, &before, &items, a.inline, &mut out)?;
+        Ok(out)
     });
 
 #[derive(Deserialize)]
@@ -817,17 +822,19 @@ cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty sheet. Optional 
         Ok(json!({"sheet": s.project.sheets.len() - 1}))
     });
 
-cmd!(SCH_WIRE, "sch.place.wire", "Wire", "Place a wire through `points`. Optional `width` (Smallest, Small, Medium or Large) and `color` (#RRGGBB); a wire left at the defaults is drawn Small in the theme's wire colour.", edits: true,
+cmd!(SCH_WIRE, "sch.place.wire", "Wire", "Place a wire through `points`. Optional `width` (Smallest, Small, Medium or Large) and `color` (#RRGGBB); a wire left at the defaults is drawn Small in the theme's wire colour. With `inline` true a wire drawn right through a two-pin part along its pins stops at each pin and goes on from the other, unless something else joins it between them; `wires_split` says at which parts and the ids of the pieces. Without it the wire runs across the part and `warnings` says the part is shorted out.", edits: true,
     example: json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["1500mil", "1000mil"]]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, points: Vec<P>, width: Option<Value>, color: Option<Value> }
+        struct A { sheet: usize, points: Vec<P>, width: Option<Value>, color: Option<Value>, #[serde(default)] inline: bool }
         let a: A = params("sch.place.wire", v)?;
         let style = sheets::line_style(&a.width, &a.color)?;
         if a.points.len() < 2 {
             return Err(Error::Refused("a wire needs two points".into()));
         }
-        push_sch(s, a.sheet, sch::Kind::Wire { points: a.points.into_iter().map(P::pt).collect(), style })
+        let mut out = push_sch(s, a.sheet, sch::Kind::Wire { points: a.points.into_iter().map(P::pt).collect(), style })?;
+        if let Some(id) = out["id"].as_u64() { inline::drawn(s, a.sheet, Id(id), a.inline, &mut out)? }
+        Ok(out)
     });
 
 cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `text` names the net of the wire or pin end at `at`. `angle` (0, 90, 180 or 270, counter-clockwise) points the label away from that end: 0 reads to the right, 180 suits a pin on a part's left side and still reads left to right, ending at `at`. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`. `justify` says which point of the text sits on `at`: \"bottom_left\" (the default), \"bottom_centre\", \"middle_left\", \"top_right\" and so on. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`. The bar is drawn over the text; the net keeps the name as typed, so spell it the same way everywhere.", edits: true,

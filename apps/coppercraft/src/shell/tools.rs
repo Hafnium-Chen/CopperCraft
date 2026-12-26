@@ -366,7 +366,7 @@ impl Shell {
             Tool::Wire { points, .. } => {
                 let points = tidy(&points);
                 if let (Some(sheet), true) = (self.sheet_index(), points.len() >= 2) {
-                    let mut p = json!({"sheet": sheet, "points": xy(&points)});
+                    let mut p = json!({"sheet": sheet, "points": xy(&points), "inline": true});
                     if self.opts.wire_width != "Small" { p["width"] = json!(self.opts.wire_width); }
                     if !self.opts.wire_color.trim().is_empty() { p["color"] = json!(self.opts.wire_color.trim()); }
                     self.engine("sch.place.wire", p);
@@ -523,7 +523,7 @@ impl Shell {
             Tool::PlacePart { part, rotation } => {
                 // The pins, not the origin, land on the grid; X and Y mirror in place.
                 let pl = self.sch_part_placement(&part, rotation, at);
-                let p = json!({"sheet": sheet, "part": part, "at": [pl.at.x, pl.at.y], "rotation": pl.rotation, "mirror": pl.mirror, "value": self.pn_place_value(), "designator": self.pn_place_designator()});
+                let p = json!({"sheet": sheet, "part": part, "at": [pl.at.x, pl.at.y], "rotation": pl.rotation, "mirror": pl.mirror, "value": self.pn_place_value(), "designator": self.pn_place_designator(), "inline": true});
                 if self.engine("sch.place.part", p).is_some() {
                     self.pn_placed();
                 }
@@ -837,8 +837,8 @@ impl Shell {
             },
             Some(l) => self.move_texts(l, d),
             // A plain move leaves the wires behind; Ctrl+drag and Move > Drag keep them on.
-            None if self.kind() == DocKind::Schematic && !self.ssnap.keep => ("edit.move", json!({"dx": d.x, "dy": d.y})),
-            None if self.kind() == DocKind::Schematic => ("sch.drag", json!({"dx": d.x, "dy": d.y})),
+            None if self.kind() == DocKind::Schematic && !self.ssnap.keep => ("edit.move", json!({"dx": d.x, "dy": d.y, "inline": true})),
+            None if self.kind() == DocKind::Schematic => ("sch.drag", json!({"dx": d.x, "dy": d.y, "inline": true})),
             // Push Obstacles (Shift+R) also pushes other nets' copper aside while dragging.
             None => ("pcb.drag", json!({"dx": d.x, "dy": d.y, "mode": super::live_route::MODES[self.opts.route_mode as usize % 4].1})),
         }
@@ -1406,6 +1406,44 @@ mod tests {
         assert!(shell.opts.search_focus);
         shell.pick_part("RES-0603".into());
         assert!(matches!(shell.tool, Tool::PlacePart { .. }));
+    }
+
+    /// #128: a resistor put down or dropped on a wire sits in line with it, and one undo puts
+    /// the wire back. A wire drawn through a resistor stops at its pins the same way.
+    #[test]
+    fn a_resistor_lands_in_line_with_the_wire_under_it() {
+        use coppercraft_model::{geom::mil, sch};
+        let at = |x: f64, y: f64| pt(mil(x), mil(y));
+        let wires = |s: &Shell| s.session.project.sheets[0].items.iter().filter(|i| matches!(i.kind, sch::Kind::Wire { .. })).count();
+        let parts = |s: &Shell| s.session.project.sheets[0].items.iter().filter(|i| matches!(i.kind, sch::Kind::Component(_))).count();
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        let line = |y: f64| json!({"sheet": 0, "points": [[mil(1000.0), mil(y)], [mil(4000.0), mil(y)]]});
+        s.session.run("sch.place.wire", line(3000.0)).unwrap();
+        // Put down.
+        s.tool = Tool::PlacePart { part: "RES-0603".into(), rotation: 0.0 };
+        s.tool_click(at(2500.0, 3000.0), Click::Left, mil(5.0));
+        assert_eq!((parts(&s), wires(&s)), (1, 2));
+        s.dispatch("edit.undo");
+        assert_eq!((parts(&s), wires(&s)), (0, 1), "one undo step");
+        // Dropped, with its wires left behind and with them kept on.
+        let id = s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [mil(2500.0), mil(2000.0)]})).unwrap()["id"].as_u64().unwrap();
+        s.tool = Tool::Select;
+        for keep in [false, true] {
+            s.ssnap.keep = keep;
+            s.session.run("edit.select", json!({"items": [Sel::Sheet { sheet: 0, id }]})).unwrap();
+            s.drag_begin(at(2500.0, 2000.0), mil(5.0));
+            s.drag_end(at(2500.0, 3000.0));
+            assert_eq!(wires(&s), 2, "keep {keep}");
+            s.dispatch("edit.undo");
+            assert_eq!(wires(&s), 1, "keep {keep}");
+        }
+        // Drawn through it.
+        s.tool = Tool::Wire { points: vec![at(1000.0, 2000.0), at(4000.0, 2000.0)] };
+        s.finish();
+        assert_eq!(wires(&s), 3);
+        s.dispatch("edit.undo");
+        assert_eq!(wires(&s), 1);
     }
 
     /// #791: a part that starts off the grid lands on it, where the preview showed it; the rest of
