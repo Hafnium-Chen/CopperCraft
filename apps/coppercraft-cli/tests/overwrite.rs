@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
-fn cli(args: &[&str]) -> (bool, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_coppercraft-cli")).args(args).output().unwrap();
-    (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+/// What the command says, with a home folder of the test's own.
+fn cli_in(home: &Path, args: &[&str]) -> (bool, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_coppercraft-cli")).args(args).env("HOME", home).env("APPDATA", home).env("XDG_DATA_HOME", home).output().unwrap();
+    (out.status.success(), [out.stderr, out.stdout].map(|t| String::from_utf8_lossy(&t).into_owned()).concat())
 }
 
 fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
@@ -19,6 +20,7 @@ fn another_project_is_replaced_only_with_overwrite() {
     let dir = std::env::temp_dir().join(format!("coppercraft-cli-overwrite-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).unwrap();
+    let cli = |args: &[&str]| cli_in(&dir.join("home"), args);
     let path = |p: &str| dir.join(p).to_string_lossy().into_owned();
     let theirs = path("theirs/one.ccprj");
     let sheet = |name: &str| json!({"name": name}).to_string();
@@ -53,6 +55,11 @@ fn another_project_is_replaced_only_with_overwrite() {
         let sheets: Vec<String> = files(&dir.join("theirs")).into_keys().filter(|f| f.ends_with(".ccsch")).collect();
         assert_eq!(sheets, [now], "{args:?}");
     }
+    // The converted project does not say where its Altium files are; this computer knows.
+    assert!(!files(&dir.join("theirs")).values().any(|b| String::from_utf8_lossy(b).contains("coppercraft-cli-overwrite")));
+    let converted = std::fs::read_dir(dir.join("theirs")).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "ccprj")).unwrap();
+    let (ok, text) = cli(&["do", "project.altium_changes", "--open", &converted.to_string_lossy()]);
+    assert!(ok && text.contains(r#""state": "same""#), "{text}");
     // Saving back to the project that was opened needs no flag.
     let (ok, text) = cli(&["do", "sch.sheet.add", &sheet("More"), "--open", &theirs, "--save", &theirs]);
     assert!(ok, "{text}");

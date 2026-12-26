@@ -292,14 +292,14 @@ mod tests {
         marks.iter().map(|m| m.id.0).collect()
     }
 
-    /// GND over the whole board and +3V3 inside it, below it in the order. The +3V3 pour is selected.
-    fn covered(ctx: &egui::Context) -> (Shell, u64, u64) {
+    /// GND and VIN side by side and +3V3 across both, below them in the order. The +3V3 pour is selected.
+    fn covered(ctx: &egui::Context) -> (Shell, [u64; 2], u64) {
         let mut s = Shell::new(ctx, None);
         let mut run = |id: &str, v| s.session.run(id, v).unwrap();
         run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["40mm", "30mm"]}));
-        let mut pour = |net: &str, a: u32, b: u32| run("pcb.pour.add", json!({"board": 0, "layer": 0, "net": net, "points": [[format!("{a}mm"), format!("{a}mm")], [format!("{b}mm"), format!("{a}mm")], [format!("{b}mm"), format!("{b}mm")], [format!("{a}mm"), format!("{b}mm")]], "settings": {"remove_islands": false}}))["id"].as_u64().unwrap();
-        let (g, v) = (pour("GND", 1, 29), pour("+3V3", 10, 20));
-        run("pcb.pour.reorder", json!({"board": 0, "ids": [g, v]}));
+        let mut pour = |net: &str, x: [u32; 2], y: [u32; 2]| run("pcb.pour.add", json!({"board": 0, "layer": 0, "net": net, "points": ([(0, 0), (1, 0), (1, 1), (0, 1)].map(|(i, j)| [format!("{}mm", x[i]), format!("{}mm", y[j])])), "settings": {"remove_islands": false}}))["id"].as_u64().unwrap();
+        let (g, v) = ([pour("GND", [1, 15], [1, 29]), pour("VIN", [15, 29], [1, 29])], pour("+3V3", [10, 20], [10, 20]));
+        run("pcb.pour.reorder", json!({"board": 0, "ids": [g[0], g[1], v]}));
         run("edit.select", json!({"items": [Sel::Board { board: 0, id: v }]}));
         s.rebuild_docs();
         s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
@@ -325,8 +325,8 @@ mod tests {
         settled(&ctx, &mut s);
         let seen = panel(&ctx, &mut s, vec![]);
         let at = |t: &str| seen.iter().find(|x| x.0 == t).unwrap_or_else(|| panic!("no {t} in {seen:?}")).1;
-        at("It is enclosed by GND, which is higher in the pour order.");
-        assert_eq!(s.prop("order").as_deref(), Some("2 of 2"));
+        at("It is covered by GND and VIN, which are higher in the pour order.");
+        assert_eq!(s.prop("order").as_deref(), Some("3 of 3"));
         let fills = coppercraft_pour::fills_poured();
         for events in fake::click(at("Fix This").center()) {
             panel(&ctx, &mut s, events);
@@ -335,11 +335,18 @@ mod tests {
         while s.job_running() && start.elapsed().as_secs() < 60 {
             s.jobs_frame(&ctx);
         }
-        assert_eq!((order(&s), coppercraft_pour::fills_poured()), (vec![v, g], fills), "{:?}", s.messages.last());
+        assert_eq!((order(&s), coppercraft_pour::fills_poured()), (vec![g[0], v, g[1]], fills), "{:?}", s.messages.last());
         assert!(!panel(&ctx, &mut s, vec![]).iter().any(|t| t.0 == "Fix This"));
-        assert_eq!(s.prop("order").as_deref(), Some("1 of 2"));
+        assert_eq!(s.prop("order").as_deref(), Some("2 of 3"));
         s.dispatch("edit.undo");
-        assert_eq!(order(&s), [g, v]);
+        assert_eq!(order(&s), [g[0], g[1], v]);
+        // One of the same outline: the new pour covers the old one alone.
+        let over = s.session.run("pcb.pour.add", json!({"board": 0, "layer": 0, "net": "SIG", "points": [["10mm", "10mm"], ["20mm", "10mm"], ["20mm", "20mm"], ["10mm", "20mm"]], "settings": {"remove_islands": false}})).unwrap()["id"].as_u64().unwrap();
+        s.session.run("pcb.pour.reorder", json!({"board": 0, "ids": [over, v, g[0], g[1]]})).unwrap();
+        panel(&ctx, &mut s, vec![]);
+        settled(&ctx, &mut s);
+        let seen = panel(&ctx, &mut s, vec![]);
+        assert!(seen.iter().any(|t| t.0 == "It is enclosed by SIG, which is higher in the pour order."), "{seen:?}");
     }
 
     #[test]
@@ -347,7 +354,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut s, g, v) = covered(&ctx);
         s.set_prop("order", json!(0));
-        assert_eq!(coppercraft_pour::pour_ids(&s.session.project.boards[0]).iter().map(|i| i.0).collect::<Vec<_>>(), [v, g]);
+        assert_eq!(coppercraft_pour::pour_ids(&s.session.project.boards[0]).iter().map(|i| i.0).collect::<Vec<_>>(), [v, g[0], g[1]]);
     }
 
     #[test]
@@ -367,7 +374,7 @@ mod tests {
         let (mut s, g, v) = covered(&ctx);
         assert_eq!(ask(&ctx, &mut s).len(), 0, "a board just opened waits for nothing");
         assert_eq!(ids(&settled(&ctx, &mut s)), [v]);
-        s.session.run("pcb.pour.reorder", json!({"board": 0, "ids": [v, g]})).unwrap();
+        s.session.run("pcb.pour.reorder", json!({"board": 0, "ids": [v, g[0], g[1]]})).unwrap();
         assert_eq!(ask(&ctx, &mut s).len(), 0, "the mark is no longer certain");
         assert!(s.blocked.job.is_none(), "it waits for the edits to end");
         assert_eq!(settled(&ctx, &mut s).len(), 0);
@@ -384,7 +391,7 @@ mod tests {
         let marks = settled(&ctx, &mut s);
         let (worker, job) = Job::pair("Checking the pour order", &ctx);
         s.blocked.job = Some((s.session.project.boards[0].clone(), job));
-        s.session.run("pcb.pour.reorder", json!({"board": 0, "ids": [v, g]})).unwrap();
+        s.session.run("pcb.pour.reorder", json!({"board": 0, "ids": [v, g[0], g[1]]})).unwrap();
         ask(&ctx, &mut s);
         std::thread::sleep(super::SETTLE);
         ask(&ctx, &mut s);

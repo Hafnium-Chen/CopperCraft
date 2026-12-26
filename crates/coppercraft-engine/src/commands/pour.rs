@@ -28,6 +28,8 @@ struct SettingsArg {
     spoke_width: Option<Len>,
     air_gap: Option<Len>,
     min_width: Option<Len>,
+    /// Pieces of copper smaller than this are left out, joined to the net or not; 0 keeps them all.
+    min_island_mm2: Option<f64>,
     remove_islands: Option<bool>,
 }
 
@@ -38,6 +40,12 @@ fn apply(b: &pcb::Board, cur: &pcb::PourSettings, a: &SettingsArg) -> Result<pcb
     o.clearance = a.clearance.map(|l| l.0).or(o.clearance);
     o.edge_clearance = a.edge_clearance.map(|l| l.0).or(o.edge_clearance);
     o.min_width = a.min_width.map(|l| l.0).or(o.min_width);
+    if let Some(a) = a.min_island_mm2 {
+        if !(0.0..=1e6).contains(&a) {
+            return Err(Error::Refused(format!("min_island_mm2 {a} is not an area a piece of copper can have: give square millimetres, such as 1.6, or 0 to keep every piece")));
+        }
+        o.min_island = (a > 0.0).then_some((a * 1e12).round() as i64);
+    }
     let base = Settings::from_board(b).with_pour(cur);
     let (spokes, angle, width, gap) = match base.pads {
         Connect::Relief { spokes, angle, conductor_width, air_gap } => (spokes, angle, conductor_width, air_gap),
@@ -146,6 +154,9 @@ fn empty_reason(b: &pcb::Board, id: Id, p: &pcb::Pour, blocked: &Blocked) -> Str
         return why;
     }
     let net = p.net.and_then(|n| b.nets.get(n.0 as usize)).map(|n| n.name.as_str());
+    if net.is_none() && p.remove_islands && p.settings.remove_dead {
+        return format!("pour {} is empty: it is on no net and removes dead copper, which is all it could have. Give it a net, or set remove_islands false to fill it", p.name);
+    }
     if let (Some(net), true) = (net, p.remove_islands) {
         let mut keep = b.clone();
         if let Some(pcb::Kind::Pour(q)) = keep.items.iter_mut().find(|i| i.id == id).map(|i| &mut i.kind) {

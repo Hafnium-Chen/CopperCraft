@@ -107,9 +107,11 @@ pub fn sheets_in_doubt(project: &Project, ss: &crate::sch::SheetSymbol) -> Vec<u
     if file.is_empty() || file.contains('/') && paths.iter().any(|p| *p == file || p == base_name(&file) && !elsewhere(p)) {
         return vec![];
     }
-    let exact = paths.iter().any(|p| base_name(p) == base_name(&file));
+    // One outside the project's folder can have a name of its own here.
+    let own: Vec<String> = project.sheets.iter().zip(&paths).map(|(s, p)| project.altium_path(&s.file).map_or_else(|| p.clone(), plain_path)).collect();
+    let exact = own.iter().any(|p| base_name(p) == base_name(&file));
     let fits = |p: &str| if exact { base_name(p) == base_name(&file) } else { stem(base_name(p)) == stem(base_name(&file)) };
-    let mut found: Vec<usize> = (0..paths.len()).filter(|&i| fits(&paths[i])).collect();
+    let mut found: Vec<usize> = (0..own.len()).filter(|&i| fits(&own[i])).collect();
     if found.len() > 1 && paths.contains(&file) {
         let named: Vec<String> = project.sheets.iter().flat_map(|s| &s.items).filter_map(|i| if let crate::sch::Kind::SheetSymbol(s) = &i.kind { Some(plain_path(&s.file)) } else { None }).collect();
         found.retain(|&i| paths[i] == file || !named.contains(&paths[i]));

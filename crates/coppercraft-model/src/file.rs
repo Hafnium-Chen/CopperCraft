@@ -542,9 +542,10 @@ struct Rendered {
     missing: BTreeSet<String>,
 }
 
-fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path) -> Result<Rendered, Error> {
+/// `local`: the files stay on this computer, so they may name its folders.
+fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, local: bool) -> Result<Rendered, Error> {
     let mut head = Doc::default();
-    head.header(&ProjectHeader { format: PROJECT_FORMAT.into(), name: project.name.clone(), next_id: project.next_id, altium: project.altium.as_ref().map(|l| l.seen_from(dir)) })?;
+    head.header(&ProjectHeader { format: PROJECT_FORMAT.into(), name: project.name.clone(), next_id: project.next_id, altium: project.altium.as_ref().map(|l| if local { l.local_from(dir) } else { l.shared_from(dir) }) })?;
     for p in &project.params {
         head.line("param", p)?;
     }
@@ -791,6 +792,7 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
     }
     own_ids(&mut p, &listed, dir, header_name)?;
     own_item_ids(&mut p, &were);
+    p.plain_documents();
     // A merge of two branches can bring in ids past the header's count: never reuse them.
     p.next_id = p.next_id.max(max_id(&p) + 1);
     Ok(p)
@@ -1030,7 +1032,7 @@ fn write_project(project: &Project, path: &Path, over: Over, library: Library) -
         prev.recall(project, &dir);
     }
     let fresh = Previous::default();
-    let rendered = render(project, if keep_names { &prev } else { &fresh }, if own { &[] } else { &prev.files }, &dir)?;
+    let rendered = render(project, if keep_names { &prev } else { &fresh }, if own { &[] } else { &prev.files }, &dir, matches!(over, Over::Mirror))?;
     let orders = change_order::to_save(&header, &project.change_orders, keep_names)?;
     // Where names ignore case (macOS, Windows), `Main` and `main` are one file, which gets the
     // new spelling. Over its own files a save takes no name that another file has.
