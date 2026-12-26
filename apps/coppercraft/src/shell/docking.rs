@@ -961,6 +961,29 @@ impl Shell {
     }
 }
 
+#[cfg(test)]
+impl Shell {
+    pub(super) fn panel_state(&self) -> (serde_json::Value, Vec<String>, Vec<String>) {
+        let d = self.docking.as_ref().unwrap();
+        (serde_json::to_value(d.runtime.layout().layout()).unwrap(), d.fronts_of_all().into_iter().map(|i| i.0).collect(), self.open_panels.clone())
+    }
+}
+#[cfg(test)]
+impl Docking {
+    pub(super) fn join_for_test(&mut self, panel: &str, other: &str) {
+        let (id, other) = (instance(panel).unwrap(), instance(other).unwrap());
+        let s = self.runtime.layout().layout().containing(&other).unwrap();
+        if s.tabs.contains(&id) { return; }
+        let destination = Destination::JoinTab { section: s.id.clone(), index: s.tabs.len() };
+        self.apply(&Models("pcb"), vec![Mutation::Move { instance: id, destination }]).unwrap();
+    }
+    pub(super) fn float_for_test(&mut self, panel: &str) {
+        let id = instance(panel).unwrap();
+        let m = self.float_move(&id, egui::pos2(600.0, 200.0));
+        self.apply(&Models("pcb"), vec![m]).unwrap();
+    }
+}
+
 /// What a row of the panel menu asks for.
 enum Pick {
     Allow(bool, bool),

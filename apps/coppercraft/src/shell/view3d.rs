@@ -20,6 +20,9 @@ mod gpu;
 mod inset;
 mod picture;
 mod place;
+mod roll;
+#[cfg(test)]
+mod panels_test;
 pub(super) use inset::Inset;
 use picture::{Draw, Picture, mouse, ray};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -108,6 +111,8 @@ struct Board {
     /// The bodies of the last build: an edit builds only the parts it changed.
     cache: BodyCache,
     picture: Picture,
+    /// The flip in progress.
+    roll: Option<roll::Roll>,
     /// The orbit pivot of the drag in progress.
     pivot: Option<coppercraft_3d::Vec3>,
     /// Flip or top-view commands that came before the first frame made the camera.
@@ -223,12 +228,13 @@ fn st() -> MutexGuard<'static, State> {
     STATE.with(|s| *s).lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn camera_cmd(command: &str, cam: &mut Camera, b3: &Board3d, canvas: place::Canvas) {
+/// Flip the board or take the top view; a flip gives the place it turned about ([`place::Canvas::flip`]).
+fn camera_cmd(command: &str, cam: &mut Camera, b3: &Board3d, canvas: place::Canvas) -> Option<[coppercraft_3d::Vec3; 2]> {
     if command == "view.flip_board" {
-        canvas.flip(cam, b3);
-    } else {
-        coppercraft_3d::top_view(cam, b3, f64::from(cam_aspect()));
+        return canvas.flip(cam, b3);
     }
+    coppercraft_3d::top_view(cam, b3, f64::from(cam_aspect()));
+    None
 }
 
 impl Shell {
@@ -352,7 +358,23 @@ impl Shell {
                 match view.and_then(|b| s.on.get_mut(&b)) {
                     Some(v) => match (v.scene().cloned(), v.cam.as_mut(), v.canvas) {
                         (Some(b3), Some(cam), Some(canvas)) => {
-                            camera_cmd(command, cam, &b3, canvas);
+                            let flip = command == "view.flip_board";
+                            match v.roll.take() {
+                                // A second flip turns back from where the first is.
+                                Some(mut roll) if flip => {
+                                    roll.turn_back();
+                                    v.roll = Some(roll);
+                                }
+                                Some(roll) => *cam = roll.end(),
+                                None => {}
+                            }
+                            if v.roll.is_none() {
+                                let before = *cam;
+                                let places = camera_cmd(command, cam, &b3, canvas);
+                                if flip && roll::moves() {
+                                    v.roll = Some(roll::Roll::new(before, std::mem::replace(cam, before), places));
+                                }
+                            }
                             self.docs[self.active].fit = None;
                         }
                         _ => v.queued.push(if command == "view.flip_board" { "view.flip_board" } else { "view.3d_top_view" }),
@@ -508,6 +530,15 @@ impl Shell {
         for command in std::mem::take(&mut v.queued) {
             camera_cmd(command, cam, &b3, canvas);
         }
+        if let Some(roll) = &mut v.roll {
+            let (now, done) = roll.step(ui.input(|i| i.time));
+            *cam = now;
+            if done {
+                v.roll = None;
+            }
+            ui.ctx().request_repaint();
+        }
+        let rolled = *cam;
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if let Some((axes, seconds)) = motion {
             space_mouse::navigate(cam, axes, seconds, h);
@@ -515,11 +546,17 @@ impl Shell {
         // Some 3DxWare profiles also send wheel events for the same cap motion.
         let wheel = !device_moving && !wheel_over_panel;
         let moving = mouse(ui, &resp, cam, &mut v.pivot, &b3, wheel, false);
+        if moving || *cam != rolled {
+            // The hand takes over from where the roll is.
+            v.roll = None;
+        }
         if *cam != was {
             // The camera moved after any fit asked for: 2D follows the camera.
             doc.fit = None;
         }
         super::pointer::show(&resp, wheel_over_panel, if moving { super::pointer::Action::Panning } else { super::pointer::Action::Idle });
+        // 3D Bodies in View Configuration: off shows the bare board, from the same scene.
+        let bodies = super::view::SHOW_BODIES.load(std::sync::atomic::Ordering::Relaxed);
         // A click picks the part under the cursor, as in 2D: Shift or Ctrl adds or removes it,
         // a click on nothing clears. The selection is the board's, so 2D and the schematic follow.
         let mut select: Option<Vec<Sel>> = None;
@@ -528,7 +565,7 @@ impl Shell {
         {
             let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
             let (o, d) = ray(cam, rect, at);
-            let hit = coppercraft_3d::pick(&b3, o, d).and_then(|i| match comps.get(i) {
+            let hit = bodies.then(|| coppercraft_3d::pick(&b3, o, d)).flatten().and_then(|i| match comps.get(i) {
                 Some(c) => Some(Sel::Board { board: bi, id: c.id.0 }),
                 None => arrays.iter().find(|(r, _)| r.contains(&i)).map(|(_, s)| *s),
             });
@@ -556,8 +593,8 @@ impl Shell {
         let rs = s.rs.clone();
         let Some(v) = s.on.get_mut(&view) else { return false };
         let Some(cam) = v.cam.as_ref() else { return false };
-        let rough = moving || device_moving || (!wheel_over_panel && ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO));
-        let draw = Draw { b3: &b3, cam, rev: v.rev, lit: &lit, rough, wait: timing, wait_new: timing_enabled && preview_started.is_some(), time: timing, reselect };
+        let rough = moving || v.roll.is_some() || device_moving || (!wheel_over_panel && ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO));
+        let draw = Draw { b3: &b3, cam, rev: v.rev, lit: &lit, bodies, rough, wait: timing, wait_new: timing_enabled && preview_started.is_some(), time: timing, reselect };
         let (path, new_scene) = v.picture.paint(ui, rect, rs, &draw);
         if let Some(started) = preview_started {
             // Detect a disconnected worker even when the preview is idle.

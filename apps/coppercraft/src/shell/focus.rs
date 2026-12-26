@@ -22,6 +22,8 @@ pub(super) mod tests {
         pub ctx: egui::Context,
         pub s: Shell,
         time: f64,
+        /// What the last frame painted.
+        pub shapes: Vec<egui::epaint::ClippedShape>,
     }
 
     impl Rig {
@@ -36,7 +38,7 @@ pub(super) mod tests {
                 s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{x}mm"), "100mm"]})).unwrap();
             }
             s.session.selection.clear();
-            let mut r = Self { ctx, s, time: 0.0 };
+            let mut r = Self { ctx, s, time: 0.0, shapes: vec![] };
             // Past the start, when the panels have settled.
             for _ in 0..35 {
                 r.frame(vec![]);
@@ -57,6 +59,7 @@ pub(super) mod tests {
                 s.docks(ui, |s, ui, _, blocked| s.canvas(ui, blocked));
             });
             out.textures_delta.clear();
+            self.shapes = out.shapes;
         }
 
         pub fn press(&mut self, key: Key) {
