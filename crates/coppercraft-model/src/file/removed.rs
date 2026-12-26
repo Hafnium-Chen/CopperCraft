@@ -55,6 +55,12 @@ impl Left {
         self.known = Some(read_previous(header).order.into_iter().filter(|e| !kept.contains(e)).collect());
     }
 
+    /// This session goes on from another that knew `known` of what the `.ccprj` at `header` lists.
+    pub fn knew(&mut self, header: &Path, known: BTreeSet<Entry>) {
+        self.know(header, &[]);
+        self.known = Some(known);
+    }
+
     /// The documents in `ids` have new ids: their files go with them.
     pub fn renumber(&mut self, ids: &BTreeMap<Id, Id>) {
         self.docs = std::mem::take(&mut self.docs).into_iter().map(|(id, file)| (ids.get(&id).copied().unwrap_or(id), file)).collect();
@@ -110,6 +116,8 @@ pub struct DocFile {
 }
 
 fn real(path: &Path) -> PathBuf {
+    // The folder of a bare `p.ccprj` is "", the current one.
+    let path = if path.as_os_str().is_empty() { Path::new(".") } else { path };
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 

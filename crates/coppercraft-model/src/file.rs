@@ -44,9 +44,9 @@ mod format;
 mod kept;
 mod removed;
 mod seen;
-pub use kept::{Entry, Keeps, kept_files, keeps};
+pub use kept::{Entry, Keeps, guess_known, kept_files, keeps};
 pub use removed::{DocFile, Doomed, Left, Saved, Trash, doc_file, load_pictures, other_project, place, unlisted_by_save};
-pub use seen::Seen;
+pub use seen::{Known, Seen};
 
 pub const PROJECT_EXT: &str = "ccprj";
 pub const SHEET_EXT: &str = "ccsch";
