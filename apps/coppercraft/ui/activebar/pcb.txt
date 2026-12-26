@@ -48,6 +48,7 @@ Polygon and Fill
   Fill                                          pcb.place.fill icon=fill
 Draw
   Line                                          pcb.place.line icon=line
+  Rectangle                                     pcb.place.rectangle icon=rectangle
   Arc (Center)                                  pcb.place.arc icon=arc-centre
   Arc (Edge)                                    pcb.place.arc.arc_edge icon=arc-edge
   Arc (Any Angle)                               pcb.place.arc.arc_any_angle icon=arc-any

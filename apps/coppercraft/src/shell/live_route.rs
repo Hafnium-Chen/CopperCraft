@@ -110,13 +110,18 @@ impl Shell {
     /// The copper layer a new track starts on: the current one. An internal plane is negative and
     /// cannot be routed on, so there it is the nearest signal layer (the upper of two as near),
     /// which becomes the current layer, and a message says so.
-    fn route_start_layer(&mut self, board: usize) -> u8 {
+    /// None on a layer that is not copper: the message names one to pick.
+    fn route_start_layer(&mut self, board: usize) -> Option<u8> {
         let now = &self.layers[self.active_layer];
         let b = &self.session.project.boards[board];
         match now.id {
-            pcb::Layer::Copper(n) if copper::plane(b, now.id).is_none() => return n,
+            pcb::Layer::Copper(n) if copper::plane(b, now.id).is_none() => return Some(n),
             pcb::Layer::Copper(_) | pcb::Layer::Plane(_) => {}
-            _ => return 0,
+            _ => {
+                let top = self.layers.iter().find(|l| l.id == pcb::Layer::Copper(0)).map_or("Top Layer", |l| l.name);
+                self.messages.push(format!("{} is not a copper layer, so no track can go on it: pick {top} or another copper layer in the layer tabs, or use Place > Line to draw a plain line here", now.name));
+                return None;
+            }
         }
         let layers = copper::layers(b);
         let here = copper::position(&layers, now.id).unwrap_or(0);
@@ -128,7 +133,7 @@ impl Shell {
             self.messages.push(format!("{from} is an internal plane, which cannot be routed on: routing on {}, the nearest signal layer", self.layers[i].name));
             self.plane_noted(board, plane, Some(self.layers[i].name));
         }
-        n
+        Some(n)
     }
 
     /// A left click with the route tool at a snapped point; `copper` is the net of the pad, via
@@ -140,7 +145,7 @@ impl Shell {
             return;
         }
         let Some(l) = &mut self.live else {
-            let layer = self.route_start_layer(board);
+            let Some(layer) = self.route_start_layer(board) else { return };
             let width = len(&self.opts.width).filter(|_| self.opts.width_set);
             self.live = self.live_begin(board, at, layer, width, self.opts.route_via);
             if let Some(l) = &self.live {

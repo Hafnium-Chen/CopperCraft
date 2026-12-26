@@ -285,7 +285,7 @@ impl Shell {
                 (self.opts.bottom, self.opts.mirror) = (false, (false, false));
                 Tool::Select
             }
-            "pcb.route.interactive" | "pcb.place.interactive_routing" | "pcb.place.line" if board => Tool::Route { points: vec![], net: None, layer: 0 },
+            "pcb.route.interactive" | "pcb.place.interactive_routing" if board => Tool::Route { points: vec![], net: None, layer: 0 },
             "pcb.place.via" if board => Tool::Via,
             "edit.rotate" => {
                 if !self.session.selection.is_empty() {
@@ -513,7 +513,7 @@ impl Shell {
                 if let Some(i) = on.and_then(|l| self.layers.iter().position(|x| x.id == l)) {
                     self.active_layer = i;
                 }
-                if copper.is_none() && self.live.is_none() {
+                if copper.is_none() && self.live.is_none() && self.layers[self.active_layer].id.is_copper() {
                     self.messages.push("No copper here: starting a free track on no net (start on a pad, via or track to route a net)".into());
                 }
                 // A start on a net of a differential pair offers Route as pair (pair_offer.rs).

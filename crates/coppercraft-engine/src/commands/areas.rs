@@ -1,16 +1,16 @@
-//! Areas drawn by their corners: solid regions on any layer, polygon pour cutouts, board cutouts
-//! and keepout tracks.
+//! What is drawn by its corners: plain lines and rectangles, solid regions on any layer, polygon
+//! pour cutouts, board cutouts and keepout tracks.
 
 use super::{Len, P, board_mut};
 use super::board::{LayerArg, layer, push, self_intersection};
-use crate::{Command, Error, Result, params};
-use coppercraft_model::geom::{Point, Polygon};
+use crate::{Command, Error, Result, Session, params};
+use coppercraft_model::geom::{Coord, Point, Polygon, Rect};
 use coppercraft_model::pcb;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PCB_PLACE_REGION, &PCB_PLACE_KEEPOUT_TRACK, &PCB_BOARD_CUTOUT]
+    vec![&PCB_PLACE_DRAWING_LINE, &PCB_PLACE_RECTANGLE, &PCB_PLACE_REGION, &PCB_PLACE_KEEPOUT_TRACK, &PCB_BOARD_CUTOUT]
 }
 
 /// The closed ring through `points`, refused when it has no area or its sides cross.
@@ -62,6 +62,52 @@ pub(crate) fn inside(ring: &[Point], p: Point) -> bool {
     odd
 }
 
+/// A line through `points` on any one layer: tracks on no net, or keepout regions on the keep-out
+/// layer, which is what the checks and pours go by.
+fn draw(s: &mut Session, board: usize, on: &LayerArg, points: &[Point], width: Option<Len>) -> Result<Value> {
+    let b = board_mut(s, board)?;
+    let l = layer(b, on)?;
+    let width = width.map_or(250_000, |w| w.0);
+    if width <= 0 {
+        return Err(Error::Refused("a line needs a width above zero, e.g. \"width\": \"0.25mm\"".into()));
+    }
+    let segs: Vec<(Point, Point)> = points.windows(2).map(|q| (q[0], q[1])).filter(|(p, q)| p != q).collect();
+    if segs.is_empty() {
+        return Err(Error::Refused("a line needs two different `points`".into()));
+    }
+    match l {
+        pcb::Layer::KeepOut => return keepout_line(s, board, l, &segs, width),
+        pcb::Layer::MultiLayer => return Err(Error::Refused("a line goes on one layer: top, bottom, a copper number, top_silk, mechanical1 and so on, or keepout for every copper layer".into())),
+        _ => coppercraft_route::signal(b, l).map_err(Error::Refused)?,
+    }
+    let ids = segs.into_iter().map(|(a, b)| Ok(push(s, board, None, pcb::Kind::Track { layer: l, a, b, width })?["id"].clone())).collect::<Result<Vec<_>>>()?;
+    Ok(json!({"ids": ids}))
+}
+
+cmd!(PCB_PLACE_DRAWING_LINE, "pcb.place.drawing_line", "Line", "Draw a plain line through `points` on any one `layer`: mechanical, silkscreen, paste, solder mask, drill drawing or copper. It is `width` wide (default 0.25mm), on no net, and moves nothing out of its way. On \"keepout\" it is a line no copper may cross. For a track on a net use pcb.place.line or pcb.route; for a box, pcb.place.rectangle.", edits: true,
+    example: json!({"board": 0, "layer": "mechanical1", "points": [["2mm", "2mm"], ["12mm", "2mm"], ["12mm", "8mm"]], "width": "0.2mm"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, layer: LayerArg, points: Vec<P>, width: Option<Len> }
+        let a: A = params("pcb.place.drawing_line", v)?;
+        draw(s, a.board, &a.layer, &a.points.iter().map(|p| p.pt()).collect::<Vec<_>>(), a.width)
+    });
+
+cmd!(PCB_PLACE_RECTANGLE, "pcb.place.rectangle", "Rectangle", "Draw the outline of a rectangle from corner `a` to the opposite corner `b` on any one `layer`, as four plain lines `width` wide (default 0.25mm) on no net. `ids` are the four lines, from the bottom one counter-clockwise. For a filled one use pcb.place.fill; for the board's own edge, pcb.outline.rect.", edits: true,
+    example: json!({"board": 0, "layer": "mechanical1", "a": ["2mm", "2mm"], "b": ["12mm", "8mm"], "width": "0.2mm"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, layer: LayerArg, a: P, b: P, width: Option<Len> }
+        let a: A = params("pcb.place.rectangle", v)?;
+        let r = Rect::new(a.a.pt(), a.b.pt());
+        if r.width() == 0 || r.height() == 0 {
+            return Err(Error::Refused("the rectangle has no area: give two opposite corners `a` and `b`".into()));
+        }
+        let mut ring = Polygon::rect(r).outline;
+        ring.push(ring[0]);
+        draw(s, a.board, &a.layer, &ring, a.width)
+    });
+
 cmd!(PCB_PLACE_REGION, "pcb.place.region", "Solid Region", "Place a filled polygon through `points`. `kind` is \"copper\" (a solid region on any layer, with an optional `net` on copper), \"pour_cutout\" (an area pours on that copper layer leave empty), \"board_cutout\" (a hole cut through the board, inside the outline: it goes in the Gerber outline and DRC keeps copper the edge clearance from it) or \"keepout\" (no copper on that layer, or on every layer with \"all\"). Run pcb.pour.repour after a cutout.", edits: true,
     example: json!({"board": 0, "kind": "copper", "layer": "top", "net": "GND", "points": [["5mm", "5mm"], ["12mm", "5mm"], ["12mm", "9mm"]]}),
     run: |s, v| {
@@ -106,6 +152,22 @@ cmd!(PCB_PLACE_REGION, "pcb.place.region", "Solid Region", "Place a filled polyg
         push(s, a.board, net, pcb::Kind::Region { layer: l, polygon: Polygon::new(ring), kind })
     });
 
+/// A keepout region along each of `segs`, `w` wide.
+fn keepout_line(s: &mut Session, board: usize, l: pcb::Layer, segs: &[(Point, Point)], w: Coord) -> Result<Value> {
+    let mut ids = vec![];
+    for &(p, q) in segs {
+        // The track's outline: a rectangle around the segment, its ends out by half the width.
+        let (dx, dy) = ((q.x - p.x) as f64, (q.y - p.y) as f64);
+        let len = dx.hypot(dy);
+        let (ux, uy) = (dx / len * w as f64 / 2.0, dy / len * w as f64 / 2.0);
+        let at = |p: Point, sx: f64, sy: f64| Point { x: (p.x as f64 + sx).round() as i64, y: (p.y as f64 + sy).round() as i64 };
+        let ring = vec![at(p, -ux - uy, -uy + ux), at(q, ux - uy, uy + ux), at(q, ux + uy, uy - ux), at(p, -ux + uy, -uy - ux)];
+        let r = push(s, board, None, pcb::Kind::Region { layer: l, polygon: Polygon::new(ring), kind: pcb::RegionKind::KeepOut })?;
+        ids.push(r["id"].clone());
+    }
+    Ok(json!({"ids": ids}))
+}
+
 cmd!(PCB_PLACE_KEEPOUT_TRACK, "pcb.place.keepout_track", "Keepout Track", "Draw a keepout line through `points`, `width` wide (default 0.25mm), on one copper layer or every layer (`layer`: \"all\", the default). No copper may cross it: use it to fence off an area or keep routing away from an edge. Each segment becomes a keepout region.", edits: true,
     example: json!({"board": 0, "points": [["2mm", "2mm"], ["20mm", "2mm"]], "width": "0.5mm", "layer": "all"}),
     run: |s, v| {
@@ -126,18 +188,7 @@ cmd!(PCB_PLACE_KEEPOUT_TRACK, "pcb.place.keepout_track", "Keepout Track", "Draw 
         if segs.is_empty() {
             return Err(Error::Refused("a keepout track needs two different `points`".into()));
         }
-        let mut ids = vec![];
-        for (p, q) in segs {
-            // The track's outline: a rectangle around the segment, its ends out by half the width.
-            let (dx, dy) = ((q.x - p.x) as f64, (q.y - p.y) as f64);
-            let len = dx.hypot(dy);
-            let (ux, uy) = (dx / len * w as f64 / 2.0, dy / len * w as f64 / 2.0);
-            let at = |p: Point, sx: f64, sy: f64| Point { x: (p.x as f64 + sx).round() as i64, y: (p.y as f64 + sy).round() as i64 };
-            let ring = vec![at(p, -ux - uy, -uy + ux), at(q, ux - uy, uy + ux), at(q, ux + uy, uy - ux), at(p, -ux + uy, -uy - ux)];
-            let r = push(s, a.board, None, pcb::Kind::Region { layer: l, polygon: Polygon::new(ring), kind: pcb::RegionKind::KeepOut })?;
-            ids.push(r["id"].clone());
-        }
-        Ok(json!({"ids": ids}))
+        keepout_line(s, a.board, l, &segs, w)
     });
 
 cmd!(PCB_BOARD_CUTOUT, "pcb.board.cutout", "Board Cutouts", "Move, reshape or delete a cutout that came with the board, such as one from an imported Altium file. With only `board` it lists them. Name one by `index`: `by` = [dx, dy] moves it, `points` gives it new corners, `delete` removes it. A cutout placed here with pcb.place.region is a region with an id: move and delete it like any object.", edits: true,
