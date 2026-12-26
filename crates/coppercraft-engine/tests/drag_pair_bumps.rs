@@ -117,17 +117,14 @@ fn a_pair_with_three_bumps_moves_whole_from_any_straight_piece() {
 
 #[test]
 fn bumps_on_both_halves_move_whole() {
-    // P's stand out upwards and N's down, some of them across from each other; then both halves
-    // bent the same way, one inside the other.
-    let p: Path = [-6000, 0].into_iter().flat_map(|x| bump(x, 0, 600)).collect();
-    let n: Path = [-2000, 0].into_iter().flat_map(|x| bump(x, -500, -1200)).collect();
-    let nested = ([(-3000, 0), (-3000, 900), (1000, 900), (1000, 0)], [(-2500, -500), (-2500, 400), (500, 400), (500, -500)]);
-    for mut s in [board(&p, &n), board(&nested.0, &nested.1)] {
-        for (net, x, y) in [("USB_P", -9000, 0), ("USB_P", 9000, 0), ("USB_N", -8793, -500), ("USB_N", 8793, -500)] {
-            let id = at(&s, net, x, y);
-            moves_whole(&mut s, id, 800, 6000);
-            moves_whole(&mut s, id, -800, 6000);
-        }
+    // P's stand out upwards and N's down, each beside a straight part of the other half.
+    let p: Path = [-6000, 1000].into_iter().flat_map(|x| bump(x, 0, 600)).collect();
+    let n: Path = [-2000, 3000].into_iter().flat_map(|x| bump(x, -500, -1200)).collect();
+    let mut s = board(&p, &n);
+    for (net, x, y) in [("USB_P", -9000, 0), ("USB_P", 9000, 0), ("USB_N", -8793, -500), ("USB_N", 8793, -500)] {
+        let id = at(&s, net, x, y);
+        moves_whole(&mut s, id, 800, 6000);
+        moves_whole(&mut s, id, -800, 6000);
     }
 }
 

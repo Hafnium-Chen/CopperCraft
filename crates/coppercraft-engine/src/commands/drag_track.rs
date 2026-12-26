@@ -12,12 +12,18 @@ use serde_json::json;
 use super::drag::{Port, TOUCH, cross_point, left_off, nearest_on, on_arc, on_segment, wiring};
 use crate::{Error, Result, Session, commands::board_mut};
 
+mod joint;
 mod pair;
 mod run;
-pub(super) use pair::partner;
-use run::Run;
+pub(super) use joint::Whole;
+pub(super) use pair::{bumpy, partner};
+use run::{Cut, Run};
 
 type Line = (Point, Point);
+
+/// Push Obstacles sees an arc as a few straight lines at most this far off it, that much wider on
+/// each side: it goes round them one by one.
+pub(super) const ARC_SLACK: i64 = 5_000;
 
 /// A dragged track as it was, and what meets it.
 struct Slide<'a> {
@@ -101,7 +107,10 @@ impl<'a> Slide<'a> {
         let net = b.items[i].net;
         let [a, e] = run.map_or([a, e], |r| r.ends);
         let mut s = Slide { b, i, layer, width, ends: [a, e], wiring: wiring(b, layer, net), lands: all.iter().filter(|p| p.reaches(layer, net)).collect(), met: Default::default(), run };
-        s.wiring.retain(|j| !run.is_some_and(|r| r.items.contains(j)));
+        if let Some(run) = run {
+            let own: std::collections::HashSet<usize> = run.items.iter().copied().collect();
+            s.wiring.retain(|j| !own.contains(j));
+        }
         s.met = [a, e].map(|q| s.met_at(q, &[i]));
         (a != e).then_some(s)
     }
@@ -137,6 +146,9 @@ impl<'a> Slide<'a> {
         let (from, m) = (self.ends[k], &self.met[k]);
         let (line, dir) = (self.ends[0] + off, self.ends[1] - self.ends[0]);
         let foot = from + off;
+        if self.run.is_some_and(|r| r.stuck[k]) {
+            return Side::From(from, self.ahead(k));
+        }
         if !self.layer.is_copper() {
             // Drawing never gains a piece: what met this end comes with it.
             let x = if let [(j, far)] = m.next[..] { meet(far, from - far, line, dir).filter(|&x| self.left(j, &[], (far, from), x).is_none()) } else { None };
@@ -262,10 +274,10 @@ impl<'a> Slide<'a> {
         if along(plan.ends[1]) - along(plan.ends[0]) < -TOUCH as f64 {
             return None;
         }
-        self.middle(off, &mut plan);
         if let Some(run) = self.run {
             return run.fit(off, &mut plan).then_some(plan);
         }
+        self.middle(off, &mut plan);
         if len <= TOUCH as f64 {
             // Shrunk to nothing: its neighbours meet in one corner.
             let [keep, drop] = plan.ends;
@@ -279,7 +291,7 @@ impl<'a> Slide<'a> {
     /// stretched, anything else gets a piece across.
     fn middle(&self, off: Point, plan: &mut Plan) {
         let [a, e] = self.ends;
-        let mid = |q: Point| self.layer.is_copper() && q != a && q != e && self.run.map_or_else(|| on_segment(q, (a, e)), |r| r.holds(q));
+        let mid = |q: Point| self.layer.is_copper() && q != a && q != e && on_segment(q, (a, e));
         let mut tees: Vec<(Point, Option<(usize, Point)>)> = self.lands.iter().filter(|p| mid(p.at)).map(|p| (p.at, None)).collect();
         for &j in self.wiring.iter().filter(|j| **j != self.i) {
             match &self.b.items[j].kind {
@@ -298,7 +310,6 @@ impl<'a> Slide<'a> {
                 && let Some(x) = meet(far, q - far, a + off, e - a)
                 && (x - far).dot(q - far) > 0
                 && on_segment(x, (plan.ends[0], plan.ends[1]))
-                && !self.run.is_some_and(|r| r.open(x - off))
                 && self.left(j, &[], (far, q), x).is_none()
             {
                 plan.moved.push((j, q, x));
@@ -350,30 +361,104 @@ fn stub(c: Point, way: Point, ahead: Point, line: Point, room: f64, add: &mut Ve
     x
 }
 
-/// Drag the tracks `ids` of `board` (one, or the two halves of a pair, which run the same way) by
-/// `d`: they slide square to themselves by the same amount, with the whole of their `runs` if given.
-/// `lands` are the pads and vias of the board.
-pub(super) fn drag_tracks(s: &mut Session, board: usize, ids: &[u64], runs: Option<&[Run; 2]>, lands: &[Port], d: Point) -> Result<serde_json::Value> {
+/// What a drag takes along.
+pub(super) enum Dragging<'a> {
+    /// One track, or the two halves of a pair, which run the same way.
+    Tracks(&'a [u64]),
+    /// The stretch of a pair with the bumps on it.
+    Whole(&'a Whole),
+}
+
+/// How the place a drag ends in is checked against the copper that stays.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Check {
+    No,
+    All,
+    /// All but what Push Obstacles can move away.
+    Fixed,
+}
+
+/// Why a drag went no farther.
+enum Stop {
+    /// There is no such shape: a corner reaches a bump, or the tracks run out.
+    Room,
+    /// This is in the way (None: the board edge).
+    Item(Option<coppercraft_route::ItemRef>),
+}
+
+/// `b` with the tracks of `cuts` in two pieces, the staying ones last with the ids `new` gives.
+fn cut(b: &mut pcb::Board, cuts: &[Cut], mut new: impl FnMut() -> Id) {
+    for c in cuts {
+        let mut stays = pcb::Item::clone(&b.items[c.item]);
+        if let (pcb::Kind::Track { a, b: e, .. }, pcb::Kind::Track { a: p, b: q, .. }) = (&mut b.items[c.item].kind, &mut stays.kind) {
+            if *a == c.outer { (*a, *q) = (c.at, c.at) } else { (*e, *p) = (c.at, c.at) }
+        }
+        (stays.id, stays.origin) = (new(), None);
+        b.items.push(stays.into());
+    }
+}
+
+/// What is in the way of the two halves `s` of a pair where `plans` puts them. `room` is the copper
+/// round them, looked up when first asked for.
+fn blocker(b: &pcb::Board, s: &[Slide], plans: &[Plan], room: &mut Option<coppercraft_route::Room>, check: Check) -> Option<Stop> {
+    let gone = plans.iter().flat_map(|p| p.slid.iter().chain(&p.gone).copied().chain(p.moved.iter().map(|m| m.0))).map(|j| b.items[j].id).collect();
+    let nets: Vec<_> = s.iter().filter_map(|s| b.items[s.i].net).collect();
+    s.iter().zip(plans).find_map(|(s, plan)| {
+        let (was, now) = (pair::lines(s, None, check == Check::Fixed), pair::lines(s, Some(plan), check == Check::Fixed));
+        if !room.as_ref().is_some_and(|r| r.covers(&now)) {
+            *room = coppercraft_route::Room::new(b, &[&was[..], &now].concat());
+        }
+        room.as_ref()?.blocker(b.items[s.i].id, &was, &now, &gone, (check == Check::Fixed).then_some(&nets[..])).map(Stop::Item)
+    })
+}
+
+/// Drag `what` of `board` by `d`: it slides square to itself, both halves of a pair by the same
+/// amount, as far as there is room. `lands` are the pads and vias of the board.
+pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: &[Port], d: Point, check: Check) -> Result<serde_json::Value> {
     let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
-    let slides: Vec<Slide> = ids.iter().enumerate().filter_map(|(k, id)| Slide::new(b, lands, b.items.iter().position(|i| i.id == Id(*id))?, runs.map(|r| &r[k]))).collect();
-    let Some(first) = slides.first() else { return Ok(json!({"moved": 0})) };
+    let whole = if let Dragging::Whole(w) = what { Some(w) } else { None };
+    let cuts = whole.map_or(&[][..], |w| &w.cuts);
+    let mut own = None;
+    let b = if cuts.is_empty() { b } else {
+        let own = own.insert(b.clone());
+        let mut n = u64::MAX;
+        cut(own, cuts, || { n -= 1; Id(n) });
+        &*own
+    };
+    let slides: Vec<Slide> = match what {
+        Dragging::Tracks(ids) => ids.iter().filter_map(|id| Slide::new(b, lands, b.items.iter().position(|i| i.id == Id(*id))?, None)).collect(),
+        Dragging::Whole(w) => w.runs.iter().filter_map(|r| Slide::new(b, lands, r.main(b)?, Some(r))).collect(),
+    };
+    let still = |why: String| Ok(json!({"moved": 0, "note": why}));
+    let Some(first) = slides.first().filter(|_| whole.is_none() || slides.len() == 2) else { return still("the track has no length, so there is no way to slide it: delete it".into()) };
     let dir = first.ends[1] - first.ends[0];
     let n = pt(-dir.y, dir.x);
     let k = d.dot(n) as f64 / n.dot(n) as f64;
-    let plans = |k: f64| {
+    if scaled(n, k) == Point::ZERO {
+        return still("a track slides square to itself, and this drag goes along it or nowhere: give a dx, dy across the track".into());
+    }
+    let (mut room, mut stop) = (None, Stop::Room);
+    let mut plans = |k: f64| {
         let off = scaled(n, k);
+        stop = Stop::Room;
         // With no room before a bump there is no drag, not one of a rounding.
-        if off == Point::ZERO || runs.is_some() && off.length() <= (4 * TOUCH) as f64 {
+        if off == Point::ZERO || whole.is_some() && off.length() <= (4 * TOUCH) as f64 {
             return None;
         }
-        if let [a, b] = &slides[..] { pair::plan(a, b, off).map(Vec::from) } else { slides.iter().map(|s| s.plan(off, None)).collect() }
+        let plans: Vec<Plan> = if let [a, b] = &slides[..] { pair::plan(a, b, off).map(Vec::from) } else { slides.iter().map(|s| s.plan(off, None)).collect() }?;
+        if whole.is_some() && check != Check::No && let Some(why) = blocker(b, &slides, &plans, &mut room, check) {
+            stop = why;
+            return None;
+        }
+        Some(plans)
     };
     let mut found = plans(k);
-    if found.is_none() {
+    let short = found.is_none();
+    if short {
         // Past where a track has shrunk to nothing it would turn inside out: it stops there, right
         // where its two neighbours meet, or as near as it gets.
         let apex = slides.iter().filter_map(|s| s.apex(n)).filter(|t| t * k > 0.0 && t.abs() < k.abs()).min_by(|a, b| a.abs().total_cmp(&b.abs()));
-        found = apex.and_then(plans);
+        found = apex.and_then(&mut plans);
         if found.is_none() {
             let (mut good, mut bad) = (0.0, 1.0);
             for _ in 0..24 {
@@ -383,13 +468,27 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, ids: &[u64], runs: Opti
                     None => bad = t,
                 }
             }
+            // Just past there, what stopped it.
+            plans(k * bad);
         }
     }
-    let Some(plans) = found else { return Ok(json!({"moved": 0})) };
+    let why = match stop {
+        Stop::Item(it) => {
+            let what = it.map_or_else(|| "the board edge or a keepout".into(), |r| super::pcb_route::name_of(b, &r));
+            format!("{what} is in the way, and any farther would be too close to it: move it first, or drag the other way")
+        }
+        Stop::Room if whole.is_some() => "a corner of the pair is right at a length matching bump or has no straight track left to move along: drag the other way, or make the bump narrower".into(),
+        Stop::Room => "there is no room to slide that way with what the track is joined to: drag the other way, or move the tracks at its ends first".into(),
+    };
+    let Some(plans) = found else { return still(why) };
     let (mut gone, mut new) = (vec![], vec![]);
     let kinds: Vec<_> = slides.iter().map(|s| (s.b.items[s.i].net, s.layer, s.width)).collect();
     drop(slides);
-    let items = &mut board_mut(s, board)?.items;
+    let ids: Vec<Id> = cuts.iter().map(|_| s.project.new_id()).collect();
+    let b = board_mut(s, board)?;
+    let mut ids = ids.into_iter();
+    cut(b, cuts, || ids.next().unwrap_or_default());
+    let items = &mut b.items;
     let moved: usize = plans.iter().map(|p| p.slid.len().max(1)).sum();
     for (plan, kind) in plans.into_iter().zip(kinds) {
         for &j in &plan.slid {
@@ -406,6 +505,10 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, ids: &[u64], runs: Opti
                     Some(_) => *b = to[0],
                     None => (*a, *b) = (to[0], to[1]),
                 }
+                // A track that has shrunk to nothing joins nothing.
+                if whole.is_some() && a == b {
+                    gone.push(items[j].id);
+                }
             }
         };
         if plan.slid.is_empty() {
@@ -418,10 +521,14 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, ids: &[u64], runs: Opti
         new.extend(plan.add.into_iter().filter(|l| l.0 != l.1).map(|l| (kind, l)));
     }
     items.retain(|i| !gone.contains(&i.id));
-    let added = new.len();
+    let added = new.len() + cuts.len();
     for ((net, layer, width), (a, b)) in new {
         let id = s.project.new_id();
         board_mut(s, board)?.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Track { layer, a, b, width } }.into());
     }
-    Ok(json!({"moved": moved, "tracks_added": added}))
+    let mut out = json!({"moved": moved, "tracks_added": added});
+    if short && whole.is_some() {
+        out["note"] = json!(format!("stopped short: {why}"));
+    }
+    Ok(out)
 }

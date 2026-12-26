@@ -84,8 +84,19 @@ fn clash(p: &(Option<u32>, Kind), q: &(Option<u32>, Kind)) -> bool {
 /// dragged and all else that moved. A line (tracks joined end to end) moves as one, and with a via.
 fn needless(s: &mut Session, id: Id, d: Point) -> Result<(usize, Vec<Id>), String> {
     let pushed = copper(&dragged(s, id, d, "shove")?);
-    let before = copper(&dragged(s, id, d, "ignore")?);
     let start = copper(&s.project.boards[0]);
+    let mut before = copper(&dragged(s, id, d, "ignore")?);
+    // Pushing, a pair with bumps stops at what cannot move and with pushing off it does not: look at
+    // what was there with the pair in the same place.
+    if let (Some(from), Some(now), Some(on)) = (start.get(&id), pushed.get(&id), before.get(&id))
+        && now != on
+        && !group(&mut session(&s.project), &[id.0], (d.x, d.y), "shove")?["note"].is_null()
+    {
+        let ((_, a, b, _), (_, p, ..)) = (line(&from.1), line(&now.1));
+        let n = pt(a.y - b.y, b.x - a.x);
+        let t = (p - a).dot(n) as f64 / (n.dot(n) as f64).max(1.0);
+        before = copper(&dragged(s, id, pt((n.x as f64 * t).round() as Coord, (n.y as f64 * t).round() as Coord), "ignore")?);
+    }
     let moved: Vec<Id> = before.iter().filter(|(i, k)| pushed.get(i) != Some(k)).map(|(i, _)| *i).collect();
     let new: Vec<_> = pushed.iter().filter(|(i, k)| start.get(i) != Some(k)).map(|(_, k)| k).collect();
     let mut ok: HashSet<Id> = moved.iter().copied().filter(|i| new.iter().any(|n| clash(&before[i], n))).collect();

@@ -3,14 +3,14 @@
 use coppercraft_model::geom::{Point, segment_distance};
 use coppercraft_model::{pairs, pcb};
 
-use super::run::{Net, Run};
+use super::joint::{Whole, joint};
 use super::{Line, Plan, Port, Side, Slide};
 
 /// Rounding of the corners, which the gap may lose.
 const SLACK: f64 = 10.0;
 
 /// Tracks whose distances to a line differ by less than this are on one line.
-const LEVEL: f64 = 1_000.0;
+pub(super) const LEVEL: f64 = 1_000.0;
 
 /// The other half of a dragged track's pair.
 pub(in crate::commands) struct Half {
@@ -18,29 +18,51 @@ pub(in crate::commands) struct Half {
     pub(in crate::commands) id: u64,
     /// The pair's name.
     pub(in crate::commands) name: String,
-    /// The run of each half, when there are length matching bumps on them to take along.
-    pub(in crate::commands) runs: Option<[Run; 2]>,
 }
 
-/// The track that runs beside track `i` as the other half of its pair, within two and a half times
-/// the pair's gap (farther off the two are not coupled). `lands` are the pads and vias of the board.
-pub(in crate::commands) fn partner(b: &pcb::Board, lands: &[Port], i: usize) -> Option<Half> {
+/// The pair that the track `i` is one half of: its name, the nets with that of `i` first, and how
+/// far apart the two can be: two and a half times the pair's gap (farther off they are not coupled).
+fn pair_of(b: &pcb::Board, i: usize) -> Option<(String, [pcb::NetId; 2], f64)> {
     let pcb::Kind::Track { layer, a, b: e, .. } = b.items[i].kind else { return None };
     let net = b.items[i].net.filter(|_| layer.is_copper() && a != e)?;
     let pair = pairs::diff_pairs(b).into_iter().find(|p| p.pos == net || p.neg == net)?;
     let other = if pair.pos == net { pair.neg } else { pair.pos };
     let most = 2.5 * coppercraft_route::pair_rules(b, &pair, Some(layer)).gap.max(100_000) as f64;
-    let half = |j: usize, runs| Some(Half { id: b.items[j].id.0, name: pair.name.clone(), runs });
-    if let Some((j, runs)) = bumpy(b, lands, i, [net, other], most) {
-        return half(j, Some(runs));
-    }
+    Some((pair.name, [net, other], most))
+}
+
+/// The track that runs beside track `i` as the other half of its pair.
+pub(in crate::commands) fn partner(b: &pcb::Board, i: usize) -> Option<Half> {
+    let (name, [_, other], most) = pair_of(b, i)?;
+    let pcb::Kind::Track { a, b: e, .. } = b.items[i].kind else { return None };
     let (j, gap, _) = beside(b, i, &[(a, e)], other).min_by(|x, y| x.1.total_cmp(&y.1))?;
-    if gap <= most { half(j, None) } else { None }
+    (gap <= most).then(|| Half { id: b.items[j].id.0, name })
+}
+
+/// What moves as one when the `picks` (one or two items) are parts of a pair with length matching
+/// bumps on it, with the pair's name; or why nothing can. The order of the picks is no matter.
+/// `lands` are the pads and vias of the board.
+pub(in crate::commands) fn bumpy(b: &pcb::Board, lands: &[Port], picks: &[usize]) -> Option<(String, Result<Whole, String>)> {
+    let mut order = picks.to_vec();
+    order.sort_unstable_by_key(|&i| b.items[i].id);
+    order.dedup();
+    let whole = order.iter().find_map(|&i| {
+        let (name, nets, most) = pair_of(b, i)?;
+        Some((name, joint(b, lands, i, nets, most)?))
+    });
+    let (name, (whole, beyond)) = whole?;
+    let has = |all: &[usize]| order.iter().all(|i| all.contains(i));
+    match whole {
+        Ok(w) if has(&w.items()) => Some((name, Ok(w))),
+        Err(why) if has(&beyond) => Some((name, Err(why))),
+        _ if has(&beyond) => Some((name, Err("a via, pad or branch lies between the two picked tracks, and a pair moves only up to there: drag one of them at a time".into()))),
+        _ => None,
+    }
 }
 
 /// The tracks of `net` that run beside the `legs` (tracks along one line, as wide as track `i` and
 /// on its layer): each with its gap to them and how much of it is beside the first leg.
-fn beside<'a>(b: &'a pcb::Board, i: usize, legs: &'a [Line], net: pcb::NetId) -> impl Iterator<Item = (usize, f64, f64)> + 'a {
+pub(super) fn beside<'a>(b: &'a pcb::Board, i: usize, legs: &'a [Line], net: pcb::NetId) -> impl Iterator<Item = (usize, f64, f64)> + 'a {
     let on = if let pcb::Kind::Track { layer, width, .. } = b.items[i].kind { Some((layer, width)) } else { None };
     b.items.iter().enumerate().filter_map(move |(j, item)| {
         let (pcb::Kind::Track { layer, a: p, b: q, width: w }, Some((l, width))) = (&item.kind, on) else { return None };
@@ -57,27 +79,6 @@ fn beside<'a>(b: &'a pcb::Board, i: usize, legs: &'a [Line], net: pcb::NetId) ->
         let gap = ((*p - leg.0).cross(dir) as f64 / dir.length()).abs() - (width + w) as f64 / 2.0;
         (gap > 0.0).then(|| (j, gap, shared(&legs[0])))
     })
-}
-
-/// The track beside the run of track `i`, and the runs of both, when either has bumps on it. None
-/// when track `i` is itself part of a bump.
-fn bumpy(b: &pcb::Board, lands: &[Port], i: usize, [net, other]: [pcb::NetId; 2], most: f64) -> Option<(usize, [Run; 2])> {
-    let pcb::Kind::Track { layer, .. } = b.items[i].kind else { return None };
-    let [here, there] = [net, other].map(|n| Net::of(b, lands, layer, Some(n)));
-    let run = here.run(i)?;
-    // The picked track first.
-    let lines = |r: &Run, i: usize| -> Vec<Line> { r.legs.iter().filter(|l| l.0 == i).chain(r.legs.iter().filter(|l| l.0 != i)).map(|l| l.1).collect() };
-    let legs = lines(&run, i);
-    let found: Vec<_> = beside(b, i, &legs, other).collect();
-    let gap = found.iter().map(|f| f.1).min_by(f64::total_cmp).filter(|g| *g <= most)?;
-    let j = found.iter().filter(|f| f.1 <= gap + LEVEL).max_by(|x, y| x.2.total_cmp(&y.2))?.0;
-    let with = there.run(j)?;
-    if run.bumps.is_empty() && with.bumps.is_empty() || here.tops(&run) || there.tops(&with) {
-        return None;
-    }
-    // On the top of a bump: its foot is nearer to the other half.
-    let nearer = beside(b, j, &lines(&with, j), net).any(|f| f.1 < gap - LEVEL);
-    (!nearer).then_some((j, [run, with]))
 }
 
 /// What dragging the halves `a` and `b` by `off` does; None when one would turn inside out or
@@ -104,39 +105,40 @@ pub(super) fn plan(a: &Slide, b: &Slide, off: Point) -> Option<[Plan; 2]> {
         (leads[0][k], leads[1][ends[k]]) = (turns[0], turns[1]);
     }
     let plans = [a.plan(off, Some(leads[0]))?, b.plan(off, Some(leads[1]))?];
-    let (was, now) = ([a, b].map(|s| lines(s, None)), [(a, &plans[0]), (b, &plans[1])].map(|(s, p)| lines(s, Some(p))));
+    let (was, now) = ([a, b].map(|s| lines(s, None, false)), [(a, &plans[0]), (b, &plans[1])].map(|(s, p)| lines(s, Some(p), false)));
     // Where they were closer than their run, as between two pads, they may still be.
     (apart(&now) >= pitch.min(apart(&was)) - SLACK).then_some(plans)
 }
 
 /// The least distance between the middles of the two halves.
-fn apart([a, b]: &[Vec<Line>; 2]) -> f64 {
-    a.iter().flat_map(|p| b.iter().map(|q| segment_distance(p.0, p.1, q.0, q.1))).fold(f64::INFINITY, f64::min)
+fn apart([a, b]: &[Vec<(Line, i64)>; 2]) -> f64 {
+    a.iter().flat_map(|p| b.iter().map(|q| segment_distance(p.0.0, p.0.1, q.0.0, q.0.1))).fold(f64::INFINITY, f64::min)
 }
 
-/// The dragged track and what meets it, as it was or as planned.
-fn lines(s: &Slide, plan: Option<&Plan>) -> Vec<Line> {
+/// The dragged track and what meets it with their widths, as they were or as planned; `push` as for
+/// [`Run::lines`](super::Run::lines).
+pub(super) fn lines(s: &Slide, plan: Option<&Plan>, push: bool) -> Vec<(Line, i64)> {
     let mut near: Vec<usize> = s.met.iter().flat_map(|m| m.next.iter().map(|n| n.0)).collect();
     let Some(plan) = plan else {
-        let own = s.run.map_or_else(|| vec![(s.ends[0], s.ends[1])], |r| r.lines(s.b, None));
+        let own = s.run.map_or_else(|| vec![((s.ends[0], s.ends[1]), s.width)], |r| r.lines(s.b, None, push));
         return near.into_iter().filter_map(|j| track(s, j)).chain(own).collect();
     };
     near.extend(plan.moved.iter().map(|m| m.0));
     near.sort_unstable();
     near.dedup();
     let left = near.into_iter().filter(|j| !plan.gone.contains(j)).filter_map(|j| {
-        let (mut p, mut q) = track(s, j)?;
+        let ((mut p, mut q), width) = track(s, j)?;
         for m in plan.moved.iter().filter(|m| m.0 == j) {
             if p == m.1 { p = m.2 } else { q = m.2 }
         }
-        Some((p, q))
+        Some(((p, q), width))
     });
-    let own = s.run.map_or_else(|| vec![(plan.ends[0], plan.ends[1])], |r| r.lines(s.b, Some(plan)));
-    left.chain(plan.add.iter().copied()).chain(own).collect()
+    let own = s.run.map_or_else(|| vec![((plan.ends[0], plan.ends[1]), s.width)], |r| r.lines(s.b, Some(plan), push));
+    left.chain(plan.add.iter().map(|l| (*l, s.width))).chain(own).collect()
 }
 
-fn track(s: &Slide, j: usize) -> Option<Line> {
-    if let pcb::Kind::Track { a, b, .. } = s.b.items[j].kind { Some((a, b)) } else { None }
+fn track(s: &Slide, j: usize) -> Option<(Line, i64)> {
+    if let pcb::Kind::Track { a, b, width, .. } = s.b.items[j].kind { Some(((a, b), width)) } else { None }
 }
 
 #[cfg(test)]
@@ -241,5 +243,46 @@ mod tests {
         let a = line(&mut s, "A", &[(-9000, 0), (0, 0)]);
         line(&mut s, "B", &[(-9000, 350), (0, 350)]);
         assert_eq!(drag(&mut s, a[0], (0, -500))["moved"], 1);
+    }
+
+    /// The search for the run looks at what is near each piece once, however far the drag goes, how
+    /// many places it tries on the way and how much else is on the board.
+    #[test]
+    fn the_run_is_looked_for_once_in_a_drag() {
+        for (bumps, mode) in [(10, "ignore"), (40, "ignore"), (40, "stop"), (40, "shove")] {
+            let mut s = board();
+            let p = line(&mut s, "USB_P", &[(-19_000, 0), (19_000, 0)]);
+            let mut n = vec![(-19_000, -400)];
+            for x in (0..bumps).map(|k| -18_000 + k * 900) {
+                n.extend([(x, -400), (x, -1_000), (x + 450, -1_000), (x + 450, -400)]);
+            }
+            n.push((19_000, -400));
+            let n = line(&mut s, "USB_N", &n);
+            // It stops short here, so it looks for the last place that fits.
+            pad(&mut s, "X", (-17_800, -2_000));
+            for picks in [vec![p[0]], vec![n[0]], vec![n[0], p[0]]] {
+                let looks = || super::super::run::looks::LOOKS.with(std::cell::Cell::get);
+                let drag = |s: &mut Session| {
+                    let before = looks();
+                    let items: Vec<_> = picks.iter().map(|id| json!({"in": "board", "board": 0, "id": id})).collect();
+                    let r = s.run("pcb.drag", json!({"items": items, "dx": 0, "dy": "-1.5mm", "mode": mode})).unwrap();
+                    assert_eq!(r["bumps"], bumps, "{r}");
+                    assert_eq!(r["note"].is_null(), mode == "ignore", "{r}");
+                    s.undo();
+                    looks() - before
+                };
+                let alone = drag(&mut s);
+                assert!(alone > 0 && alone <= 25 * (p.len() + n.len()), "{alone} looks for {} pieces", p.len() + n.len());
+                // Copper with no net could join any, so it is looked at where it is near, and only there.
+                let mut full = crate::session();
+                full.project = s.project.clone();
+                for k in 0..2_000 {
+                    let (x, y) = (-18_000 + k % 100 * 360, 5_000 + k / 100 * 500);
+                    let kind = pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(x * UM, y * UM), b: pt((x + 100) * UM, y * UM), width: 100 * UM };
+                    full.project.boards[0].items.push(pcb::Item { id: Id(1_000_000 + k.unsigned_abs()), origin: None, net: None, kind }.into());
+                }
+                assert_eq!(drag(&mut full), alone);
+            }
+        }
     }
 }
