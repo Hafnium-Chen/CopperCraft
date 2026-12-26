@@ -81,6 +81,9 @@ impl Live {
     }
 }
 
+/// How the status line about a layer that cannot be routed on ends.
+const NOT_COPPER: &str = " is not copper";
+
 impl Shell {
     fn route_options(&self, width: Option<Coord>, via: Option<(Coord, Coord)>) -> Options {
         Options { via, mode: MODES[self.opts.route_mode as usize].0, corner: CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].0, width, arc_radius: self.opts.arc_radius, ..Default::default() }
@@ -107,6 +110,16 @@ impl Shell {
         matches!(self.tool, Tool::Route { .. }).then(|| MODES[self.opts.route_mode as usize].2)
     }
 
+    /// Takes "Pick Top Layer to route: ..." off the status bar once another layer is current or the
+    /// routing tool is put down.
+    pub(super) fn drop_old_layer_notice(&mut self) {
+        let Some(said) = self.notice.strip_suffix(NOT_COPPER) else { return };
+        let current = self.layers.get(self.active_layer).is_some_and(|l| said.ends_with(&format!(": {}", l.name)));
+        if !current || !matches!(self.tool, Tool::Route { .. }) {
+            self.notice.clear();
+        }
+    }
+
     /// The copper layer a new track starts on: the current one. An internal plane is negative and
     /// cannot be routed on, so there it is the nearest signal layer (the upper of two as near),
     /// which becomes the current layer, and a message says so.
@@ -120,7 +133,7 @@ impl Shell {
             _ => {
                 let top = self.layers.iter().find(|l| l.id == pcb::Layer::Copper(0)).map_or("Top Layer", |l| l.name);
                 // In the status bar too: the Log is not open as a rule.
-                self.notice = format!("Pick {top} to route: {} is not copper", now.name);
+                self.notice = format!("Pick {top} to route: {}{NOT_COPPER}", now.name);
                 self.messages.push(format!("{} is not a copper layer: pick {top} or another copper layer to route on, or use Place > Line for a plain line", now.name));
                 return None;
             }

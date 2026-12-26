@@ -471,4 +471,30 @@ mod tests {
         assert!(s.live.is_some() && matches!(s.tool, Tool::Route { layer: 1, .. }));
         assert_eq!(s.notice, "");
     }
+
+    /// "Pick Top Layer to route" goes when another layer is picked or the tool is put down.
+    #[test]
+    fn the_line_about_a_layer_that_cannot_be_routed_on_does_not_stay() {
+        let draw = |s: &mut Shell| {
+            let ctx = egui::Context::default();
+            let mut out = ctx.run_ui(Default::default(), |ui| s.status_bar(ui));
+            out.textures_delta.clear();
+            s.notice.clone()
+        };
+        let refused = || {
+            let mut s = on_layer(pcb::Layer::Mechanical(1));
+            s.dispatch("pcb.route.interactive");
+            s.any_click(at(20, 20), Click::Left, 1_000);
+            s
+        };
+        let mut s = refused();
+        assert!(draw(&mut s).starts_with("Pick Top Layer"), "it stays until something changes");
+        s.active_layer = s.layers.iter().position(|l| l.id == pcb::Layer::Copper(1)).unwrap();
+        assert_eq!(draw(&mut s), "");
+        let mut s = refused();
+        s.tool = Tool::Select;
+        assert_eq!(draw(&mut s), "");
+        s.notice = "Sent R1 to Parts".into();
+        assert_eq!(draw(&mut s), "Sent R1 to Parts", "other lines stay");
+    }
 }

@@ -1028,6 +1028,7 @@ impl Shell {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        self.drop_old_layer_notice();
         ui.horizontal(|ui| {
             let o = self.be_origin();
             match self.cursor_mils.map(|p| p - egui::vec2(o.x as f32, o.y as f32) / view::NM_PER_MIL) {
