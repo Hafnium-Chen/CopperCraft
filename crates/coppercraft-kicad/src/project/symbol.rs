@@ -1,0 +1,305 @@
+//! Placed symbols: parts, power symbols and symbols that are only drawn.
+
+use super::nets::unescaped;
+use super::schematic::{Placed, Sx, Unit, justify, text_size};
+use super::text::{hidden, resolved, style, yes};
+use crate::import::{MAX_UNITS, child_text, fill_type, num, p2, pin_hidden, pin_type, symbol_pin, symbol_shape, unit_style};
+use crate::sexpr::Node;
+use coppercraft_model::Param;
+use coppercraft_model::geom::{Placement, Point, Rect, mm, pt};
+use coppercraft_model::params::ParamText;
+use coppercraft_model::sch::{Component, Kind, Label, PartAttrs, PartType, Pin, PinType, PowerPort, PowerStyle, Shape, Style, Symbol, Text};
+
+/// The colour of a KiCad `(color r g b a)`; None for the usual one, which is all zeros.
+pub(super) fn colour(n: &Node) -> Option<u32> {
+    let c = n.find("color")?;
+    let part = |i: usize| num(c, i).clamp(0.0, 255.0) as u32;
+    (num(c, 3) > 0.0).then(|| part(0) << 16 | part(1) << 8 | part(2))
+}
+
+/// A drawn shape and its look, in the frame of `n`'s own numbers.
+pub(super) fn shape(n: &Node, said: &mut Vec<String>) -> Option<(Shape, Style)> {
+    let mut one = Symbol::default();
+    symbol_shape(n, &mut one, said);
+    let mut shape = one.shapes.pop()?;
+    if let Shape::Rect { a, b, width, filled } = shape && let Some(r) = child_text(n, "radius").and_then(|r| r.parse().ok()).filter(|r| *r > 0.0) {
+        shape = Shape::RoundRect { a, b, radius: pt(mm(r), mm(r)), width, filled };
+    }
+    let fill = n.find("fill").filter(|_| fill_type(n) == "color").and_then(colour);
+    let stroke = n.find("stroke");
+    let look = Style {
+        color: stroke.and_then(colour),
+        fill,
+        dash: stroke.map(super::schematic::dash).unwrap_or_default(),
+        hollow: matches!(fill_type(n), "none" | "no") && matches!(shape, Shape::Rect { .. } | Shape::RoundRect { .. } | Shape::Ellipse { .. } | Shape::Polygon { .. }),
+    };
+    Some((shape, look))
+}
+
+/// The numbers of a pin that stands for several, as `[1-3,7]` does since KiCad 10; else its own.
+fn stacked(number: &str) -> Vec<String> {
+    let one = || vec![number.to_string()];
+    let Some(list) = number.strip_prefix('[').and_then(|n| n.strip_suffix(']')) else { return one() };
+    let mut out = vec![];
+    for piece in list.split(',').map(str::trim) {
+        let split = |s: &str| { let at = s.trim_end_matches(|c: char| c.is_ascii_digit()).len(); (s[..at].to_string(), s[at..].parse::<u32>().ok()) };
+        match piece.split_once('-').map(|(a, b)| (split(a), split(b))) {
+            Some(((p, Some(a)), (q, Some(b)))) if (q.is_empty() || p == q) && a <= b && b - a < 1000 => out.extend((a..=b).map(|i| format!("{p}{i}"))),
+            Some(_) => return one(),
+            None if piece.is_empty() => return one(),
+            None => out.push(piece.into()),
+        }
+    }
+    out
+}
+
+/// A pin of a symbol in the file, one for each of its numbers.
+fn pins(n: &Node, unit: u32, def: &Node, other: &dyn Fn(&str) -> Option<String>) -> Vec<Pin> {
+    let mut pin = symbol_pin(n);
+    let mut name = n.find("name").and_then(|c| c.arg(0)).unwrap_or("").to_string();
+    if let Some(alternate) = other(&pin.number) && let Some(a) = n.find_all("alternate").find(|a| a.arg(0) == Some(&alternate)) {
+        pin.electrical = pin_type(a.arg(1).unwrap_or(""));
+        name = alternate;
+    }
+    pin.name = if name == "~" { String::new() } else { unescaped(&name) };
+    pin.part = unit;
+    // A hidden power input joins the net of its name. Other hidden pins connect only where they are.
+    pin.hidden = pin_hidden(n);
+    pin.hidden_net = (pin.hidden && !pin.no_connect && pin.electrical != PinType::Power).then(String::new);
+    let height = |of: &str| n.find(of).map(|c| style(c).height);
+    let off = |of: &str, names: &str| def.find(names).is_some_and(pin_hidden) || height(of) == Some(0);
+    pin.hide_name = off("name", "pin_names");
+    pin.hide_number = off("number", "pin_numbers");
+    pin.name_size = height("name").map_or(0, text_size);
+    pin.number_size = height("number").map_or(0, text_size);
+    let numbers = stacked(&pin.number);
+    numbers.into_iter().enumerate().map(|(i, number)| Pin { number: unescaped(&number), hide_number: pin.hide_number || i > 0, hide_name: pin.hide_name || i > 0, ..pin.clone() }).collect()
+}
+
+/// Which way a power symbol is drawn from its pin, and how it looks most like here.
+fn power_look(symbol: &Symbol, hot: Point, net: &str) -> (f64, PowerStyle) {
+    let body: Rect = symbol.shapes.iter().map(Shape::bbox).flat_map(|r| [r.min, r.max]).collect();
+    let mid = if symbol.shapes.is_empty() { pt(0, 1) } else { pt((body.min.x + body.max.x) / 2 - hot.x, (body.min.y + body.max.y) / 2 - hot.y) };
+    let angle = match (mid.x.abs() > mid.y.abs(), mid.x > 0, mid.y >= 0) {
+        (true, right, _) => if right { 0.0 } else { 180.0 },
+        (_, _, up) => if up { 90.0 } else { 270.0 },
+    };
+    let name = net.to_ascii_uppercase();
+    let look = match angle == 270.0 {
+        true if ["EARTH", "CHASSIS", "SHIELD"].iter().any(|w| name.contains(w)) || name == "PE" => PowerStyle::Earth,
+        true => PowerStyle::SignalGround,
+        false => PowerStyle::Bar,
+    };
+    (angle, look)
+}
+
+/// How a placed symbol stands: KiCad flips it after turning it, and we before.
+pub(super) fn placement(n: &Node, at: Point) -> Placement {
+    let turn = n.find("at").map_or(0.0, |a| num(a, 2));
+    let (rotation, mirror) = match child_text(n, "mirror") {
+        Some("y") => (-turn, true),
+        Some(_) => (180.0 - turn, true),
+        None => (turn, false),
+    };
+    Placement { at, rotation: rotation.rem_euclid(360.0), mirror }
+}
+
+impl Sx<'_> {
+    /// The symbol that `n` places, in its own frame: the pins of every unit, and the drawing of
+    /// `unit`. Also how many units it has.
+    fn drawn(&mut self, n: &Node, def: &Node, unit: u32, who: &str) -> (Symbol, u32) {
+        let body: u32 = child_text(n, "body_style").or_else(|| child_text(n, "convert")).and_then(|s| s.parse().ok()).unwrap_or(1);
+        let other = |number: &str| n.find_all("pin").find(|p| p.arg(0) == Some(number)).and_then(|p| child_text(p, "alternate")).map(String::from);
+        let (mut out, mut units, mut said) = (Symbol::default(), 1, vec![]);
+        for part in def.find_all("symbol") {
+            let Some((u, b)) = part.arg(0).and_then(unit_style) else { continue };
+            units = units.max(u.min(MAX_UNITS));
+            if b != 0 && b != body {
+                continue;
+            }
+            let Node::List(children) = part else { continue };
+            for c in children {
+                match c.head() {
+                    Some("pin") => out.pins.extend(pins(c, u, def, &other)),
+                    Some("text") if u == 0 || u == unit => {
+                        let (s, at) = (style(c), p2(c, "at"));
+                        // The angle of a text in a symbol is in tenths of a degree.
+                        let angle = c.find("at").map_or(0.0, |a| num(a, 2)) / 10.0;
+                        let text = resolved(c.arg(0).unwrap_or(""), &[&self.field_vars, &self.vars], &mut self.notes, who);
+                        out.styles.resize(out.shapes.len(), Style::default());
+                        out.shapes.push(Shape::Text(Text { at: pt(mm(at.0), mm(at.1)), text, size: text_size(s.height), angle, justify: justify(&s), font: s.font }));
+                    }
+                    Some("text_box") => self.notes.note("a text box in a symbol is left out", who),
+                    Some(_) if u == 0 || u == unit => {
+                        if let Some((shape, look)) = shape(c, &mut said) {
+                            out.styles.resize(out.shapes.len(), Style::default());
+                            out.shapes.push(shape);
+                            out.styles.push(look);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        said.iter().for_each(|s| self.notes.note(s, who));
+        if out.styles.iter().all(Style::is_default) {
+            out.styles.clear();
+        }
+        (out, units)
+    }
+
+    /// The parameters of a symbol, and which of its fields are drawn and where.
+    fn fields(&mut self, n: &Node, place: &Placement, who: &str) -> (Vec<Param>, Vec<ParamText>) {
+        let (mut params, mut shown) = (vec![], vec![]);
+        for p in n.find_all("property") {
+            let (Some(name), Some(value)) = (p.arg(0), p.arg(1)) else { continue };
+            if name.starts_with("ki_") || value.is_empty() || value == "~" {
+                continue;
+            }
+            let value = resolved(value, &[&self.field_vars, &self.vars], &mut self.notes, who);
+            let called = match name {
+                "Reference" => "Designator",
+                n => n,
+            };
+            if !hidden(p) && name != "Footprint" {
+                let s = style(p);
+                let at = place.unapply(self.point(p2(p, "at")));
+                shown.push(ParamText { name: called.into(), at, size: text_size(s.height), angle: p.find("at").map_or(0.0, |a| num(a, 2)), justify: justify(&s), show_name: yes(p, "show_name") });
+            }
+            if !matches!(name, "Reference" | "Footprint" | "Description") {
+                params.push(Param { name: name.into(), value });
+            }
+        }
+        (params, shown)
+    }
+
+    pub fn symbol(&mut self, n: &Node) {
+        let lib_id = child_text(n, "lib_id").unwrap_or("").to_string();
+        let units = self.units(n);
+        let first = units[0].clone();
+        let who = first.designator.clone();
+        let Some(&def) = self.lib.get(child_text(n, "lib_name").unwrap_or(&lib_id)) else {
+            return self.notes.note("a symbol whose drawing is not in the file is left out; open and save it in KiCad", &who);
+        };
+        let field = |name: &str| n.find_all("property").find(|p| p.arg(0) == Some(name)).and_then(|p| p.arg(1)).unwrap_or("");
+        self.field_vars = n.find_all("property").filter_map(|p| Some((p.arg(0)?.to_uppercase(), p.arg(1)?.to_string()))).collect();
+        self.field_vars.insert("REFERENCE".into(), who.clone());
+        let place = placement(n, self.point(p2(n, "at")));
+        let (mut symbol, part_count) = self.drawn(n, def, first.part, &who);
+        let power = def.find("power");
+        let value = resolved(field("Value"), &[&self.field_vars, &self.vars], &mut self.notes, &who);
+        if let Some(p) = power {
+            let net = unescaped(&value);
+            let inputs = symbol.pins.iter().filter(|p| p.electrical == PinType::Power).count();
+            if inputs == 1 && symbol.pins.len() == 1 {
+                let label = n.find_all("property").find(|p| p.arg(0) == Some("Value")).is_some_and(|p| !hidden(p));
+                return self.power(n, &symbol, &place, net, label, p.arg(0) == Some("local"));
+            }
+            // The inputs of a power symbol are on the net of its value, whatever they are called.
+            symbol.pins.iter_mut().filter(|p| p.electrical == PinType::Power).for_each(|p| (p.hidden, p.hidden_net) = (true, Some(net.clone())));
+        }
+        let (params, shown) = self.fields(n, &place, &who);
+        let said = |what: &str, v: &str| child_text(n, what) == Some(v);
+        let (no_bom, no_board) = (said("in_bom", "no"), said("on_board", "no"));
+        let kind = match () {
+            () if who.starts_with('#') || power.is_some() => PartType::Graphical,
+            () if no_board && !no_bom => PartType::Mechanical,
+            () if no_bom || self.uses.iter().all(|u| u.no_bom) => PartType::StandardNoBom,
+            () => PartType::Standard,
+        };
+        if kind == PartType::StandardNoBom && no_board {
+            self.notes.note("a part that KiCad keeps off the board goes on it with Update PCB here", &who);
+        }
+        if kind == PartType::Standard && self.uses.iter().any(|u| u.no_bom) {
+            self.notes.note("a part that KiCad leaves out of the bill of materials for some uses of its sheet is in it for all here", &who);
+        }
+        let footprint = field("Footprint");
+        let component = Component {
+            designator: first.designator.clone(),
+            part: first.part,
+            part_count,
+            placement: place,
+            symbol,
+            lib_ref: unescaped(lib_id.rsplit_once(':').map_or(lib_id.as_str(), |(_, n)| n)),
+            description: field("Description").into(),
+            params,
+            footprints: if footprint.is_empty() { vec![] } else { vec![unescaped(footprint.rsplit_once(':').map_or(footprint, |(_, n)| n))] },
+            unique_id: child_text(n, "uuid").unwrap_or("").into(),
+            shown: Some(shown),
+            attrs: PartAttrs { kind, locked: said("locked", "yes"), ..Default::default() },
+        };
+        let id = self.push(n, Kind::Component(component), Style::default());
+        self.placed.push(Placed { id, units, not_fitted: said("dnp", "yes"), drawing: kind == PartType::Graphical });
+        self.field_vars.clear();
+    }
+
+    /// A symbol that only names a net.
+    fn power(&mut self, n: &Node, symbol: &Symbol, place: &Placement, net: String, show_net: bool, local: bool) {
+        let hot = symbol.pins[0].hot();
+        let at = place.apply(hot);
+        if local {
+            self.notes.note("a power symbol that names a net on its own sheet only is a net label here", &net);
+            self.push(n, Kind::NetLabel(Label { at, text: net, angle: 0.0, size: 0, font: Default::default(), justify: Default::default() }), Style::default());
+            return;
+        }
+        let (angle, style) = power_look(symbol, hot, &net);
+        let angle = place.angle(angle).round();
+        self.push(n, Kind::PowerPort(PowerPort { at, net, style, angle, show_net, ..Default::default() }), Style::default());
+    }
+
+    /// What the symbol is called in each use of this sheet.
+    fn units(&mut self, n: &Node) -> Vec<Unit> {
+        let own = |name: &str| n.find_all("property").find(|p| p.arg(0) == Some(name)).and_then(|p| p.arg(1)).unwrap_or("").to_string();
+        let unit = |n: &Node| child_text(n, "unit").and_then(|u| u.parse().ok()).filter(|u| (1..=MAX_UNITS).contains(u)).unwrap_or(1);
+        let projects: Vec<&Node> = n.find("instances").map(|i| i.find_all("project").collect()).unwrap_or_default();
+        let at = |path: &str, mine: bool| {
+            let of = projects.iter().filter(|p| (p.arg(0) == Some(self.name)) == mine);
+            of.flat_map(|p| p.find_all("path")).find(|p| p.arg(0) == Some(path))
+        };
+        let mut lost = false;
+        let out = self.uses.iter().map(|u| match at(&u.path, true).or_else(|| at(&u.path, false)) {
+            Some(p) => Unit { designator: child_text(p, "reference").unwrap_or("").into(), part: unit(p), variants: p.find_all("variant").cloned().collect() },
+            None => {
+                lost = true;
+                Unit { designator: own("Reference"), part: unit(n), variants: vec![] }
+            }
+        }).collect();
+        if lost && self.uses.len() > 1 {
+            self.notes.note("a part has no designator of its own in some uses of its sheet; annotate the design (Tools > Annotation)", &own("Reference"));
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sexpr::parse;
+
+    #[test]
+    fn a_stacked_pin_is_each_of_its_numbers() {
+        assert_eq!(stacked("[1-3,7]"), ["1", "2", "3", "7"]);
+        assert_eq!(stacked("[A1-A2]"), ["A1", "A2"]);
+        assert_eq!(stacked("[A1-B2]"), ["[A1-B2]"]);
+        assert_eq!(stacked("[]"), ["[]"]);
+        assert_eq!(stacked("12"), ["12"]);
+    }
+
+    #[test]
+    fn symbols_turn_and_flip_as_in_kicad() {
+        // A point 1 right and 2 up in the symbol, which KiCad (Y down) draws at these places.
+        let at = |t: &str| placement(&parse(t).unwrap(), pt(0, 0)).apply(pt(1, 2));
+        assert_eq!(at("(symbol (at 0 0 0))"), pt(1, 2));
+        assert_eq!(at("(symbol (at 0 0 90))"), pt(-2, 1));
+        assert_eq!(at("(symbol (at 0 0 0) (mirror y))"), pt(-1, 2));
+        assert_eq!(at("(symbol (at 0 0 0) (mirror x))"), pt(1, -2));
+    }
+
+    #[test]
+    fn colours_that_say_nothing_are_the_usual_ones() {
+        let of = |t: &str| colour(&parse(t).unwrap());
+        assert_eq!(of("(stroke (color 0 0 0 0))"), None);
+        assert_eq!(of("(stroke (color 255 0 16 1))"), Some(0xFF_0010));
+        assert_eq!(of("(stroke (width 0))"), None);
+    }
+}

@@ -106,7 +106,7 @@ struct Def<'a> {
     parent: Option<&'a str>,
 }
 
-fn pin_type(t: &str) -> PinType {
+pub(crate) fn pin_type(t: &str) -> PinType {
     match t {
         "input" => PinType::Input,
         "output" => PinType::Output,
@@ -126,7 +126,7 @@ fn small(pts: &[Point]) -> bool {
     span(|p| p.x).max(span(|p| p.y)) <= mm(2.54)
 }
 
-fn symbol_shape(n: &Node, out: &mut Symbol, warn: &mut Vec<String>) {
+pub(crate) fn symbol_shape(n: &Node, out: &mut Symbol, warn: &mut Vec<String>) {
     let (w, kind) = (width_of(n), fill_type(n));
     let p = |q: (f64, f64)| pt(mm(q.0), mm(q.1));
     match n.head() {
@@ -167,7 +167,7 @@ fn symbol_shape(n: &Node, out: &mut Symbol, warn: &mut Vec<String>) {
     }
 }
 
-fn symbol_pin(n: &Node) -> Pin {
+pub(crate) fn symbol_pin(n: &Node) -> Pin {
     let (x, y) = (num(n.find("at").unwrap_or(n), 0), num(n.find("at").unwrap_or(n), 1));
     let ka = n.find("at").map_or(0.0, |a| num(a, 2));
     let len = mm(child_text(n, "length").and_then(|s| s.parse().ok()).unwrap_or(0.0));
@@ -194,16 +194,16 @@ fn symbol_pin(n: &Node) -> Pin {
         hide_name: false,
         part: 0,
         number_size: 0,
-        name_size: 0, hidden_net: None,
+        name_size: 0, hidden_net: None, no_connect: kind == "no_connect",
     }
 }
 
 /// The most units a symbol may have. Units that are missing are made too, so one absurd number
 /// would fill the memory.
-const MAX_UNITS: u32 = 1000;
+pub(crate) const MAX_UNITS: u32 = 1000;
 
 /// `Name_unit_style` of a sub-symbol.
-fn unit_style(name: &str) -> Option<(u32, u32)> {
+pub(crate) fn unit_style(name: &str) -> Option<(u32, u32)> {
     let mut it = name.rsplitn(3, '_');
     let style = it.next()?.parse().ok()?;
     let unit = it.next()?.parse().ok()?;

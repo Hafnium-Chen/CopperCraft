@@ -11,15 +11,20 @@ mod notes;
 mod outline;
 mod pad;
 mod routing;
+mod picture;
 mod rules;
+mod schematic;
+mod sheets;
 mod stack;
+mod symbol;
 pub(crate) mod text;
 mod unused;
 mod zone;
 
 use crate::sexpr::{Doc, Node};
-use coppercraft_model::Project;
+use coppercraft_model::{Origin, Project};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// What an import made, and what to tell the user about it.
@@ -32,12 +37,46 @@ pub struct Imported {
     pub info: Vec<String>,
 }
 
-/// The board formats of KiCad 8, the oldest read, and KiCad 10, the newest known.
-const OLDEST: i64 = 20_240_108;
-const NEWEST: i64 = 20_260_206;
+/// Where each object came from: its KiCad file and uuid, and a number for each of the pieces it is here.
+struct Origins {
+    file: String,
+    seen: HashMap<String, u32>,
+}
+
+impl Origins {
+    fn new(file: &str) -> Origins {
+        Origins { file: file.into(), seen: HashMap::new() }
+    }
+
+    fn next(&mut self, uuid: &str) -> Origin {
+        let n = self.seen.entry(uuid.to_string()).or_default();
+        *n += 1;
+        Origin { file: self.file.clone(), stream: uuid.to_string(), index: *n - 1 }
+    }
+}
+
+/// A kind of KiCad file and the formats of it that are read.
+struct Format {
+    head: &'static str,
+    what: &'static str,
+    /// The format of KiCad 8, the first ones of 9 and 10, and the newest known.
+    oldest: i64,
+    nine: i64,
+    ten: i64,
+    newest: i64,
+}
+
+/// The KiCad that saved a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Age {
+    Of(u8),
+    Newer(i64),
+}
+
+const BOARD: Format = Format { head: "kicad_pcb", what: "board", oldest: 20_240_108, nine: 20_240_300, ten: 20_241_230, newest: 20_260_206 };
 
 /// The board, project settings and rules files of the KiCad project that `path` names: its
-/// `.kicad_pro`, its `.kicad_pcb` or its folder.
+/// `.kicad_pro`, its `.kicad_pcb`, its top `.kicad_sch` or its folder.
 fn files(path: &Path) -> Result<(PathBuf, PathBuf, PathBuf), String> {
     let named = if path.is_dir() {
         let mut found: Vec<PathBuf> = std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))?.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "kicad_pro")).collect();
@@ -51,9 +90,9 @@ fn files(path: &Path) -> Result<(PathBuf, PathBuf, PathBuf), String> {
         path.to_path_buf()
     };
     match named.extension().and_then(|e| e.to_str()) {
-        Some("kicad_pro" | "kicad_pcb") => Ok((named.with_extension("kicad_pcb"), named.with_extension("kicad_pro"), named.with_extension("kicad_dru"))),
-        Some("pro" | "brd") => Err(format!("{} is from KiCad 5 or older; open it in KiCad 10, save it, and import the .kicad_pro", named.display())),
-        _ => Err(format!("{} is not a KiCad project; give a .kicad_pro or .kicad_pcb file", named.display())),
+        Some("kicad_pro" | "kicad_pcb" | "kicad_sch") => Ok((named.with_extension("kicad_pcb"), named.with_extension("kicad_pro"), named.with_extension("kicad_dru"))),
+        Some("pro" | "brd" | "sch") => Err(format!("{} is from KiCad 5 or older; open it in KiCad 10, save it, and import the .kicad_pro", named.display())),
+        _ => Err(format!("{} is not a KiCad project; give its .kicad_pro, .kicad_pcb or top .kicad_sch file", named.display())),
     }
 }
 
@@ -66,26 +105,37 @@ fn read_if_there(p: &Path) -> Result<Option<String>, String> {
     if p.exists() { read(p).map(Some) } else { Ok(None) }
 }
 
-/// A board file's tree, refused when it is not one this can read.
-fn board_tree(text: &str, file: &str, warnings: &mut Vec<String>, info: &mut Vec<String>) -> Result<Node, String> {
+/// A file's tree and the KiCad it is from, refused when it is not one this can read.
+fn tree(text: &str, file: &str, f: &Format) -> Result<(Node, Age), String> {
     let doc = Doc::parse(text).map_err(|e| format!("{file} is damaged: {e}; restore it from a backup, or open and save it in KiCad"))?;
     let root = doc.root();
-    if root.head() != "kicad_pcb" {
-        return Err(format!("{file} is not a KiCad board"));
+    if root.head() != f.head {
+        return Err(format!("{file} is not a KiCad {}", f.what));
     }
     let version = root.value("version").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-    if version < OLDEST {
-        return Err(format!("{file} was saved by KiCad 7 or older (format {version}); open it in KiCad 10, save it, and import it again"));
-    }
-    if version > NEWEST {
-        warnings.push(format!("{file} was saved by a newer KiCad (format {version}) than this version knows ({NEWEST}): check the board against KiCad's own"));
-    } else if version <= 20_241_229 {
-        info.push(format!("{file} is in the format of KiCad {}", if version < 20_240_300 { 8 } else { 9 }));
-    }
-    Ok(root.to_node())
+    let age = match version {
+        v if v < f.oldest => return Err(format!("{file} was saved by KiCad 7 or older (format {version}); open it in KiCad 10, save it, and import it again")),
+        v if v > f.newest => Age::Newer(v),
+        v if v >= f.ten => Age::Of(10),
+        v if v >= f.nine => Age::Of(9),
+        _ => Age::Of(8),
+    };
+    Ok((root.to_node(), age))
 }
 
-/// Open the KiCad project at `path` (a `.kicad_pro`, a `.kicad_pcb` or a folder with one project).
+/// The top sheets of the project: its own schematic, and with KiCad 10 any others it lists.
+fn top_sheets(dir: &Path, name: &str, settings: &Value) -> Vec<PathBuf> {
+    let listed = settings["schematic"]["top_level_sheets"].as_array().into_iter().flatten().filter_map(|s| s["filename"].as_str());
+    let mut out: Vec<PathBuf> = listed.map(|f| dir.join(f)).filter(|p| p.is_file()).collect();
+    let own = dir.join(format!("{name}.kicad_sch"));
+    if out.is_empty() && own.is_file() {
+        out.push(own);
+    }
+    out
+}
+
+/// Open the KiCad project at `path` (a `.kicad_pro`, `.kicad_pcb` or `.kicad_sch`, or a folder with
+/// one project).
 pub fn import_project(path: &Path) -> Result<Imported, String> {
     let (pcb, pro, dru) = files(path)?;
     let name = pcb.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -97,16 +147,28 @@ pub fn import_project(path: &Path) -> Result<Imported, String> {
             Value::Null
         }
     };
-    if !pcb.exists() {
-        return Err(format!("{} is not there, and only the board of a KiCad project is read so far", pcb.display()));
+    let dir = std::path::absolute(&pcb).ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+    let sheets = top_sheets(&dir, &name, &settings);
+    if !pcb.exists() && sheets.is_empty() {
+        return Err(format!("{} has neither a board ({name}.kicad_pcb) nor a schematic ({name}.kicad_sch) beside it", path.display()));
     }
     let file = pcb.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let root = board_tree(&read(&pcb)?, &file, &mut out.warnings, &mut out.info)?;
-    let custom = read_if_there(&dru)?;
-    let dir = std::path::absolute(&pcb).ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
-    board::import(&root, &board::Source { file: &file, name: &name, dir: &dir, settings: &settings, rules: custom.as_deref() }, &mut out)?;
-    if pcb.with_extension("kicad_sch").exists() {
-        out.warnings.push(format!("the schematic {name}.kicad_sch was not read: only the board of a KiCad project is so far"));
+    if pcb.exists() {
+        let (root, age) = tree(&read(&pcb)?, &file, &BOARD)?;
+        match age {
+            Age::Of(10) => {}
+            Age::Of(v) => out.info.push(format!("{file} is in the format of KiCad {v}")),
+            Age::Newer(v) => out.warnings.push(format!("{file} was saved by a newer KiCad (format {v}) than this version knows ({}): check the board against KiCad's own", BOARD.newest)),
+        }
+        let custom = read_if_there(&dru)?;
+        board::import(&root, &board::Source { file: &file, name: &name, dir: &dir, settings: &settings, rules: custom.as_deref() }, &mut out)?;
+    } else {
+        out.warnings.push(format!("there is no board {file}, so only the schematic was read, without the net classes and rules of {name}.kicad_pro"));
+    }
+    if sheets.is_empty() {
+        out.warnings.push(format!("there is no schematic {name}.kicad_sch, so only the board was read"));
+    } else {
+        schematic::import(&dir, &name, &sheets, &settings, &mut out)?;
     }
     Ok(out)
 }

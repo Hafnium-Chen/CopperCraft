@@ -3,11 +3,13 @@
 use super::board::Cx;
 use super::graphic::Frame;
 use super::layers::names;
+use super::notes::Notes;
 use crate::import::{child_text, num, pin_hidden};
 use crate::sexpr::Node;
 use coppercraft_model::geom::{Point, mm, pt};
 use coppercraft_model::pcb::{Item, Kind, Text, TextFont};
 use coppercraft_model::stroke_font;
+use std::collections::HashMap;
 
 // Measured from KiCad's plots, in text heights.
 /// The distance between lines of text.
@@ -25,22 +27,22 @@ pub(crate) fn inset(height: i64, stroke: i64, up: i64) -> Point {
 }
 
 /// How a text is set: its `(effects ..)`.
-struct Style {
-    height: i64,
+pub(super) struct Style {
+    pub height: i64,
     stroke: i64,
-    font: TextFont,
+    pub font: TextFont,
     /// -1 left, 0 centred, 1 right.
-    across: i64,
+    pub across: i64,
     /// 1 above the point, 0 centred, -1 below.
-    up: i64,
+    pub up: i64,
     mirror: bool,
 }
 
-fn yes(n: &Node, name: &str) -> bool {
+pub(super) fn yes(n: &Node, name: &str) -> bool {
     n.find(name).is_some_and(|c| c.arg(0).is_none_or(|v| v == "yes")) || matches!(n, Node::List(v) if v.iter().any(|c| matches!(c, Node::Atom(a) if a == name)))
 }
 
-fn style(n: &Node) -> Style {
+pub(super) fn style(n: &Node) -> Style {
     let e = n.find("effects");
     let font = e.and_then(|e| e.find("font"));
     let height = font.and_then(|f| f.find("size")).map_or(1.0, |s| num(s, 0));
@@ -64,27 +66,27 @@ pub(super) fn hidden(n: &Node) -> bool {
     pin_hidden(n) || n.find("effects").is_some_and(pin_hidden)
 }
 
-impl Cx<'_> {
-    /// `text` with KiCad's `${NAME}` replaced by what the project says NAME is.
-    fn resolved(&mut self, text: &str, who: &str) -> String {
-        let mut out = String::new();
-        let mut rest = text;
-        while let Some(i) = rest.find("${") {
-            let Some(len) = rest[i..].find('}') else { break };
-            let name = &rest[i + 2..i + len];
-            out.push_str(&rest[..i]);
-            match self.part_vars.get(&name.to_uppercase()).or_else(|| self.vars.get(&name.to_uppercase())) {
-                Some(v) => out.push_str(v),
-                None => {
-                    self.notes.note(&format!("a text has the KiCad variable ${{{name}}}, which is shown as it is"), who);
-                    out.push_str(&rest[i..=i + len]);
-                }
+/// `text` with KiCad's `${NAME}` replaced by what the first of `vars` that knows NAME says it is.
+pub(super) fn resolved(text: &str, vars: &[&HashMap<String, String>], notes: &mut Notes, who: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("${") {
+        let Some(len) = rest[i..].find('}') else { break };
+        let name = &rest[i + 2..i + len];
+        out.push_str(&rest[..i]);
+        match vars.iter().find_map(|v| v.get(&name.to_uppercase())) {
+            Some(v) => out.push_str(v),
+            None => {
+                notes.note(&format!("a text has the KiCad variable ${{{name}}}, which is shown as it is"), who);
+                out.push_str(&rest[i..=i + len]);
             }
-            rest = &rest[i + len + 1..];
         }
-        out + rest
+        rest = &rest[i + len + 1..];
     }
+    out + rest
+}
 
+impl Cx<'_> {
     /// The items of one text: a line of text each. `special` is what our text says when it is a
     /// field of the part.
     pub fn text(&mut self, n: &Node, text: &str, special: Option<&str>, frame: &Frame, uuid: &str, who: &str) -> Vec<Item> {
@@ -96,7 +98,7 @@ impl Cx<'_> {
         });
         let text = match special {
             Some(s) => s.to_string(),
-            None => self.resolved(text, who),
+            None => resolved(text, &[&self.part_vars, &self.vars], &mut self.notes, who),
         };
         if text.trim().is_empty() {
             return vec![];

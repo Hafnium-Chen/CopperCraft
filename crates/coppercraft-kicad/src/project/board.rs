@@ -8,7 +8,7 @@ use super::notes::Notes;
 use super::pad::{Margins, margins};
 use super::unused::{Ends, Unused};
 use super::zone::Pours;
-use super::{Imported, outline, routing, stack};
+use super::{Imported, Origins, outline, routing, stack};
 use crate::import::child_text;
 use crate::sexpr::Node;
 use coppercraft_model::flip::Flip;
@@ -57,15 +57,13 @@ pub(super) struct Cx<'a> {
     pub pours: Pours,
     pub keepouts: Vec<KeepOutKinds>,
     pub unused: Vec<Unused>,
-    seen: HashMap<String, u32>,
+    origins: Origins,
 }
 
 impl Cx<'_> {
     /// Where the next piece of the KiCad object `uuid` came from.
     pub fn origin(&mut self, uuid: &str) -> Origin {
-        let n = self.seen.entry(uuid.to_string()).or_default();
-        *n += 1;
-        Origin { file: self.file.to_string(), stream: uuid.to_string(), index: *n - 1 }
+        self.origins.next(uuid)
     }
 }
 
@@ -85,7 +83,7 @@ fn shown(root: &Node, copper: &[String]) -> Vec<String> {
 }
 
 /// The text variables of the title block and the project.
-fn variables(root: &Node, src: &Source) -> HashMap<String, String> {
+pub(super) fn variables(root: &Node, name: &str, file: &str, settings: &Value) -> HashMap<String, String> {
     let mut out: HashMap<String, String> = HashMap::new();
     let title = root.find("title_block");
     let mut set = |name: &str, value: &str| { out.insert(name.to_uppercase(), value.to_string()); };
@@ -96,9 +94,9 @@ fn variables(root: &Node, src: &Source) -> HashMap<String, String> {
     for c in title.into_iter().flat_map(|t| t.find_all("comment")) {
         set(&format!("COMMENT{}", c.arg(0).unwrap_or("")), c.arg(1).unwrap_or(""));
     }
-    set("PROJECTNAME", src.name);
-    set("FILENAME", src.file);
-    for (k, v) in src.settings["text_variables"].as_object().into_iter().flatten() {
+    set("PROJECTNAME", name);
+    set("FILENAME", file);
+    for (k, v) in settings["text_variables"].as_object().into_iter().flatten() {
         set(k, v.as_str().unwrap_or(""));
     }
     out
@@ -240,10 +238,10 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
     let mut cx = Cx {
         file: src.file, dir: src.dir, project: &mut out.project, warnings: &mut out.warnings,
         flip: Flip::new(copper.len(), &layers::PAIRS), copper, shown,
-        nets: Nets::new(root), notes: Notes::default(), vars: variables(root, src), part_vars: HashMap::new(), used: BTreeSet::new(),
+        nets: Nets::new(root), notes: Notes::default(), vars: variables(root, src.name, src.file, src.settings), part_vars: HashMap::new(), used: BTreeSet::new(),
         margins: Margins { ratio: setup("pad_to_paste_clearance_ratio"), ..margins(root, Margins { mask: mm(setup("pad_to_mask_clearance")), paste: mm(setup("pad_to_paste_clearance")), ratio: 0.0 }) },
         tented: routing::tented(root), edge_clearance: mm(default_edge), locked: 0,
-        items: vec![], pours: Pours::default(), keepouts: vec![], unused: vec![], seen: HashMap::new(),
+        items: vec![], pours: Pours::default(), keepouts: vec![], unused: vec![], origins: Origins::new(src.file),
     };
     let mut read = cx.read(root);
     for how in root.find("setup").map(routing::closed_up).unwrap_or_default() {
@@ -305,4 +303,4 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
 }
 
 /// The variant that leaves out what KiCad marks Do not populate.
-const VARIANT: &str = "KiCad";
+pub(super) const VARIANT: &str = "KiCad";

@@ -956,13 +956,16 @@ pub struct Pin {
     /// does nothing, so it is kept for export whatever `hidden` says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden_net: Option<String>,
+    /// KiCad's "unconnected" pin: with KiCad's net rules it stays alone, whatever is drawn to it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_connect: bool,
 }
 
 impl Pin {
     /// The net a hidden pin joins by name: its Connect To net, else its own name. None for a
     /// shown pin and for a hidden pin with neither, which connects to nothing.
     pub fn power_net(&self) -> Option<&str> {
-        if !self.hidden {
+        if !self.hidden || self.no_connect {
             return None;
         }
         Some(self.hidden_net.as_deref().unwrap_or(&self.name)).filter(|n| !n.is_empty())
@@ -1567,7 +1570,7 @@ mod pin_label_tests {
 
     #[test]
     fn a_name_equal_to_a_hidden_number_is_still_printed() {
-        let pin = Pin { number: "2".into(), name: "2".into(), at: Point::ZERO, length: 2_540_000, angle: 180.0, electrical: PinType::Passive, hidden: false, hide_number: true, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
+        let pin = Pin { number: "2".into(), name: "2".into(), at: Point::ZERO, length: 2_540_000, angle: 180.0, electrical: PinType::Passive, hidden: false, hide_number: true, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false };
         let s = Symbol { pins: vec![pin.clone()], shapes: vec![Shape::Rect { a: Point::ZERO, b: Point { x: 7_620_000, y: 7_620_000 }, width: 0, filled: false }], ..Default::default() };
         let pl = crate::geom::Placement::default();
         assert_eq!(pin_label(&s, &pin, &pl).map(|l| l.text), Some("2".into()));
@@ -1585,7 +1588,7 @@ mod pin_label_tests {
     fn a_triangle_body_gets_pin_names_but_small_arrows_do_not() {
         let mil = |x: i64, y: i64| Point { x: x * 25_400, y: y * 25_400 };
         let line = |a, b| Shape::Line { a, b, width: 254_000 };
-        let pin = Pin { number: "3".into(), name: "IN+".into(), at: mil(-200, 100), length: 200 * 25_400, angle: 180.0, electrical: PinType::Input, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
+        let pin = Pin { number: "3".into(), name: "IN+".into(), at: mil(-200, 100), length: 200 * 25_400, angle: 180.0, electrical: PinType::Input, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false };
         let mut s = Symbol { pins: vec![pin.clone()], ..Default::default() };
         s.shapes = vec![line(mil(-200, 300), mil(-200, -300)), line(mil(-200, -300), mil(300, 0)), line(mil(300, 0), mil(-200, 300))];
         let l = pin_label(&s, &pin, &crate::geom::Placement::default()).expect("op-amp triangle of lines is a body");
@@ -1915,11 +1918,17 @@ pub use crate::contact::junction_points;
 
 /// The designator as drawn: U1 for an ordinary part, U1A and U1B for the units of a multi-unit one.
 pub fn part_designator(c: &Component) -> String {
-    if c.part_count > 1 && c.part >= 1 && c.part <= 26 {
-        format!("{}{}", c.designator, (b'A' + (c.part - 1) as u8) as char)
-    } else {
-        c.designator.clone()
+    format!("{}{}", c.designator, unit_letters(c))
+}
+
+/// Which unit of its part `c` is: A, B, and AA after Z. Nothing for a part of one unit.
+pub fn unit_letters(c: &Component) -> String {
+    let (mut n, mut out) = (if c.part_count > 1 { c.part } else { 0 }, String::new());
+    while n > 0 {
+        out.insert(0, char::from(b'A' + ((n - 1) % 26) as u8));
+        n = (n - 1) / 26;
     }
+    out
 }
 
 /// How far a designator and value set beside a part stand above and below its middle.
@@ -2423,7 +2432,7 @@ mod tests {
     #[test]
     fn a_side_labelled_parts_designator_and_value_keep_a_gap() {
         let mil = |x: i64, y: i64| pt(x * 25_400, y * 25_400);
-        let pin = |n: &str, at, angle| Pin { number: n.into(), name: n.into(), at, length: 100 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
+        let pin = |n: &str, at, angle| Pin { number: n.into(), name: n.into(), at, length: 100 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false };
         let symbol = Symbol { pins: vec![pin("1", mil(-100, 0), 180.0), pin("2", mil(100, 0), 0.0)], shapes: vec![Shape::Rect { a: mil(-100, 40), b: mil(100, -40), width: 254_000, filled: false }], ..Default::default() };
         let mut c = Component { designator: "C10".into(), part: 1, part_count: 1, placement: Default::default(), symbol, lib_ref: "CAP".into(), description: String::new(), params: vec![Param { name: "Comment".into(), value: "100n".into() }], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
         c.placement.rotation = 90.0;
@@ -2440,7 +2449,7 @@ mod tests {
     #[test]
     fn a_crowded_chips_name_stands_at_a_corner_of_its_body() {
         let mil = |x: i64, y: i64| pt(x * 25_400, y * 25_400);
-        let pin = |n: usize, at, angle| Pin { number: n.to_string(), name: String::new(), at, length: 200 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
+        let pin = |n: usize, at, angle| Pin { number: n.to_string(), name: String::new(), at, length: 200 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false };
         let pins = vec![pin(1, mil(0, 500), 90.0), pin(2, mil(100, 500), 90.0), pin(3, mil(0, -500), 270.0), pin(4, mil(600, 0), 0.0), pin(5, mil(-600, 0), 180.0)];
         let ends: Vec<Point> = pins.iter().map(Pin::hot).collect();
         let symbol = Symbol { pins, shapes: vec![Shape::Rect { a: mil(-600, 500), b: mil(600, -500), width: 254_000, filled: false }], ..Default::default() };

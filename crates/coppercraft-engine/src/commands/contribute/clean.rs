@@ -120,10 +120,10 @@ fn clean_symbol(s: &Symbol) -> Symbol {
     // The pins of display modes that are not shown stay behind: nobody saw them in what was checked.
     let Symbol { pins, shapes, styles, modes: _ } = s;
     let pin = |p: &sch::Pin| {
-        let sch::Pin { number, name, at, length, angle, electrical, hidden, hide_number, hide_name, part, number_size, name_size, hidden_net } = p;
+        let sch::Pin { number, name, at, length, angle, electrical, hidden, hide_number, hide_name, part, number_size, name_size, hidden_net, no_connect } = p;
         sch::Pin {
             number: number.clone(), name: name.clone(), at: *at, length: *length, angle: *angle, electrical: *electrical, hidden: *hidden, hide_number: *hide_number, hide_name: *hide_name,
-            part: *part, number_size: *number_size, name_size: *name_size, hidden_net: hidden_net.clone(),
+            part: *part, number_size: *number_size, name_size: *name_size, hidden_net: hidden_net.clone(), no_connect: *no_connect,
         }
     };
     let shape = |s: &sch::Shape| {

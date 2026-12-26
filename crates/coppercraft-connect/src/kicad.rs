@@ -13,7 +13,7 @@ use crate::joints::{self, Joints};
 use crate::{MAX_BUS, Net, NetIssue, Netlist, PinRef, Uf, Unsure, channels, child_sheet, directives, entry_point, port_ends};
 use coppercraft_model::contact::Lines;
 use coppercraft_model::geom::Point;
-use coppercraft_model::sch::{Component, Kind, PartType, PortIo, Sheet, SheetSymbol};
+use coppercraft_model::sch::{Component, Kind, PartType, PortIo, Sheet, SheetSymbol, unit_letters};
 use coppercraft_model::{Id, Param, Project};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -28,13 +28,15 @@ enum Rank {
     Entry,
     Port,
     Label,
+    /// A hidden power pin.
+    Pin,
     Power,
     Global,
 }
 
 impl Rank {
     fn everywhere(self) -> bool {
-        self >= Rank::Power
+        self >= Rank::Pin
     }
 }
 
@@ -176,6 +178,8 @@ struct Drawn<'a> {
     points: Vec<(usize, Point, bool)>,
     junctions: Vec<Point>,
     labels: HashMap<usize, Id>,
+    /// Pins that connect to nothing: where, and which.
+    never: Vec<(Point, String)>,
     /// Every name of a bus: (node, rank, bus, name).
     bus_names: Vec<(usize, Rank, Bus, &'a str)>,
 }
@@ -211,20 +215,28 @@ impl<'a> Compiler<'a> {
     }
 
     fn component(&mut self, d: &mut Drawn<'a>, si: usize, c: &'a Component) {
+        let here = || c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part);
         let mut same: HashMap<&str, usize> = HashMap::new();
-        c.symbol.pins.iter().for_each(|p| *same.entry(&p.name).or_default() += 1);
+        here().for_each(|p| *same.entry(&p.name).or_default() += 1);
+        let unit = unit_letters(c);
         let drawing = c.attrs.kind == PartType::Graphical;
-        for pin in c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part) {
+        for pin in here() {
             let n = self.uf.add();
             let r = &c.designator;
-            let whole = if pin.name.is_empty() { format!("{r}-Pad{}", pin.number) } else { format!("{r}-{}-Pad{}", pin.name, pin.number) };
-            let called = if pin.name.is_empty() || same[pin.name.as_str()] > 1 { whole.clone() } else { format!("{r}-{}", pin.name) };
+            // A pin named by its own number has no name.
+            let bare = pin.name.is_empty() || pin.name == pin.number;
+            let whole = if bare { format!("{r}-Pad{}", pin.number) } else { format!("{r}{unit}-{}-Pad{}", pin.name, pin.number) };
+            let called = if bare || same[pin.name.as_str()] > 1 { whole.clone() } else { format!("{r}{unit}-{}", pin.name) };
             self.pins.push(AtPin { node: n, pin: PinRef { designator: r.clone(), pin: pin.number.clone() }, called, whole, drawing });
-            match pin.power_net() {
-                Some(net) => self.call(n, Rank::Power, si, net, false),
-                None if pin.hidden => continue,
-                None => {}
+            if let Some(net) = pin.power_net() {
+                self.call(n, Rank::Pin, si, net, false);
             }
+            // A pin of the kind that is never connected stays alone, whatever is drawn to it.
+            if pin.no_connect {
+                d.never.push((c.placement.apply(pin.hot()), format!("{r}.{}", pin.number)));
+                continue;
+            }
+            // KiCad connects a hidden pin where it stands, too.
             d.points.push((n, c.placement.apply(pin.hot()), false));
         }
     }
@@ -301,8 +313,13 @@ impl<'a> Compiler<'a> {
     }
 
     fn contacts(&mut self, si: usize, sheet: &Sheet, d: &Drawn) {
-        let Joints { names_net, corner_on_side, .. } = joints::on_sheet(sheet, &d.wires, &d.points, &d.junctions, |a, b, _| self.uf.join(a, b));
+        let Joints { names_net, corner_on_side, contacts, .. } = joints::on_sheet(sheet, &d.wires, &d.points, &d.junctions, |a, b, _| self.uf.join(a, b));
         self.sides.extend(corner_on_side.into_iter().map(|(at, n, m)| (si, at, n, m)));
+        for (at, pin) in &d.never {
+            if contacts.wires.hit(*at) {
+                self.warnings.push(format!("pin {pin} is of the unconnected kind, so the wire to it joins nothing; take the wire away, or give the symbol's pin another type"));
+            }
+        }
         let buses = Lines::new(d.buses.iter().copied());
         for (n, e) in joints::ends(&d.buses) {
             buses.joined(e, Some(n)).into_iter().for_each(|m| self.uf.join(n, m));

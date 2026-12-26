@@ -288,7 +288,7 @@ fn build_component(name: &str, c: &Component) -> Node {
 fn pin_node(p: &coppercraft_model::sch::Pin) -> Node {
     let pe = || effects(1.27, None, false);
     let mut n = node("pin")
-        .atom(pin_type(p.electrical))
+        .atom(if p.no_connect { "no_connect" } else { pin_type(p.electrical) })
         .atom("line")
         // KiCad's pin position is the wire end, and its angle points from there to the body.
         .child(at_angle(mm(p.hot().x), mm(p.hot().y), norm_angle(p.angle + 180.0)))
