@@ -1,7 +1,7 @@
 //! What becomes of the file of a sheet or board that is taken out of the project. It stays where
 //! it is unless its deletion was asked for: then the next save moves it to the system's Trash.
 
-use super::{Previous, dir_of, in_folder, listed_in, locate, projects_in, read_previous, relative, seen::hash};
+use super::{Entry, Previous, dir_of, in_folder, listed_in, locate, projects_in, read_previous, relative, seen::hash};
 use crate::{Id, Project};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -21,9 +21,10 @@ pub struct Doomed {
 pub struct Left {
     dir: PathBuf,
     docs: BTreeMap<Id, (String, Option<u64>)>,
-    /// The documents this session has read from the `.ccprj` in `dir` or saved to it. Any other it
-    /// lists is somebody else's. None when that is not known, as outside a session.
-    known: Option<BTreeSet<Id>>,
+    /// The documents this session read from the `.ccprj` in `dir`, or left in it with its last save.
+    /// Any other it lists is somebody else's, also one with an id that was known: ids are used
+    /// again. None when that is not known, as outside a session.
+    known: Option<BTreeSet<Entry>>,
 }
 
 /// About the files, not the design: two projects that differ only in this are the same.
@@ -44,16 +45,22 @@ impl Left {
         self.docs.insert(id, (rel.into(), holds));
     }
 
-    /// This session has read the documents `ids` from the `.ccprj` in `dir`, or saved them to it.
-    pub fn know(&mut self, dir: &Path, ids: impl IntoIterator<Item = Id>) {
-        let dir = real(dir);
+    /// This session has just read the `.ccprj` at `header`, or saved to it: it knows what that
+    /// lists but for `kept`.
+    pub fn know(&mut self, header: &Path, kept: &[Entry]) {
+        let dir = real(&dir_of(header));
         if self.dir != dir {
             *self = Left { dir, ..Default::default() };
         }
-        self.known.get_or_insert_default().extend(ids);
+        self.known = Some(read_previous(header).order.into_iter().filter(|e| !kept.contains(e)).collect());
     }
 
-    pub fn known(&self, dir: &Path) -> Option<&BTreeSet<Id>> {
+    /// The documents in `ids` have new ids: their files go with them.
+    pub fn renumber(&mut self, ids: &BTreeMap<Id, Id>) {
+        self.docs = std::mem::take(&mut self.docs).into_iter().map(|(id, file)| (ids.get(&id).copied().unwrap_or(id), file)).collect();
+    }
+
+    pub fn known(&self, dir: &Path) -> Option<&BTreeSet<Entry>> {
         self.known.as_ref().filter(|_| self.dir == real(dir))
     }
 
@@ -187,8 +194,7 @@ pub(super) fn settle(project: &Project, header: &Path, prev: &Previous, written:
         }
         left.note(&dir, id, &rel);
     }
-    let ours = project.sheets.iter().map(|s| s.id).chain(project.boards.iter().map(|b| b.id));
-    left.know(&dir, prev.docs().map(|d| d.0).chain(ours));
+    left.know(header, &prev.kept);
     (left, warnings)
 }
 

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// A sheet or board as the `.ccprj` lists it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Entry {
     pub id: Id,
     pub sheet: bool,
@@ -35,9 +35,10 @@ impl Previous {
     pub(super) fn set_apart(&mut self, left: &Left, dir: &Path) {
         let Some(known) = left.known(dir) else { return };
         let there = |e: &&Entry| super::relative(&e.rel).is_ok_and(|r| dir.join(r).exists());
-        self.kept = self.order.iter().filter(|e| !known.contains(&e.id)).filter(there).cloned().collect();
-        self.sheets.retain(|id, _| known.contains(id));
-        self.boards.retain(|id, _| known.contains(id));
+        self.kept = self.order.iter().filter(|e| !known.contains(e)).filter(there).cloned().collect();
+        // The first of two with one id, as `previous` has it.
+        let own = |sheet: bool| self.order.iter().rev().filter(|e| e.sheet == sheet && known.contains(e)).map(|e| (e.id, e.rel.clone())).collect();
+        (self.sheets, self.boards) = (own(true), own(false));
     }
 
     /// What goes with the documents set apart. One that cannot be read may show any of it.
@@ -103,7 +104,3 @@ pub fn kept_files(project: &Project, path: &Path) -> Vec<PathBuf> {
     listed_in(project, &header).kept.iter().map(|e| dir.join(&e.rel)).collect()
 }
 
-/// Every document the `.ccprj` at `path` lists.
-pub fn listed_ids(path: &Path) -> Vec<Id> {
-    locate(path).map(|h| super::read_previous(&h).order.iter().map(|e| e.id).collect()).unwrap_or_default()
-}

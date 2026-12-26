@@ -44,7 +44,7 @@ mod format;
 mod kept;
 mod removed;
 mod seen;
-pub use kept::{Entry, Keeps, kept_files, keeps, listed_ids};
+pub use kept::{Entry, Keeps, kept_files, keeps};
 pub use removed::{DocFile, Doomed, Left, Saved, Trash, doc_file, load_pictures, other_project, place, unlisted_by_save};
 pub use seen::Seen;
 
@@ -468,6 +468,8 @@ fn doc_paths(project: &Project, prev: &Previous, listed: &[String], dir: Option<
         .iter()
         .filter_map(|s| prev.sheets.get(&s.id))
         .chain(project.boards.iter().filter_map(|b| prev.boards.get(&b.id)))
+        // Another document's, also where only upper and lower case differ: that is one file on some disks.
+        .chain(prev.kept.iter().map(|e| &e.rel))
         .map(|p| p.to_lowercase())
         .collect();
     let listed: BTreeSet<String> = listed.iter().map(|p| p.to_lowercase()).collect();

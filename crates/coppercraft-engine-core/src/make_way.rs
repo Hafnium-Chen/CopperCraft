@@ -27,6 +27,9 @@ pub struct Way {
 /// What becomes of the documents on disk when the design here is saved over them, by file name.
 #[derive(Debug, Default, PartialEq)]
 pub struct Fate {
+    /// The `.ccprj`, when what it holds besides the lists of documents, models and pictures
+    /// changed on disk (parameters, variants, libraries...): written over.
+    pub project: Option<String>,
     /// Changed since they were read here, and written over.
     pub replaced: Vec<String>,
     /// Changed, and removed here with their files.
@@ -38,10 +41,15 @@ pub struct Fate {
 }
 
 impl Fate {
+    /// What the `.ccprj` holds itself, for messages.
+    pub const PROJECT_HOLDS: &str = "parameters, variants, libraries or other project settings";
+
     /// In words: "replaces Main.ccsch with what is open here; keeps ...".
     pub fn text(&self) -> String {
         let part = |files: &[String], before: &str, after: &str| (!files.is_empty()).then(|| format!("{before} {}{after}", files.join(", ")));
+        let project = self.project.as_ref().map(|f| format!("replaces the {} in {f}, which changed on disk, with those open here", Self::PROJECT_HOLDS));
         [
+            project,
             part(&self.replaced, "replaces", " with what is open here"),
             part(&self.trashed, "moves", " to the Trash, as asked when it was removed here"),
             part(&self.out, "takes", " out of the project, which the project on disk has and the design open here does not (the files stay)"),
@@ -88,6 +96,8 @@ impl Way {
         if p.change_orders.iter().any(|o| new(o.board).is_some()) {
             p.change_orders.iter_mut().for_each(|o| o.board = new(o.board).unwrap_or(o.board));
         }
+        p.doomed.iter_mut().for_each(|d| d.id = new(d.id).unwrap_or(d.id));
+        p.left.renumber(&self.ids);
         p.next_id = p.next_id.max(self.next_id);
         self.rename_sheets(p).into_iter().chain(self.rename_boards(p)).collect()
     }
@@ -157,7 +167,7 @@ impl Session {
         }
         let ids = clash.into_iter().map(|id| { next_id += 1; (id, Id(next_id - 1)) }).collect();
         let dir = file::locate(path).ok().and_then(|h| h.parent().map(Path::to_path_buf)).unwrap_or_default();
-        let known = self.project.left.known(&dir).cloned().unwrap_or_default();
+        let known = self.project.left.known(&dir).into_iter().flatten().map(|e| e.id).collect();
         self.way = Some(Way { ids, next_id, known, sheet_names: keeps.sheet_names.into_iter().collect(), board_names: keeps.board_names.into_iter().collect() });
         self.follow_way()
     }
@@ -197,6 +207,6 @@ impl Session {
         let changed: Vec<_> = self.on_disk.changed().into_iter().filter(|f| *f != header && !out.contains(f)).collect();
         let (trashed, replaced): (Vec<_>, Vec<_>) = changed.into_iter().partition(|f| self.project.doomed.iter().any(|d| d.file == file::place(f)));
         let names = |files: &[std::path::PathBuf]| files.iter().filter_map(name).collect::<Vec<_>>();
-        Fate { replaced: names(&replaced), trashed: names(&trashed), out: names(&out), kept: names(&file::kept_files(&self.project, path)) }
+        Fate { project: self.on_disk.project_changed().and_then(|f| name(&f.to_path_buf())), replaced: names(&replaced), trashed: names(&trashed), out: names(&out), kept: names(&file::kept_files(&self.project, path)) }
     }
 }

@@ -121,8 +121,7 @@ pub(super) fn save_to(s: &mut crate::Session, path: &Path) -> crate::Result<(Pat
     if replaces(s, &dest) {
         s.way = None;
         let written = file::save_replacing(&s.project, path).map_err(refuse)?;
-        let ids: Vec<_> = s.project.sheets.iter().map(|d| d.id).chain(s.project.boards.iter().map(|d| d.id)).collect();
-        s.project.left.know(dest.parent().unwrap_or(Path::new("")), ids);
+        s.project.left.know(&dest, &[]);
         return Ok((written, vec![]));
     }
     let before = (s.project.clone(), s.undo.clone(), s.redo.clone());
@@ -172,7 +171,10 @@ pub(super) fn tell(out: &mut serde_json::Value, fate: Option<crate::Fate>) {
     if !fate.kept.is_empty() && let Some(warnings) = out["warnings"].as_array_mut() {
         warnings.push(json!(format!("{} stayed in the project: added on disk since it was opened here. Open the project again to see it", fate.kept.join(", "))));
     }
-    for (key, files) in [("replaced", fate.replaced), ("trashed", fate.trashed), ("taken_out", fate.out), ("kept", fate.kept)] {
+    if let Some(project) = &fate.project && let Some(warnings) = out["warnings"].as_array_mut() {
+        warnings.push(json!(format!("{project} itself had changed on disk too (its {}), and now has what is open here", crate::Fate::PROJECT_HOLDS)));
+    }
+    for (key, files) in [("replaced", fate.project.into_iter().chain(fate.replaced).collect()), ("trashed", fate.trashed), ("taken_out", fate.out), ("kept", fate.kept)] {
         if !files.is_empty() {
             out[key] = json!(files);
         }

@@ -220,3 +220,76 @@ fn save_as_onto_its_own_file_keeps_theirs() {
     assert_eq!(sheets(&open(&file)).into_iter().map(|s| s.0).collect::<Vec<_>>(), ["Main", "Theirs", "Mine", "Later"]);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// An id this session once saved and gave up can come back as somebody else's sheet or board.
+#[test]
+fn an_id_known_here_is_not_the_document_known_here() {
+    for (add, remove, key, ext) in [("sch.sheet.add", "sch.sheet.remove", "sheet", "ccsch"), ("pcb.board.add", "pcb.board.remove", "board", "ccpcb")] {
+        for undo in [false, true] {
+            let dir = temp("used-again");
+            let (mut a, mut b, file) = two(&dir);
+            run(&mut a, add, json!({"name": "Mine"}));
+            run(&mut a, "project.save", json!({}));
+            let id = |s: &Session| if key == "sheet" { s.project.sheets[1].id } else { s.project.boards[1].id };
+            let was = id(&a);
+            run(&mut a, remove, json!({key: "Mine"}));
+            run(&mut a, "project.save", json!({}));
+            run(&mut b, add, json!({"name": "Theirs"}));
+            assert_eq!(id(&b), was, "the case under test: the id is used again");
+            run(&mut b, "project.save", json!({"overwrite": true}));
+            let (theirs, mine) = (dir.join(format!("Theirs.{ext}")), dir.join(format!("Mine.{ext}")));
+            let before = std::fs::read(&theirs).unwrap();
+            if undo { run(&mut a, "edit.undo", json!({})); } else { part(&mut a, 0, "R9"); }
+            let e = a.run("project.save", json!({})).unwrap_err().to_string();
+            assert!(e.contains(&format!("keeps Theirs.{ext}")) && !e.contains("takes"), "{e}");
+            let r = run(&mut a, "project.save", json!({"overwrite": true}));
+            assert_eq!(r["kept"], json!([format!("Theirs.{ext}")]), "{r}");
+            assert_eq!(std::fs::read(&theirs).unwrap(), before);
+            let c = open(&file);
+            let names: Vec<String> = if key == "sheet" { sheets(&c).into_iter().map(|s| s.0).collect() } else { boards(&c).into_iter().map(|b| b.0).collect() };
+            assert_eq!(names, if undo { vec!["Main", "Theirs", "Mine"] } else { vec!["Main", "Theirs"] });
+            // Back in the file it had, not in a second one beside it.
+            assert!(mine.is_file());
+            assert_eq!(std::fs::read_dir(&dir).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|x| x == ext)).count(), 3);
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+}
+
+#[test]
+fn a_change_to_the_project_itself_is_told() {
+    let dir = temp("own-content");
+    let (mut a, mut b, file) = two(&dir);
+    run(&mut b, "sch.sheet.add", json!({"name": "Theirs"}));
+    run(&mut b, "project.save", json!({}));
+    assert_eq!(a.fate_on_disk().project, None, "a sheet more in the list is no change to it");
+    run(&mut b, "project.variant.add", json!({"name": "V"}));
+    run(&mut b, "project.save", json!({}));
+    part(&mut a, 0, "R9");
+    let e = a.run("project.save", json!({})).unwrap_err().to_string();
+    assert!(e.contains("in p.ccprj") && e.contains("variants") && e.contains("keeps Theirs.ccsch"), "{e}");
+    let r = run(&mut a, "project.save", json!({"overwrite": true}));
+    assert_eq!((&r["replaced"], &r["kept"]), (&json!(["p.ccprj"]), &json!(["Theirs.ccsch"])));
+    assert!(r["warnings"].to_string().contains("variants"), "{r}");
+    assert!(open(&file).project.variants.is_empty(), "what it said");
+    let r = run(&mut a, "project.save", json!({}));
+    assert!(r["replaced"].is_null() && r["warnings"].as_array().is_none_or(Vec::is_empty), "{r}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `Power.ccsch` and `power.ccsch` are one file on macOS and Windows.
+#[test]
+fn a_name_that_differs_in_case_from_an_unreadable_sheet_is_taken() {
+    let dir = temp("case");
+    let (mut a, mut b, file) = two(&dir);
+    run(&mut b, "sch.sheet.add", json!({"name": "Power"}));
+    run(&mut b, "project.save", json!({}));
+    let broken = "<<<<<<< ours\n";
+    std::fs::write(dir.join("Power.ccsch"), broken).unwrap();
+    run(&mut a, "sch.sheet.add", json!({"name": "power"}));
+    run(&mut a, "project.save", json!({"overwrite": true}));
+    assert_eq!(std::fs::read_to_string(dir.join("Power.ccsch")).unwrap(), broken);
+    let listed: Vec<String> = std::fs::read_to_string(&file).unwrap().lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()?["sheet"]["path"].as_str().map(str::to_lowercase)).collect();
+    assert_eq!((listed.len(), listed.iter().collect::<std::collections::BTreeSet<_>>().len()), (3, 3), "{listed:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}

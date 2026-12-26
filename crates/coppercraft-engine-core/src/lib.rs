@@ -290,8 +290,7 @@ impl Session {
         self.path = path;
         self.way = None;
         if let Some(header) = self.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()) {
-            let ids = coppercraft_model::file::listed_ids(&header).into_iter().chain(self.project.sheets.iter().map(|s| s.id)).chain(self.project.boards.iter().map(|b| b.id)).collect::<Vec<_>>();
-            self.project.left.know(header.parent().unwrap_or(std::path::Path::new("")), ids);
+            self.project.left.know(&header, &[]);
         }
         self.see_disk();
         self.waiting = None;
