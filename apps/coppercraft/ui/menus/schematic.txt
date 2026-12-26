@@ -164,20 +164,10 @@ View
   ---
   View Configuration...                         view.view_configuration
   Full Screen                                   view.full_screen
-  Panels
-    Projects                                    view.panel.projects
-    Properties                                  view.panel.properties
-    Messages                                    view.panel.messages
-    Agents                                      view.panel.agents
-    Log                                         view.panel.log
-    Components                                  view.panel.components
-    Navigator                                   view.panel.navigator
-    Storage Manager                             view.panel.storage_manager
+  Panels # the panels of ui/panels.txt come first (outline::Ui::load)
     Explorer                                    view.panel.explorer
-    Differences                                 view.panel.differences
-    Snippets                                    view.panel.snippets
-    To-Do                                       view.panel.todo
-    View Configuration                          view.panel.view_configuration
+    ---
+    Reset Panel Layout                          view.workspace_panels.reset_panel_layout
   Toolbars
     Navigation                                  view.toolbars.navigation
     Schematic Standard                          view.toolbars.schematic_standard
@@ -187,8 +177,6 @@ View
     Formatting                                  view.toolbars.formatting
     Mixed Sim                                   view.toolbars.mixed_sim
     Customize...                                view.toolbars.customize
-  Workspace Panels
-    Reset Panel Layout                          view.workspace_panels.reset_panel_layout
   Status Bar                                    view.status_bar
   Command Status                                view.command_status
   ---
