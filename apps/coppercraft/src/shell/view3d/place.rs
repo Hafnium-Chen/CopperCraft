@@ -169,7 +169,15 @@ mod tests {
         fn settle(&mut self) {
             for _ in 0..2000 {
                 self.frame();
-                if st().on[&self.shell.v3_view().unwrap()].built.as_ref().is_some_and(|(k, _)| *k == self.shell.v3_key()) {
+                // The first scene lacks the parts whose models are still being read: wait for the one with them.
+                // Pending is read before the generation, as the canvas does.
+                let (reading, generation) = (super::super::models().pending() > 0, super::super::models().generation());
+                let whole = {
+                    let s = st();
+                    let v = &s.on[&self.shell.v3_view().unwrap()];
+                    s.pending.is_none() && v.models_seen == generation && v.built.as_ref().is_some_and(|(k, _)| *k == self.shell.v3_key())
+                };
+                if whole && !reading {
                     return self.frame();
                 }
                 std::thread::sleep(std::time::Duration::from_millis(2));
