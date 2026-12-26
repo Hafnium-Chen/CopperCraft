@@ -140,3 +140,57 @@ fn flagged_mid_layers_have_no_through_hole_pad_and_go_back_into_the_file() {
     assert_eq!(coppercraft_altium_import::board_read_otherwise(b.imported, &p), None);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A new file holds the removed pads of through vias as Altium writes them: the flags, and an entry
+/// of 9 bytes with the via's diameter. Vias with all their pads have neither.
+#[test]
+fn a_new_file_has_the_removed_pads_of_through_vias() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-new-via-pads-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut doc = PcbDoc::from_compound(Compound::default());
+    doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")]));
+    // The plain ones and the last, which is buried, come after a flagged one, whose record is not theirs.
+    for (k, (ids, diameter, to)) in [(vec![2u8], 500_000, 32), (vec![], 500_000, 32), (vec![2, 3], 600_000, 32), (vec![], 700_000, 32), (vec![2], 500_000, 3)].into_iter().enumerate() {
+        let mut v = build::via();
+        v.set_x(10_000_000 * (k as i32 + 1));
+        v.set_diameter(diameter);
+        v.set_hole(250_000);
+        v.set_layers(if to == 32 { 1 } else { 2 }, to);
+        v.patch(203, &[0x0f, 0, 3, 1]);
+        for id in ids {
+            v.patch(208 + usize::from(id), &[1]);
+        }
+        doc.vias_mut().push(v);
+    }
+    let src = dir.join("Board.PcbDoc");
+    doc.to_compound().write(&src).unwrap();
+    let p = coppercraft_altium_import::import(&src).unwrap().project;
+    let write = |p: &coppercraft_model::Project, to: &str| {
+        let out = dir.join(to);
+        let report = coppercraft_altium_import::writeback::export_new(p, &out).unwrap();
+        let file = report.files.iter().map(|f| out.join(f)).find(|f| f.extension().is_some_and(|e| e == "PcbDoc")).unwrap();
+        (report.warnings.into_iter().filter(|w| w.contains("inner pads")).collect::<Vec<_>>(), file)
+    };
+    let (warned, file) = write(&p, "new");
+    assert!(warned.len() == 1 && warned[0].contains("1 vias or through-hole pads"), "{warned:?}");
+    let doc = PcbDoc::read(&file).unwrap();
+    let vias: Vec<_> = doc.vias().iter().map(|v| (v.unused_layer_ids(), v.main().len())).collect();
+    assert_eq!(vias, [(vec![2], 308), (vec![], 299), (vec![2, 3], 308), (vec![], 299), (vec![], 299)]);
+    let entry = |k: usize| doc.vias()[k].main()[246..263].to_vec();
+    assert_eq!(entry(0), [1, 0, 0, 0, 9, 0, 0, 0, 4, 0, 0x80, 1, 0x20, 0xA1, 7, 0, 0]);
+    assert_eq!(entry(2), [1, 0, 0, 0, 9, 0, 0, 0, 4, 0, 0x80, 1, 0xC0, 0x27, 9, 0, 0]);
+    // Read back, they are the ones of the board, less the buried one's.
+    let layers = |p: &coppercraft_model::Project| p.boards[0].stripped.iter().map(|s| s.layers.clone()).collect::<Vec<_>>();
+    assert_eq!(layers(&coppercraft_altium_import::import(&file).unwrap().project), layers(&p)[..2]);
+
+    // The records of the vias with all their pads are those of a board with none removed.
+    let mut full = p.clone();
+    full.boards[0].stripped.clear();
+    let (warned, file) = write(&full, "full");
+    let other = PcbDoc::read(&file).unwrap();
+    assert!(warned.is_empty(), "{warned:?}");
+    for k in [1, 3, 4] {
+        assert!(doc.vias()[k] == other.vias()[k], "via {k} changed");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

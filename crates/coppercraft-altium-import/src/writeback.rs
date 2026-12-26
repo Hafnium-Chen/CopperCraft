@@ -1826,13 +1826,18 @@ fn close_up(doc: &mut PcbDoc, object: &str, gone: &BTreeSet<usize>) {
     }
 }
 
+/// Altium's ids of the inner `layers` a record can have no pad on.
+fn mid_ids(cv: &Conv, layers: &[Layer]) -> Vec<u8> {
+    layers.iter().filter_map(|&l| cv.layer(l)).map(|id| id as u8).filter(|id| (2..=31).contains(id)).collect()
+}
+
 /// Set via or pad record `n` to have no pad on the inner `layers`. Flags for layers the file does
 /// not use are kept. False when the record cannot hold them.
 fn put_pad_flags(doc: &mut PcbDoc, cv: &Conv, stream: &str, n: usize, layers: &[Layer]) -> bool {
     let pad = stream == "Pads6";
     let had = if pad { doc.pads()[n].unused_layer_ids() } else { doc.vias()[n].unused_layer_ids() };
     let mut ids: Vec<u8> = had.iter().copied().filter(|id| !cv.cx.copper.contains(id)).collect();
-    ids.extend(layers.iter().filter_map(|&l| cv.layer(l)).map(|id| id as u8).filter(|id| (2..=31).contains(id)));
+    ids.extend(mid_ids(cv, layers));
     ids.sort_unstable();
     ids.dedup();
     ids == had || if pad { doc.pads_mut()[n].set_unused_layer_ids(&ids) } else { doc.vias_mut()[n].set_unused_layer_ids(&ids) }
@@ -2103,7 +2108,8 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
             doc.arcs().len() - 1
         }
         Kind::Via(_) => {
-            let t = doc.vias().iter().find(|t| owner.is_none() && free(t.prim())).cloned().unwrap_or_else(build::via);
+            // One with all its pads: which are removed is the new via's own.
+            let t = doc.vias().iter().find(|t| owner.is_none() && free(t.prim()) && t.unused_layer_ids().is_empty()).cloned().unwrap_or_else(build::via);
             doc.vias_mut().push(t);
             doc.vias().len() - 1
         }
@@ -2162,8 +2168,9 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
     let removed: Vec<Layer> = removed.into_iter().flatten().copied().collect();
     match &it.kind {
         Kind::Via(_) => {
-            build::simple_via(&mut doc.vias_mut()[n]);
-            // The new via's own removed pads, not those of the record it was copied from.
+            let t = &mut doc.vias_mut()[n];
+            build::simple_via(t);
+            t.set_removed_entry(!mid_ids(cv, &removed).is_empty());
             flagged = put_pad_flags(doc, cv, stream, n, &removed);
         }
         Kind::Pad(p) => {
