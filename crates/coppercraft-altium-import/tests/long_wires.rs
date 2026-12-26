@@ -169,7 +169,7 @@ fn an_older_import_does_not_cut_the_wire_in_the_file() {
         let was = SchDoc::read(&dir.join("Top.SchDoc")).unwrap();
         in_altiums_form(&doc, &[120, 120]);
         let moved: Vec<_> = was.objects().iter().zip(doc.objects()).filter(|(_, b)| b.kind() == Some(RecordType::Polygon)).map(|(a, b)| a.vertices().iter().zip(b.vertices()).map(|(a, b)| b.0 - a.0).collect::<Vec<_>>()).collect();
-        assert_eq!(moved.iter().filter(|m| **m == [7_000_000; 120]).count(), 1, "{rev}");
+        assert_eq!(moved.iter().filter(|m| **m == [70_000_000; 120]).count(), 1, "{rev}");
         assert_eq!(moved.iter().filter(|m| **m == [0; 120]).count(), 2, "{rev}");
 
         set_points(&mut older, |w| w.iter_mut().for_each(|p| p.x += STEP));
