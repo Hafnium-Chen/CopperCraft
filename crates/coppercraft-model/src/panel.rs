@@ -258,11 +258,14 @@ fn edge(e: &Edge, xf: &Placement) -> Edge {
 }
 
 /// The nets and parts of a flattened panel that are copies, each with its name on its own board
-/// (`GND_2` is `GND`), so a rule scoped to a net or part holds on its copies.
+/// (`GND_2` is `GND`), so a rule scoped to a net or part holds on its copies. Also the boards they
+/// come from.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Copied {
     pub nets: HashMap<String, String>,
     pub parts: HashMap<String, String>,
+    /// Each embedded board once: its name and [`Board::imported`].
+    pub boards: Vec<(String, u32)>,
 }
 
 /// Copy `n` of `child` in the panel's classes and pairs: a class of the board holds the copies of
@@ -378,6 +381,10 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 out.not_held.push(w.clone());
             }
         }
+        let from = (child.name.clone(), child.imported);
+        if !out.copied.boards.contains(&from) {
+            out.copied.boards.push(from);
+        }
         let child = &crate::expansion::applied(child);
         for xf in copies(a) {
             n += 1;
@@ -492,7 +499,7 @@ mod tests {
     #[test]
     fn a_2x3_array_flattens_to_six_copies() {
         let mut p = Project::new("P");
-        p.boards.push(Board { not_held: vec!["U1.1".into()], ..child() }.into());
+        p.boards.push(Board { not_held: vec!["U1.1".into()], imported: 9, ..child() }.into());
         let arr = EmbeddedBoard { id: Id(10), child: "child".into(), at: pt(mm(5.0), mm(5.0)), rows: 2, cols: 3, spacing: pt(mm(12.0), mm(7.0)), rotation: 0.0, mirror: false };
         p.boards.push(Board { id: Id(9), name: "Panel".into(), file: "Panel.ccpcb".into(), nets: vec![Net { name: "X".into() }], arrays: vec![arr], ..Default::default() }.into());
         p.next_id = 11;
@@ -500,6 +507,7 @@ mod tests {
         assert_eq!(f.components.len(), 6);
         assert!(f.arrays.is_empty());
         assert_eq!(f.not_held, ["U1.1"], "said once for all copies");
+        assert_eq!((f.imported, &f.copied.boards), (0, &vec![("Child".into(), 9)]), "the panel itself is not imported");
         let last = f.components.iter().find(|c| c.designator == "R1_6").unwrap();
         assert_eq!(last.placement.at, pt(mm(2.0 + 5.0 + 24.0), mm(1.0 + 5.0 + 7.0)));
         assert_eq!(last.placement.rotation, 90.0);

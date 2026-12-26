@@ -52,15 +52,20 @@ fn board_file(dir: &Path) -> String {
 
 /// How many times each fab output says it.
 fn fab(s: &mut Session, dir: &Path) -> Vec<usize> {
+    fab_says(s, dir, 0, SAYS)
+}
+
+/// How many times each fab output of `board` says `what`.
+fn fab_says(s: &mut Session, dir: &Path, board: usize, what: &str) -> Vec<usize> {
     let runs = [
-        ("export.gerbers", json!({"dir": dir.join("g")})),
-        ("export.nc_drill", json!({"dir": dir.join("d")})),
-        ("export.ipc2581", json!({"path": dir.join("t.xml")})),
-        ("outjob.run", json!({"dir": dir.join("job"), "export_anyway": true})),
+        ("export.gerbers", json!({"board": board, "dir": dir.join("g")})),
+        ("export.nc_drill", json!({"board": board, "dir": dir.join("d")})),
+        ("export.ipc2581", json!({"board": board, "path": dir.join("t.xml")})),
+        ("outjob.run", json!({"board": board, "dir": dir.join("job"), "export_anyway": true})),
     ];
     runs.into_iter().map(|(cmd, args)| {
         let r = s.run(cmd, args).unwrap_or_else(|e| panic!("{cmd}: {e}"));
-        r["warnings"].as_array().unwrap().iter().filter(|w| w.as_str().unwrap().contains(SAYS)).count()
+        r["warnings"].as_array().unwrap().iter().filter(|w| w.as_str().unwrap().contains(what)).count()
     }).collect()
 }
 
@@ -114,5 +119,38 @@ fn a_reload_from_altium_takes_the_words_of_the_new_files() {
         assert!(r["state"] == "changed" && r["here"] == json!([]), "{r}");
         s.run("project.reload_altium", json!({"keep": true})).unwrap();
         assert_eq!(lost(&mut s).len(), usize::from(square));
+    }
+}
+
+/// A board from an older import, alone or on a panel, is named by every fab output and is not ready.
+#[test]
+fn a_board_from_an_older_import_is_said_alone_and_on_a_panel() {
+    const AGAIN: &str = "import it again";
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut s = coppercraft_engine::session();
+    s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
+    let mut other = (*s.project.boards[0]).clone();
+    (other.id, other.name, other.file) = (s.project.new_id(), "Other".into(), "Other.ccpcb".into());
+    s.project.boards.push(other.into());
+    let panel = s.run("pcb.panel.new", json!({"board": 0, "auto": false})).unwrap()["board"].as_u64().unwrap() as usize;
+    s.run("pcb.place.embedded_board", json!({"board": panel, "child": "Other", "at": ["200mm", "0mm"]})).unwrap();
+    s.run("pcb.outline.rect", json!({"board": panel, "a": ["-50mm", "-50mm"], "b": ["400mm", "200mm"]})).unwrap();
+    let age = |s: &mut Session, board: usize| {
+        let r = s.run("design.check", json!({"board": board})).unwrap();
+        let c = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "import_age").unwrap().clone();
+        assert!(c["ok"] == true || r["ready"] == false, "{r}");
+        c["details"].as_array().unwrap().iter().map(|d| d.as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    for board in [0, panel] {
+        assert!(age(&mut s, board).is_empty());
+        assert_eq!(fab_says(&mut s, dir, board, AGAIN), [0; 4]);
+    }
+    s.project.boards[1].imported = 9;
+    assert!(age(&mut s, 0).is_empty());
+    for (board, who) in [(1, "this board was"), (panel, "board `Other` was")] {
+        let said = age(&mut s, board);
+        assert!(said.len() == 1 && said[0].starts_with(who) && said[0].contains(AGAIN), "{said:?}");
+        assert_eq!((fab_says(&mut s, dir, board, AGAIN), fab_says(&mut s, dir, board, who)), (vec![1; 4], vec![1; 4]));
     }
 }
