@@ -11,6 +11,7 @@
 
 @protocol CopperCraftUpdateItem
 - (NSString *)displayVersionString;
+- (NSURL *)fileURL;
 - (BOOL)isInformationOnlyUpdate;
 @end
 
@@ -75,6 +76,19 @@ static NSString *reason(NSError *error) {
     self.found = nil;
     self.state = Checking;
     return YES;
+}
+
+// As feed.rs does on Windows: packages come from beside the feed, and not even a signed feed can point elsewhere.
+- (BOOL)updater:(id)updater shouldProceedWithUpdate:(id<CopperCraftUpdateItem>)item updateCheck:(NSInteger)check error:(NSError **)error {
+    NSString *packages = [NSURL URLWithString:@"releases/download/" relativeToURL:[NSURL URLWithString:self.askedFeed]].absoluteString;
+    NSString *package = item.fileURL.absoluteString;
+    if ([package hasPrefix:packages] && ![package containsString:@".."]) {
+        return YES;
+    }
+    if (error) {
+        *error = [NSError errorWithDomain:@"CopperCraftUpdate" code:1 userInfo:@{NSLocalizedDescriptionKey : @"the update is not where CopperCraft's downloads are"}];
+    }
+    return NO;
 }
 
 - (BOOL)updater:(id)updater shouldDownloadReleaseNotesForUpdate:(id)item {

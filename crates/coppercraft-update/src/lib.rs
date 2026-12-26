@@ -2,6 +2,14 @@
 //! with [`fetch`] on Windows. On Linux the system's own updater installs the package, and [`apt`] reads
 //! what it knows.
 
+/// An address under the one place updates come from. `packaging/downloads` answers there, and
+/// `DOWNLOADS_ADDRESS` in `.ci/workflows/beta.yml` is the same place for the scripts that publish.
+macro_rules! downloads {
+    ($path:literal) => {
+        concat!("https://downloads.coppercraft.app/", $path)
+    };
+}
+
 #[cfg(any(windows, test))]
 mod feed;
 #[cfg(any(target_os = "linux", test))]
@@ -37,8 +45,8 @@ impl Channel {
     /// The only addresses an update is looked for at. `scripts/ci/beta_release.py` writes them.
     pub const fn feed(self) -> &'static str {
         match self {
-            Self::Staging => "https://git.example.com/public/coppercraft-downloads/raw/branch/main/staging.xml",
-            Self::Main => "https://git.example.com/public/coppercraft-downloads/raw/branch/main/main.xml",
+            Self::Staging => downloads!("staging.xml"),
+            Self::Main => downloads!("main.xml"),
         }
     }
 
