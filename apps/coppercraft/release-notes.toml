@@ -69,7 +69,8 @@ about = "A new part no longer takes the variant values of a deleted part with th
 
 [[release.item]]
 title = "Filled shapes on silkscreen come in from Altium"
-topic = "Altium in and out"
+topic = "Boards you have or import"
+kind = "check"
 about = "Filled polygons on silkscreen, solder mask and other layers without copper are now imported, as plain shapes that no longer repour. Import the project again to get them."
 
 [[release.item]]
@@ -173,7 +174,8 @@ about = "Rings you removed from through vias now stay removed in a new Altium fi
 
 [[release.item]]
 title = "Solder mask rules in new Altium files"
-topic = "Altium in and out"
+topic = "Files you make for Altium"
+kind = "check"
 about = "Solder mask and other rules made in CopperCraft are now written the way Altium writes them. Before, a program such as KiCad could ignore the solder mask rule and make the openings smaller."
 
 [[release.item]]
@@ -184,7 +186,8 @@ about = "Through-hole pads with rounded corners on the bottom or inner layers no
 
 [[release.item]]
 title = "Keepouts over planes in new Altium files"
-topic = "Altium in and out"
+topic = "Files you make for Altium"
+kind = "check"
 about = "In a new Altium file, internal planes now stay out of the keepouts. Before, the plane's copper went through them."
 
 [[release.item]]

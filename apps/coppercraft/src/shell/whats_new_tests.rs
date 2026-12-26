@@ -60,7 +60,7 @@ fn the_steps_go_on_and_back_with_the_mouse_and_the_keys() {
     press(&ctx, &mut s, Key::Enter);
     press(&ctx, &mut s, Key::ArrowRight);
     assert_eq!(step(&s), Some(3));
-    click(&ctx, &mut s, "Next: 17 Things to Check");
+    click(&ctx, &mut s, "Next: 20 Things to Check");
     press(&ctx, &mut s, Key::ArrowRight);
     assert_eq!(step(&s), Some(last), "an arrow never closes it");
     press(&ctx, &mut s, Key::Enter);
@@ -81,7 +81,7 @@ fn the_steps_go_on_and_back_with_the_mouse_and_the_keys() {
 fn the_last_step_has_every_check_in_full() {
     let (ctx, r) = (fake::context(), release("0.2.0"));
     let checks: Vec<&Item> = r.items.iter().filter(|i| i.check).collect();
-    assert_eq!((checks.len(), r.features().count()), (17, 17));
+    assert_eq!((checks.len(), r.features().count()), (20, 14));
     let seen = fake::pass(&ctx, vec![], |ui| to_check(ui, r)).0;
     for i in checks {
         assert!(seen.iter().any(|t| t.0 == i.title) && seen.iter().any(|t| t.0 == i.about), "{}", i.title);
@@ -149,7 +149,7 @@ fn home_keeps_what_there_is_to_check() {
         (seen, act)
     };
     draw(vec![]);
-    let at = draw(vec![]).0.iter().find(|t| t.0 == "17 things to check before you order").unwrap().1.center();
+    let at = draw(vec![]).0.iter().find(|t| t.0 == "20 things to check before you order").unwrap().1.center();
     let acts: Vec<Act> = fake::click(at).into_iter().filter_map(|e| draw(e).1).collect();
     assert!(matches!(acts[..], [Act::News { checks: true }]));
     s.whats_new_show(true);
