@@ -28,6 +28,7 @@ mod doc_windows;
 mod docking;
 mod icons;
 mod key_toast;
+mod leaving;
 mod lining;
 mod poly_grips;
 mod keys;

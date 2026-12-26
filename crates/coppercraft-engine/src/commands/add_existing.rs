@@ -9,7 +9,7 @@ use coppercraft_model::{Id, Project, panel};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub fn all() -> Vec<&'static Command> {
     vec![&PROJECT_ADD_EXISTING]
@@ -144,6 +144,35 @@ pub fn merge(p: &mut Project, mut inc: Project) -> usize {
     renumbered
 }
 
+/// The project's folder and the path from it of `file`, when that is a sheet or board there which
+/// no project lists: one that was taken out of the project, or put beside it.
+fn own_folder(s: &crate::Session, file: &Path) -> Option<(PathBuf, String)> {
+    use coppercraft_model::file::{BOARD_EXT, SHEET_EXT, locate, other_project, own_files, place};
+    let header = s.path.as_deref().and_then(|p| locate(p).ok()).filter(|h| h.extension().is_some_and(|e| e.eq_ignore_ascii_case("ccprj")))?;
+    let (dir, file) = (header.parent()?.canonicalize().ok()?, place(file));
+    let rel = file.strip_prefix(&dir).ok()?.to_str()?.replace('\\', "/");
+    let lone = file.extension().is_some_and(|e| [SHEET_EXT, BOARD_EXT].iter().any(|x| e.eq_ignore_ascii_case(x)));
+    let listed = own_files(&header).iter().any(|f| place(f) == file) || other_project(&header, &file).is_some();
+    (lone && !listed).then_some((dir, rel))
+}
+
+/// Whether `inc` is the document taken out of this project, as it was then: the project gave out
+/// its ids, so it can come back with them, and what refers to them by id still finds it.
+fn is_back(p: &Project, inc: &mut Project, own: &(PathBuf, String)) -> bool {
+    let Some(id) = inc.sheets.first().map(|d| d.id).or_else(|| inc.boards.first().map(|d| d.id)) else { return false };
+    if p.left.path(&own.0, id) != Some(own.1.as_str()) {
+        return false;
+    }
+    let mut used = HashSet::new();
+    each_id(&mut p.clone(), &mut |i| drop(used.insert(*i)));
+    let lower = |names: [&String; 2]| names.map(|n| n.to_lowercase());
+    let taken = |new: [&String; 2], old: [&String; 2]| lower(new).iter().any(|n| !n.is_empty() && lower(old).contains(n));
+    let mut free = !inc.sheets.iter().any(|n| p.sheets.iter().any(|o| taken([&n.name, &n.file], [&o.name, &o.file])))
+        && !inc.boards.iter().any(|n| p.boards.iter().any(|o| taken([&n.name, &n.file], [&o.name, &o.file])));
+    each_id(inc, &mut |i| free &= !used.contains(i));
+    free
+}
+
 /// What `inc` has that `merge` does not bring into `p`, one line each: what it is, by name, and
 /// how to have it here too. What `p` already has the same is not listed.
 fn left_out(p: &Project, inc: &Project) -> Vec<String> {
@@ -152,7 +181,10 @@ fn left_out(p: &Project, inc: &Project) -> Vec<String> {
     // "project" is each project's own library, written beside it when it is saved.
     let libraries = inc.libraries.iter().filter(|l| l.name != "project" && !p.libraries.contains(l));
     let templates = inc.templates.iter().filter(|t| !p.templates.contains(t));
+    let solid = |c: &coppercraft_model::pcb::Component| c.footprint.bodies.iter().any(|b| b.model.is_some_and(|m| inc.models.iter().all(|x| x.id != m)));
+    let bare = inc.boards.iter().flat_map(|b| &b.components).filter(|c| solid(c));
     [
+        line("3D models of parts", bare.map(|c| c.designator.as_str()).collect(), "a board file alone has none, so give those parts their models again"),
         line("variants", inc.variants.iter().map(|v| v.name.as_str()).collect(), "make them here with project.variant.add and mark their parts with project.variant.fit"),
         line("project parameters", params.map(|x| x.name.as_str()).collect(), "this project keeps its own; set them with sch.sheet.template.apply `params`"),
         line("company logo", if inc.logo.is_empty() || inc.logo == p.logo { vec![] } else { vec!["logo.png"] }, "set it here with project.logo"),
@@ -164,7 +196,7 @@ fn left_out(p: &Project, inc: &Project) -> Vec<String> {
     .collect()
 }
 
-cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to Project", "Add the sheets and boards of another CopperCraft file (`path`: a .ccsch, .ccpcb, .ccprj or .cclib) to this project. They are copied in and saved with this project; the file itself is left alone. A .cclib is a parts library: it is listed in the project (as library.add does) and read where it is, not copied. Ids and names this project already uses are renumbered or renamed (Power becomes Power 2). Another project's variants, parameters, company logo, libraries and sheet templates do not come along: `warnings` in the result names what was left out and how to have it here.", edits: true,
+cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to Project", "Add the sheets and boards of another CopperCraft file (`path`: a .ccsch, .ccpcb, .ccprj or .cclib) to this project. They are copied in and saved with this project; the file itself is left alone, but a .ccsch or .ccpcb in this project's own folder that no project lists, such as one removed from it before, is taken in as it is and saved to again. A .cclib is a parts library: it is listed in the project (as library.add does) and read where it is, not copied. Ids and names this project already uses are renumbered or renamed (Power becomes Power 2). Another project's variants, parameters, company logo, libraries and sheet templates do not come along: `warnings` in the result names what was left out and how to have it here.", edits: true,
     example: json!({"path": "/path/to/other/Power.ccsch"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -183,13 +215,29 @@ cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to P
         {
             return Err(Error::Refused(format!("{} is this project's own file; pick another sheet, board or project", file.display())));
         }
-        let inc = coppercraft_model::file::open(&file).map_err(|e| Error::Refused(format!("could not open {}: {e}", file.display())))?;
+        let mut inc = coppercraft_model::file::open(&file).map_err(|e| Error::Refused(format!("could not open {}: {e}", file.display())))?;
         if inc.sheets.is_empty() && inc.boards.is_empty() {
             return Err(Error::Refused(format!("{} has no sheets or boards to add", file.display())));
         }
         let (s0, b0) = (s.project.sheets.len(), s.project.boards.len());
-        let warnings = left_out(&s.project, &inc);
-        let renumbered = merge(&mut s.project, inc);
+        let own = own_folder(s, &file);
+        if own.is_some() {
+            coppercraft_model::file::load_pictures(&mut inc, file.parent().unwrap_or(&file));
+        }
+        let back = own.as_ref().is_some_and(|own| is_back(&s.project, &mut inc, own));
+        let warnings = if back { vec![] } else { left_out(&s.project, &inc) };
+        let renumbered = if back {
+            s.project.sheets.append(&mut inc.sheets);
+            s.project.boards.append(&mut inc.boards);
+            s.project.images.extend(inc.images.into_inner());
+            0
+        } else {
+            merge(&mut s.project, inc)
+        };
+        if let Some((dir, rel)) = own {
+            let id = s.project.sheets.get(s0).map(|d| d.id).or_else(|| s.project.boards.get(b0).map(|d| d.id));
+            id.into_iter().for_each(|id| s.project.left.note(&dir, id, &rel));
+        }
         let sheets: Vec<usize> = (s0..s.project.sheets.len()).collect();
         let boards: Vec<usize> = (b0..s.project.boards.len()).collect();
         let names: Vec<&str> = s.project.sheets[s0..].iter().map(|d| d.name.as_str()).chain(s.project.boards[b0..].iter().map(|d| d.name.as_str())).collect();

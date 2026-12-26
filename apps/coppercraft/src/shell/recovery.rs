@@ -144,8 +144,8 @@ impl Shell {
     /// save was for (closing, opening another) is dropped: it can be asked for again after.
     pub(super) fn ask_changed_on_disk(&mut self, path: &Path, changed: &[String]) {
         self.rec.closing = None;
-        let removed = self.session.removed_by_save();
-        let also = if removed.is_empty() { String::new() } else { format!(", and removes {}, which the project on disk has and the design open here does not", removed.join(", ")) };
+        let out = self.session.unlisted_by_save();
+        let also = if out.is_empty() { String::new() } else { format!(", and takes {} out of the project, which the project on disk has and the design open here does not (the files stay)", out.join(", ")) };
         let (files, were, them) = if let [one] = changed { (one.clone(), "was", "it") } else { (changed.join(", "), "were", "them") };
         self.confirm(Confirm {
             title: "Files Changed on Disk",

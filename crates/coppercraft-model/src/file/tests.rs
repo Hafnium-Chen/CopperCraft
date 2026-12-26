@@ -204,15 +204,25 @@ fn recorded_paths_are_kept_and_new_documents_go_beside() {
 }
 
 #[test]
-fn deleting_a_sheet_removes_only_its_file() {
+fn removing_a_sheet_keeps_its_file_and_deleting_it_takes_only_that() {
     let dir = scratch("delete");
     let mut p = sample();
     let header = save(&p, &dir).unwrap();
     std::fs::write(dir.join("R.cclib"), "{}\n").unwrap();
     std::fs::write(dir.join("notes.txt"), "mine\n").unwrap();
-    p.sheets.remove(0);
+    let (power, was) = (dir.join("Power.ccsch"), tree(&dir));
+    let id = p.sheets.remove(0).id;
     p.models.clear();
     save(&p, &header).unwrap();
+    assert_eq!(tree(&dir)["Power.ccsch"], was["Power.ccsch"]);
+    assert_eq!(open(&header).unwrap(), p);
+    // Listed again and its deletion asked for.
+    std::fs::write(&header, &was["Demo.ccprj"]).unwrap();
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    let step = was.keys().find(|k| k.ends_with(".step")).unwrap();
+    std::fs::write(dir.join(step), &was[step]).unwrap();
+    p.doomed.push(Doomed { id, file: place(&power) });
+    save_own(&p, &header, &|f| std::fs::remove_file(f).map_err(|e| e.to_string())).unwrap();
     let files = tree(&dir);
     assert!(!files.contains_key("Power.ccsch"));
     assert!(files.contains_key("Power_IO_ main.ccsch"));
@@ -276,7 +286,7 @@ fn a_save_deletes_nothing_outside_the_project_folder() {
     assert_eq!((p.sheets.len(), p.models.len()), (1, 1));
     p.sheets.clear();
     p.models.clear();
-    assert!(removed_by_save(&p, &header).is_empty(), "nor does it say so");
+    assert!(unlisted_by_save(&p, &header).is_empty(), "nor does it say so");
     save(&p, &header).unwrap();
     assert!(open(&header).unwrap().sheets.is_empty());
     assert!(root.join("theirs/Main.ccsch").is_file() && root.join("theirs/box.step").is_file(), "{:?}", tree(&root).keys());

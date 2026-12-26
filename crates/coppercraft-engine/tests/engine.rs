@@ -63,6 +63,7 @@ mod project_files;
 mod project_lib;
 mod props_leftovers;
 mod recover;
+mod remove_document;
 mod replace_keeps;
 mod replace_swaps;
 mod resize;
