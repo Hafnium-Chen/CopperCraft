@@ -210,3 +210,22 @@ fn a_pin_a_nanometre_off_its_wire_is_connected_too() {
         }
     }
 }
+
+/// Swapped with `connections`: "leave", the lost pins are still named after the swap itself.
+#[test]
+fn update_pcb_lists_the_pins_that_a_swap_left_without_their_net() {
+    let mut s = row();
+    run(&mut s, "pcb.board.add", json!({"name": "Main"}));
+    run(&mut s, "pcb.update_from_schematic", json!({}));
+    run(&mut s, REPLACE, json!({"designators": ["R1"], "part": "SHORT", "connections": "leave"}));
+    let list = run(&mut s, "pcb.update_from_schematic", json!({"preview": true}));
+    for (pin, net) in [("R1.1", "IN"), ("R1.2", "OUT")] {
+        let c = list["changes"].as_array().unwrap().iter().find(|c| c["id"] == format!("change_pad_net:{pin}")).unwrap_or_else(|| panic!("{pin}: {list}"));
+        assert_eq!((&c["from"], &c["to"]), (&json!(net), &json!("No Net")), "{c}");
+    }
+    let check = run(&mut s, "design.check", json!({}));
+    let differs = check["checks"].as_array().unwrap().iter().find(|c| c["name"] == "board_matches_schematic").unwrap();
+    for said in ["R1.1 is on IN on the board but no net in the schematic", "R1.2 is on OUT on the board but no net in the schematic"] {
+        assert!(differs["details"].as_array().unwrap().contains(&json!(said)), "{said}: {differs}");
+    }
+}
