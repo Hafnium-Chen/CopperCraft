@@ -248,8 +248,9 @@ pub(super) fn check_folder(s: &crate::Session, dest: &Path, overwrite: bool) -> 
 
 /// Refuse, before anything is written, a save to `to` that would lose library parts: the library
 /// there (or one copied there from the old folder) must take the design's parts, and the old
-/// project's own library must be readable, or its parts would be left behind.
-fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib: Option<&Path>, overwrite: bool) -> crate::Result<()> {
+/// project's own library must be readable, or its parts would be left behind. Returns the project's
+/// own library for the new place.
+fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib: Option<&Path>, overwrite: bool) -> crate::Result<Option<coppercraft_engine_core::ProjectLib>> {
     let name = s.project.name.clone();
     super::name_from_path(s, to);
     let dest = coppercraft_model::file::destination(&s.project, to).map_err(|e| Error::Refused(e.to_string()));
@@ -258,13 +259,14 @@ fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib
     check_folder(s, &dest, overwrite)?;
     check_disk(s, &dest, overwrite)?;
     let new_lib = dest.with_extension(coppercraft_parts::cclib::EXT);
+    // The library's footprints that no part names come along too.
+    let mut alone = vec![];
     if let Some(old) = old_lib.filter(|f| *f != new_lib && f.is_file()) {
-        coppercraft_parts::cclib::load(old).map_err(|e| Error::Refused(format!("nothing was saved: cannot read {}: {e}, so its parts would be left behind. Mend the file or move it elsewhere, then save again", old.display())))?;
+        alone = coppercraft_parts::cclib::read(old).map_err(|e| Error::Refused(format!("nothing was saved: cannot read {}: {e}, so its parts would be left behind. Mend the file or move it elsewhere, then save again", old.display())))?.footprints;
     }
     let file = new_lib.file_name().unwrap_or_default();
     let copied = old_dir.filter(|_| !new_lib.is_file() && old_lib.and_then(Path::file_name) != Some(file)).map(|d| d.join(file)).filter(|f| f.is_file());
-    s.project_lib_parts(copied.as_deref().unwrap_or(&new_lib))?;
-    Ok(())
+    s.project_lib_from(&new_lib, copied.as_deref().unwrap_or(&new_lib), alone)
 }
 
 /// The library files a save to a new place brought along: where each was, and where it is now.
@@ -299,7 +301,7 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
     let old_dir = s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| f.parent().map(Path::to_path_buf)).and_then(|d| d.canonicalize().ok());
     let old = s.path.clone();
     let old_lib = s.project_lib_path();
-    check_libs(s, &a.path, old_dir.as_deref(), old_lib.as_deref(), a.overwrite)?;
+    let lib = check_libs(s, &a.path, old_dir.as_deref(), old_lib.as_deref(), a.overwrite)?;
     s.project.libraries.retain(|l| !(l.name == "project" && l.url.is_empty()));
     if let Some(dir) = a.path.parent().filter(|d| !d.as_os_str().is_empty() && a.path.extension().is_some()) {
         std::fs::create_dir_all(dir).map_err(|e| Error::Refused(format!("could not make the folder {}: {e}", dir.display())))?;
@@ -308,9 +310,9 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
     }
     super::name_from_path(s, &a.path);
     let fate = coppercraft_model::file::destination(&s.project, &a.path).ok().and_then(|to| over(s, &to));
-    let (path, kept) = save_to(s, &a.path, None)?;
+    let (path, kept) = save_to(s, &a.path, lib.as_ref())?;
     let new_dir = path.parent().unwrap_or(Path::new(".")).canonicalize().unwrap_or_else(|_| path.parent().unwrap_or(Path::new(".")).to_path_buf());
-    // The old project's own library is rewritten under the new name below, not carried.
+    // The old project's own library was written under the new name, not carried.
     let own_lib = old_lib.as_deref().map(|l| l.canonicalize().unwrap_or_else(|_| l.to_path_buf()));
     let (mut copied, mut left, mut moved) = (vec![], vec![], vec![]);
     if let Some(old_dir) = old_dir.filter(|d| *d != new_dir) {
@@ -324,16 +326,10 @@ fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
         left = left_behind(&old_dir, &new_dir, &carried, &renamed);
     }
     s.path = Some(path.clone());
-    let lib = super::save_project_lib(s, &path);
-    s.see_disk();
-    lib?;
-    // The library's footprints that no part names come along too.
-    if let (Some(old), Some(new)) = (&old_lib, s.project_lib_path())
-        && *old != new
-    {
-        let alone = coppercraft_parts::cclib::read(old).unwrap_or_default().footprints;
-        super::footprint::add_to(&new, alone)?;
+    if let Some(lib) = lib {
+        s.wrote_project_lib(lib);
     }
+    s.see_disk();
     s.load_project_parts();
     let repo = vcs::ensure_repo(&path)?;
     let count = left.len();

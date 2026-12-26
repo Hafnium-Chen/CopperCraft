@@ -124,3 +124,45 @@ fn a_project_opens_without_its_logo_and_pictures_and_says_so() {
     run(&mut s, "project.save", json!({}));
     assert_eq!(warnings(&run(&mut s, "project.open", json!({"path": file}))).len(), 1);
 }
+
+/// #1128: a Save As or a copy writes its library with the rest, or nothing, and can be done again.
+#[test]
+fn a_failed_save_elsewhere_writes_nothing_and_works_the_next_time() {
+    let a = temp("elsewhere-from");
+    let (mut s, file) = design(&a.0);
+    run(&mut s, "project.save", json!({}));
+    // A footprint that no part names comes along in the same library.
+    let own = a.0.join("p.cclib");
+    let mut c = coppercraft_parts::cclib::read(&own).unwrap();
+    let mut alone = c.parts[0].footprint.clone();
+    alone.name = "ALONE".into();
+    c.footprints.push(alone);
+    coppercraft_parts::cclib::write(&own, &c.parts, &c.footprints).unwrap();
+    run(&mut s, "project.open", json!({"path": file}));
+    let original = files(&a.0);
+    for command in ["project.save_copy", "project.save_as"] {
+        for name in ["q.cclib", "q.ccprj"] {
+            let b = temp("elsewhere-to");
+            let to = b.0.join("q.ccprj");
+            let (project, path) = (s.project.clone(), s.path.clone());
+            let locked = lock(&b.0.join(name));
+            for _ in 0..2 {
+                let e = s.run(command, json!({"path": to})).unwrap_err().to_string();
+                assert!(e.contains(&format!("cannot write {name}: ")) && e.contains("Nothing was saved"), "{command} {name}: {e}");
+                assert!(files(&b.0).is_empty(), "{command} {name}: {:?}", files(&b.0).keys());
+                assert!(s.project == project && s.path == path, "{command} {name}");
+                assert_eq!(s.changed_on_disk(), Vec::<String>::new());
+            }
+            drop(locked);
+            run(&mut s, command, json!({"path": to}));
+            let lib = coppercraft_parts::cclib::read(&b.0.join("q.cclib")).unwrap();
+            assert!(lib.parts.iter().any(|p| p.id == "RES-0603") && lib.footprints.iter().any(|f| f.name == "ALONE"), "{command} {name}");
+            let mut back = coppercraft_engine::session();
+            run(&mut back, "project.open", json!({"path": to}));
+            let own: Vec<&str> = back.project.libraries.iter().filter(|l| l.name == "project").map(|l| l.path.as_str()).collect();
+            assert_eq!(own, ["q.cclib"], "{command} {name}");
+            run(&mut s, "project.open", json!({"path": file}));
+        }
+    }
+    assert!(files(&a.0) == original);
+}

@@ -51,6 +51,7 @@ pub use kept::{Entry, Keeps, guess_known, kept_files, keeps};
 pub use removed::{DocFile, Doomed, Left, Saved, Trash, doc_file, load_pictures, other_project, place, unlisted_by_save};
 pub use missing::missing_pictures;
 pub use seen::{Known, Seen};
+pub use whole::is_leftover;
 
 pub const PROJECT_EXT: &str = "ccprj";
 pub const SHEET_EXT: &str = "ccsch";

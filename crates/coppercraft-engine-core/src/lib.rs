@@ -530,18 +530,25 @@ impl Session {
     /// [`Session::project_lib_parts`]), so the project opens on a machine with no other library.
     /// `None` for a design that uses no parts.
     pub fn project_lib(&self, path: &std::path::Path) -> Result<Option<ProjectLib>> {
+        self.project_lib_from(path, path, vec![])
+    }
+
+    /// [`Session::project_lib`] for a save to a new place, where the library goes on from what the
+    /// one at `from` holds and takes `more` footprints along.
+    pub fn project_lib_from(&self, path: &std::path::Path, from: &std::path::Path, more: Vec<coppercraft_model::pcb::Footprint>) -> Result<Option<ProjectLib>> {
         let known = |name: &str, parts: &[coppercraft_parts::Part], alone: &[coppercraft_model::pcb::Footprint]| parts.iter().map(|p| &p.footprint).chain(alone).any(|f| f.name.eq_ignore_ascii_case(name));
-        let listed = self.project_lib_parts(path)?;
-        let on_file = match coppercraft_parts::cclib::read(path) {
+        let listed = self.project_lib_parts(from)?;
+        let on_file = match coppercraft_parts::cclib::read(from) {
             Ok(c) => c,
             // Never written over: with parts to save, this was refused above.
-            Err(_) if path.exists() => return Ok(None),
+            Err(_) if from.exists() && more.is_empty() => return Ok(None),
+            Err(e) if from.exists() => return Err(Error::Refused(format!("nothing was saved: cannot read {}: {e}, so the project's footprints have no place there. Mend the file or move it elsewhere, then save again", from.display()))),
             Err(_) => Default::default(),
         };
         let found = on_file.footprints.len();
         let mut footprints = on_file.footprints;
         // A footprint chosen on a sheet, that no part names, goes along as the parts used do.
-        for f in self.chosen_footprints() {
+        for f in self.chosen_footprints().into_iter().chain(more) {
             if !known(&f.name, listed.as_ref().map_or(&on_file.parts, |l| &l.0), &footprints) {
                 footprints.push(f);
             }
@@ -558,18 +565,6 @@ impl Session {
     pub fn wrote_project_lib(&mut self, lib: ProjectLib) {
         self.set_project_footprints(&lib.path);
         self.seen_parts.extend(lib.mine.into_iter().map(|id| (lib.path.clone(), id)));
-    }
-
-    /// Write `<project>.cclib` (see [`Session::project_lib`]). The library is listed in the
-    /// `.ccprj` (the caller saves it again when this adds the entry).
-    /// Returns the file written.
-    pub fn write_project_lib(&mut self) -> Result<Option<std::path::PathBuf>> {
-        let Some(path) = self.project_lib_path() else { return Ok(None) };
-        let Some(lib) = self.project_lib(&path)? else { return Ok(None) };
-        coppercraft_model::file::write_atomic(&path, lib.text.as_bytes()).map_err(|e| Error::Refused(e.to_string()))?;
-        self.wrote_project_lib(lib);
-        self.list_project_lib(&path);
-        Ok(Some(path))
     }
 
     /// List the project's own library, at `path`, in the project.

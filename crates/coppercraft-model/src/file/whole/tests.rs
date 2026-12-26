@@ -96,7 +96,9 @@ fn fails_at_each_step(was: &Project, now: &Project, name: &str, how: Save, no_li
             at += 1;
             at == n + 1 || no_links && step == "link"
         }, || save(&to)).unwrap_err().to_string();
-        assert!(e.contains(&format!("cannot write {}: ", file.to_string_lossy())) && e.contains("Nothing was saved; ") && e.ends_with(" and save again"), "{step}: {e}");
+        // Where names ignore case, Power.ccsch is moved aside for power.ccsch, which is the one named.
+        assert!(e.to_lowercase().contains(&format!("cannot write {}: ", file.to_string_lossy().to_lowercase())), "{step} of {file:?}: {e}");
+        assert!(e.contains("Nothing was saved; ") && e.ends_with(" and save again"), "{step}: {e}");
         assert!(all(&dir.0) == old, "{step} of {file:?} failed and left something else: {:?} was {:?}", all(&dir.0).keys(), old.keys());
         save(&to).unwrap();
         assert!(all(&dir.0) == want, "the save after a failed {step} of {file:?}: {:?}", all(&dir.0).keys());

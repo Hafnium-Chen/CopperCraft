@@ -169,6 +169,32 @@ fn beside(path: &Path, what: &str) -> PathBuf {
     path.with_file_name(format!(".{name}.{what}{}", std::process::id()))
 }
 
+/// Whether `name` is one that a save or an export gives a file while it writes, so a file with it
+/// was left behind when that was stopped: `.Main.ccsch.old4711`, `.p.cclib.tmp4711`. Only for the
+/// kinds of file written that way, as `.notes.old2` can be a user's own.
+pub fn is_leftover(name: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let Some((inner, tail)) = name.strip_prefix('.').and_then(|n| n.rsplit_once('.')) else { return false };
+    let Some((stem, ext)) = inner.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()) else { return false };
+    let ext = ext.to_ascii_lowercase();
+    let hash = || stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit());
+    let ours = match ext.as_str() {
+        "ccprj" | "ccsch" | "ccpcb" | "cceco" | "cclib" => true,
+        "png" => inner == super::LOGO_FILE || hash(),
+        "step" => hash(),
+        // An export to Altium writes these.
+        "prjpcb" | "schdoc" | "pcbdoc" | "schlib" | "pcblib" => return tail == "tmp",
+        _ => false,
+    };
+    let made = |tail: &str| match (tail.strip_prefix("old"), tail.strip_prefix("tmp")) {
+        (Some(n), _) => n.split_once('-').map_or(digits(n), |(pid, again)| digits(pid) && digits(again)),
+        // A library saved on its own ends in six letters and digits.
+        (_, Some(n)) => digits(n) || ext == "cclib" && n.len() == 6 && n.bytes().all(|b| b.is_ascii_alphanumeric()),
+        _ => false,
+    };
+    ours && made(tail)
+}
+
 /// A free name for the old file of `path`: one that is there could be all that is left of an
 /// older one that could not be put back.
 fn old_name(path: &Path) -> PathBuf {

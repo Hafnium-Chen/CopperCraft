@@ -422,16 +422,6 @@ fn missing_picture(file: &str, on: &[String]) -> String {
     format!("{what} missing ({file} in the project's folder) and is not drawn. Put the file back and open the project again, or {or}. A save keeps its place")
 }
 
-/// After a save: write `<project>.cclib` with the parts the design uses, and list it in the
-/// `.ccprj` (saved again when that adds the entry).
-pub(crate) fn save_project_lib(s: &mut Session, path: &std::path::Path) -> Result<()> {
-    let listed = s.project.libraries.len();
-    if s.write_project_lib()?.is_some() && s.project.libraries.len() != listed {
-        coppercraft_model::file::save(&s.project, path).map_err(|e| Error::Refused(e.to_string()))?;
-    }
-    Ok(())
-}
-
 /// An "Untitled" (or unnamed) project takes its name from where it is first saved: the file's
 /// name for a .ccprj (`rt.ccprj` names it "rt"), else the folder's.
 pub(crate) fn name_from_path(s: &mut Session, path: &std::path::Path) {
