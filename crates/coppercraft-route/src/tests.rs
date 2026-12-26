@@ -402,7 +402,7 @@ fn push_aside_moves_what_a_dragged_track_now_hits() {
     let line = track(&mut b, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
     // An A track just dragged to y = 10, too close to the B line.
     let dragged = track(&mut b, 0, &[p(12.0, 10.0), p(18.0, 10.0)]);
-    let moved = push_aside(&b, &slid(&b, &dragged, p(0.0, 1.0)), p(0.0, 1.0)).expect("the B line has room to move");
+    let moved = push_aside(&b, &slid(&b, &dragged, p(0.0, 1.0)), p(0.0, 1.0), false).expect("the B line has room to move");
     assert_eq!(moved.len(), 1, "{moved:?}");
     assert_eq!(moved[0].ids(), line);
     let mut out = b.clone();
@@ -421,7 +421,7 @@ fn overtaken(dir: Point) -> Coord {
     pad(&mut b, 1, p(20.0, 13.0), 1.0);
     track(&mut b, 1, &[p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)]);
     let dragged = track(&mut b, 0, &[p(12.0, 10.3), p(18.0, 10.3)]);
-    let moved = push_aside(&b, &slid(&b, &dragged, dir), dir).expect("the B line has room to move");
+    let moved = push_aside(&b, &slid(&b, &dragged, dir), dir, false).expect("the B line has room to move");
     let mut out = b.clone();
     moved_only(moved).apply(&mut out, &mut (next_id(&b)..).map(Id));
     let v = coppercraft_drc::check(&out);
@@ -447,7 +447,7 @@ fn push_aside_refuses_a_pad_in_the_way() {
     let mut b = board();
     let blocker = pad(&mut b, 1, p(15.0, 12.0), 1.0);
     let dragged = track(&mut b, 0, &[p(12.0, 12.0), p(18.0, 12.0)]);
-    assert_eq!(push_aside(&b, &slid(&b, &dragged, p(0.0, 1.0)), p(0.0, 1.0)), Err(Some(ItemRef::Item(blocker))));
+    assert_eq!(push_aside(&b, &slid(&b, &dragged, p(0.0, 1.0)), p(0.0, 1.0), false), Err(Some(ItemRef::Item(blocker))));
 }
 
 /// Space while routing: the bend of an off-diagonal head moves to the other end, in every mode,
@@ -539,7 +539,7 @@ fn a_line_with_copper_joined_between_its_ends_is_not_shoved() {
         // A track dropped on the line, clear of the branch.
         let y = if x > 18.0 { 10.45 } else { 10.3 };
         let dragged = track(&mut b, 0, &[p(12.0, y), p(x, y)]);
-        let moved = push_aside(&b, &slid(&b, &dragged, p(0.0, dir)), p(0.0, dir));
+        let moved = push_aside(&b, &slid(&b, &dragged, p(0.0, dir)), p(0.0, dir), false);
         assert!(moved.is_err(), "{what}: {moved:?}");
     }
 }
