@@ -680,7 +680,9 @@ A project imported by an older version keeps the pin's own name: import it again
     Exporting into a folder that has a KiCad project keeps the libraries its tables list.
     For Altium users, a design made here: `export.altium {"dir": "altium"}` writes a new Altium project. Plane layers are
     written as Altium's internal planes, with the net, splits and pullback of their pours, and a rule that joins vias to them directly. Copper
-    that a pour leaves out for a keepout is written as a void in the plane, as Altium's planes go through keepouts. A plane Altium cannot have (an outer
+    that a pour leaves out for a keepout is written as a void in the plane, as Altium's planes go through keepouts. Altium keeps a plane clear of holes by the PlaneClearance rule (20 mil unless set), which can cut it between
+    holes closer than about 1.3 mm: `warnings` names each via and pin that this, or the void of a keepout beside it, cuts off from its net, so move the keepout or set the rule to a smaller gap your fab accepts
+    (`rules.set {"kind": "PlaneClearance", "name": "PlaneClearance", "values": {"CLEARANCE": "0.35mm"}}`) and export again. A plane Altium cannot have (an outer
     layer, more than 16, or one with copper tracks, arcs, fills, texts or regions on it, drawn here or from a layer that was a signal layer in Altium) is written as a signal layer with its pours, and `warnings` names it. Every pour is written with the copper it has here, so repour
     first: `warnings` names a pour that is out of date or empty.
     Altium keeps the pins of every unit under each placed unit of a multi-unit part, so place all its units on the sheets

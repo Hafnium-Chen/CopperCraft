@@ -238,6 +238,7 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, lib_ref
     }
     classes(b, &mut doc, file);
     rules(b, &nb.rules, &mut doc, file, report);
+    report.planes.extend(planes.to_fill(b, &nb, &doc, file));
     // Compared before a plane becomes a signal layer, which its pours were not poured on.
     let known = Known { stale: coppercraft_pour::stale(b).into_iter().collect(), negative: true, ..Known::forget(&mut nb) };
     write_board(&nb, &known, &[], None, &mut doc, file, report);

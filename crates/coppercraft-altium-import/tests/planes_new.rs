@@ -1,6 +1,9 @@
 //! A new Altium file has its internal planes as planes, with their nets, splits, voids and pullback
 //! (#1064). Hand-made boards, and the corpus when there is one.
 
+#[path = "planes_new/cut.rs"]
+mod cut;
+
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::pcb::{Layer as AL, OutlineVertex, PcbDoc, Primitive, PropRecord, Track, build, nm_to_units};
 use coppercraft_altium_import::import;

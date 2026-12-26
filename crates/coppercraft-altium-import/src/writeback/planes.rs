@@ -2,6 +2,10 @@
 //! but for what is drawn on it, each area of a split plane is a polygon on it, and Altium makes the
 //! copper. Here a plane has pours and cutouts instead.
 
+mod filled;
+
+pub use filled::NewPlanes;
+
 use super::{Fresh, Report, copper::Known, fmt_mil, new::norm};
 use crate::keepout;
 use coppercraft_altium::pcb::{Layer as AL, PcbDoc, Primitive, PropRecord, build, nm_to_units};

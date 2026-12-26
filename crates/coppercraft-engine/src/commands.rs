@@ -53,6 +53,7 @@ impl P {
 }
 
 mod altium;
+mod altium_planes;
 mod bare;
 pub mod altium_reload;
 mod dimension_more;
