@@ -47,7 +47,7 @@ fn save(link: &AltiumLink, store: &Path, all: &[Export]) -> Result<(), String> {
 /// where Altium's are is marked: what Altium saves there later comes from it.
 pub fn exports(link: &AltiumLink, store: &Path) -> Vec<Export> {
     let mut all: Vec<Export> = std::fs::read(file(link, store)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
-    let there = |e: &Export| AltiumLink { path: link.path.clone(), files: e.files.clone() }.differs(&link.path).is_empty();
+    let there = |e: &Export| AltiumLink { files: e.files.clone(), ..link.clone() }.differs(&link.path).is_empty();
     if let Some(e) = all.iter_mut().rev().find(|e| there(e)).filter(|e| !e.taken) {
         e.taken = true;
         // Not written, the question of `asks` comes up once more.
@@ -119,7 +119,7 @@ impl Export {
     pub(crate) fn wrote(&self) -> Option<(Project, bool)> {
         let sheets = self.sheets.iter().map(|s| Some(read_sheet(s).ok()?.into())).collect::<Option<_>>()?;
         let boards = self.boards.iter().map(|b| Some(read_board(b).ok()?.into())).collect::<Option<_>>()?;
-        Some((Project { sheets, boards, altium: Some(AltiumLink { path: PathBuf::new(), files: self.files.clone() }), ..Default::default() }, self.taken))
+        Some((Project { sheets, boards, altium: Some(AltiumLink { files: self.files.clone(), ..Default::default() }), ..Default::default() }, self.taken))
     }
 
     /// With its documents under other names.

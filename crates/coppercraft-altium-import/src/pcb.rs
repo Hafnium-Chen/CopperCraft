@@ -953,6 +953,11 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
     (b, made)
 }
 
+/// A model's name without the folders it was picked from, which are somebody's own.
+fn model_name(name: &str) -> String {
+    name.rsplit(['/', '\\']).next().unwrap_or_default().to_string()
+}
+
 /// Component bodies, with their embedded STEP models kept as they are (saved once each under
 /// `models/`, named by content) and the model's placement in the footprint frame.
 fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut Board, warnings: &mut Vec<String>) {
@@ -975,7 +980,7 @@ fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut
                 let existing = project.models.iter().find(|m| m.step == step).map(|m| m.id);
                 Some(existing.unwrap_or_else(|| {
                     let mid = id(project);
-                    project.models.push(coppercraft_model::Model::new(mid, models[k].name().unwrap_or_default(), step));
+                    project.models.push(coppercraft_model::Model::new(mid, model_name(&models[k].name().unwrap_or_default()), step));
                     mid
                 }))
             })

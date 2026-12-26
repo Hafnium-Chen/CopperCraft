@@ -132,7 +132,9 @@ pub(super) fn save_to(s: &mut crate::Session, path: &Path, lib: Option<&coppercr
             refuse(e)
         })?;
         s.project.left.know(&dest, &[]);
-        return Ok((saved.file, saved.warnings));
+        let mut said = saved.warnings;
+        said.extend(remember_originals(s, &saved.file));
+        return Ok((saved.file, said));
     }
     let renamed = s.make_way(&dest);
     s.keep_ids();
@@ -151,7 +153,16 @@ pub(super) fn save_to(s: &mut crate::Session, path: &Path, lib: Option<&coppercr
     s.project.left = saved.left;
     let mut said = saved.warnings;
     said.extend(renamed.into_iter().map(|(was, now)| format!("{was}, which is new here, is now called {now}: the project on disk has another {was}")));
+    said.extend(remember_originals(s, &saved.file));
     Ok((saved.file, said))
+}
+
+/// Keep on this computer where the Altium originals are, when the project just saved as `file` does
+/// not say it. What to say when that fails.
+fn remember_originals(s: &crate::Session, file: &Path) -> Vec<String> {
+    let (Some(link), Some(store)) = (s.project.altium.as_ref().filter(|_| ext_is(file, &["ccprj"])), &s.altium_originals) else { return vec![] };
+    let e = link.remember(store, file).err();
+    e.map(|e| format!("where the Altium files are could not be kept in {} ({e}). Once the project is opened again, give project.find_altium that place as `source`", store.display())).into_iter().collect()
 }
 
 /// What a save to `path` had no place for, though it was saved.

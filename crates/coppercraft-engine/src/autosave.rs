@@ -505,6 +505,12 @@ fn in_files(path: &Path, autosave: &Path) -> bool {
     if old.libraries.iter().all(|l| saved.libraries.contains(l)) {
         old.libraries.clone_from(&saved.libraries);
     }
+    // The autosave says where the Altium files are, and a saved project may not.
+    let dir = path.parent().unwrap_or(path);
+    let mut saved = saved;
+    for p in [&mut old, &mut saved] {
+        p.altium = p.altium.take().map(|l| l.shared_from(dir));
+    }
     (old.next_id, old.stamp, old.templates) = (saved.next_id, saved.stamp.clone(), saved.templates.clone());
     old == saved
 }

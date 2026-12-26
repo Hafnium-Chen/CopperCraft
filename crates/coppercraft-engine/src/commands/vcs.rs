@@ -35,6 +35,7 @@ fn save_parts(s: &mut Session, done: &str, again: &str) -> Result<Vec<String>> {
 fn design_unsaved(s: &Session, file: &Path) -> bool {
     s.dirty && !coppercraft_model::file::open(file).is_ok_and(|mut p| {
         coppercraft_connect::variants::load(&mut p);
+        p.altium = p.altium.take().map(|l| l.found(s.altium_originals.as_deref(), Some(file)));
         p == s.project
     })
 }
@@ -161,6 +162,9 @@ cmd!(VCS_OPEN, "vcs.open", "Open a Copy", "Open the project as it was at revisio
         struct A { rev: String }
         let a: A = params("vcs.open", v)?;
         let mut p = repo(s)?.project_at(&a.rev, &project_file(s)?).map_err(refused)?;
+        // It is this project's, so its Altium files are too.
+        let file = project_file(s)?;
+        p.altium = p.altium.take().map(|l| l.found(s.altium_originals.as_deref(), Some(&file)));
         p.name = format!("{} at {}", p.name, a.rev.rsplit('/').next().unwrap_or(&a.rev));
         let (closed, name) = (super::close_parts(s), p.name.clone());
         s.replace(p, None);

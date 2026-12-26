@@ -6,15 +6,28 @@ use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+mod place;
+pub use place::{Lost, document, document_names, free_name, outside, plain_symbols};
+
 /// Where the originals are, and what they held at the import: export.altium patches them record by
 /// record, so a file that has changed since must not be patched.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AltiumLink {
     /// The file that was imported. In the `.ccprj` it is relative to the project's folder, with `/`
-    /// between folders, unless the two share no folder at all.
+    /// between folders, and only its name when it is outside that folder: see [`AltiumLink::found`].
     pub path: PathBuf,
-    /// The SHA-256 of that file and of each document it lists, by path from its folder.
+    /// Those files are not in the project's folder, so `path` is a name and does not say where.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub elsewhere: bool,
+    /// The SHA-256 of that file and of each document it lists, by path from its folder. One outside
+    /// that folder is here by the name [`document_names`] gives it.
     pub files: BTreeMap<String, String>,
+    /// Where the documents outside that folder are, by their name in `files`. Not in the `.ccprj`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub away: BTreeMap<String, String>,
+    /// Set when this computer does not know where the originals are; `path` is then no place.
+    #[serde(skip)]
+    pub lost: Option<Lost>,
 }
 
 /// How many imports [`AltiumLink::keep`] keeps the files of, and how many bytes they may take
@@ -123,6 +136,11 @@ impl crate::Project {
     /// An import leaves the folders out of the first document of a name: it is the one of them that
     /// no other sheet or board here is. `None` when that does not tell.
     pub fn altium_path(&self, file: &str) -> Option<&str> {
+        Some(self.altium.as_ref()?.place(self.altium_key(file)?))
+    }
+
+    /// The name in [`AltiumLink::files`] of the document this design calls `file`.
+    pub fn altium_key(&self, file: &str) -> Option<&str> {
         let (link, name) = (self.altium.as_ref()?, plain_path(file));
         let known = |f: &&String| base_name(&plain_path(f)) == base_name(&name);
         if let Some(f) = link.files.keys().find(|f| plain_path(f) == name) {
@@ -138,8 +156,19 @@ impl AltiumLink {
     /// A link to `source` and the `documents` it lists, as they are on disk now.
     pub fn now(source: &Path, documents: &[PathBuf]) -> AltiumLink {
         let dir = source.parent().unwrap_or(Path::new(""));
-        let files = std::iter::once(source).chain(documents.iter().map(PathBuf::as_path)).filter_map(|f| Some((slashed(f.strip_prefix(dir).unwrap_or(f)), hash(f)?))).collect();
-        AltiumLink { path: real(source), files }
+        let all: Vec<&Path> = std::iter::once(source).chain(documents.iter().map(PathBuf::as_path)).collect();
+        let paths: Vec<String> = all.iter().map(|f| slashed(f.strip_prefix(dir).unwrap_or(f))).collect();
+        let mut link = AltiumLink { path: real(source), ..Default::default() };
+        for ((file, path), name) in all.iter().zip(&paths).zip(document_names(&paths)) {
+            let Some(hash) = hash(file) else { continue };
+            if outside(path) {
+                link.away.insert(name.clone(), path.clone());
+                link.files.insert(name, hash);
+            } else {
+                link.files.insert(path.clone(), hash);
+            }
+        }
+        link
     }
 
     fn name(file: &Path) -> String {
@@ -148,7 +177,7 @@ impl AltiumLink {
 
     /// The same files, now at `source`.
     pub fn moved_to(&self, source: &Path) -> AltiumLink {
-        AltiumLink { path: real(source), files: self.files.clone() }
+        AltiumLink { path: real(source), elsewhere: false, lost: None, ..self.clone() }
     }
 
     /// A name for these contents, wherever the files are.
@@ -167,7 +196,7 @@ impl AltiumLink {
     /// path, as the copy would then name the original.
     fn main(&self) -> Option<PathBuf> {
         let mut deepest = 0;
-        for f in self.files.keys() {
+        for f in self.files.keys().map(|f| self.place(f)) {
             let mut up = 0i32;
             for c in Path::new(f).components() {
                 up += match c {
@@ -191,18 +220,18 @@ impl AltiumLink {
             self.used(store);
             return Ok(true);
         }
-        let Some(from) = self.path.parent().filter(|_| !self.files.is_empty()) else { return Ok(false) };
+        let Some(from) = self.path.parent().filter(|_| !self.files.is_empty() && self.lost.is_none()) else { return Ok(false) };
         let Some(main) = self.main() else {
             return Err(std::io::Error::other("the Altium project names a document by its full path, on another disk"));
         };
         // Made beside its place and then put there, as another copy of the app can be at the same.
         let (dir, new) = (self.folder(store), store.join(format!("{}.{}", self.key(), std::process::id())));
-        let copy = |f: &String| {
+        let copy = |f: &str| {
             let to = new.join(&main).with_file_name("").join(f);
             // The system goes up through folders that are there.
             std::fs::create_dir_all(to.parent().unwrap_or(&new)).and_then(|()| std::fs::copy(from.join(f), to))
         };
-        let copied = self.files.keys().try_for_each(|f| copy(f).map(drop));
+        let copied = self.files.keys().try_for_each(|f| copy(self.place(f)).map(drop));
         let whole = copied.is_ok() && self.whole(&new.join(&main));
         if whole {
             let _ = std::fs::remove_dir_all(&dir);
@@ -242,7 +271,7 @@ impl AltiumLink {
     fn document(&self, source: &Path) -> Option<&String> {
         let (name, main) = (Self::name(source), Self::name(&self.path));
         let alike = |f: &str| Path::new(f).components().rev().zip(source.components().rev()).take_while(|(a, b)| a == b).count();
-        self.files.keys().filter(|f| name != main && Self::name(Path::new(f)) == name).max_by_key(|f| alike(f))
+        self.files.keys().filter(|f| name != main && Self::name(Path::new(self.place(f))) == name).max_by_key(|f| alike(self.place(f)))
     }
 
     /// How the originals at `source` differ from what was imported: the imported file itself, here
@@ -262,29 +291,9 @@ impl AltiumLink {
         look(source, name, self.files.get(&main));
         let dir = source.parent().unwrap_or(Path::new(""));
         for (f, was) in self.files.iter().filter(|(f, _)| **f != main) {
-            look(&dir.join(f), f.clone(), Some(was));
+            look(&dir.join(self.place(f)), f.clone(), Some(was));
         }
         out
-    }
-
-    /// As the `.ccprj` in `dir` holds it.
-    pub(crate) fn seen_from(&self, dir: &Path) -> AltiumLink {
-        let (dir, path) = (real(dir), real(&self.path));
-        let (a, b): (Vec<Component>, Vec<Component>) = (dir.components().collect(), path.components().collect());
-        let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-        let shared = a[..same].iter().any(|c| matches!(c, Component::Normal(_)));
-        let path = if shared {
-            let up = std::iter::repeat_n("..".to_string(), a.len() - same);
-            up.chain(b[same..].iter().map(|c| c.as_os_str().to_string_lossy().into_owned())).collect::<Vec<_>>().join("/").into()
-        } else {
-            path
-        };
-        AltiumLink { path, files: self.files.clone() }
-    }
-
-    /// The link a `.ccprj` in `dir` holds, with its path in full.
-    pub(crate) fn read_in(self, dir: &Path) -> AltiumLink {
-        AltiumLink { path: real(&dir.join(&self.path)), ..self }
     }
 }
 

@@ -366,6 +366,14 @@ fn add_menu(ui: &mut Ui, todo: &mut Option<Do>) {
     entry(ui, "Variant Management...", "", "project.variants", todo);
 }
 
+fn altium_entry(ui: &mut Ui, todo: &mut Option<Do>) {
+    if ui.button("Changes In Altium...").clicked() {
+        *todo = Some(Do::Altium);
+        ui.close();
+    }
+    ui.separator();
+}
+
 /// Altium's right-click menu of a project.
 fn project_menu(ui: &mut Ui, todo: &mut Option<Do>) {
     entry(ui, "Validate PCB Project", "", "project.compile_pcb_project", todo);
@@ -436,12 +444,8 @@ impl List<'_> {
             *self.todo = self.click(n, line.fold, line.fold != Fold::Leaf && Row::on_fold(&r, n.depth)).or(self.todo.take());
         }
         r.context_menu(|ui| {
-            if line.outside {
-                if ui.button("Changes In Altium...").clicked() {
-                    *self.todo = Some(Do::Altium);
-                    ui.close();
-                }
-                ui.separator();
+            if line.outside && n.what != What::Project {
+                altium_entry(ui, self.todo);
             }
             self.menu(ui, n, open);
         });
@@ -485,7 +489,12 @@ impl List<'_> {
     fn menu(&mut self, ui: &mut Ui, n: &Node, open: bool) {
         let mut ask = None;
         match &n.what {
-            What::Project => project_menu(ui, self.todo),
+            What::Project => {
+                if self.shell.altium_differs() {
+                    altium_entry(ui, self.todo);
+                }
+                project_menu(ui, self.todo);
+            }
             What::Sources => {
                 entry(ui, "Add New Schematic", "", "app.new.schematic", self.todo);
                 entry(ui, "Add New PCB", "", "app.new.pcb", self.todo);

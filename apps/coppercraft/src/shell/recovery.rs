@@ -179,7 +179,7 @@ impl Shell {
         }
         self.confirm(Confirm {
             title: "The Altium Files Have Changed",
-            text: "Nothing was exported. The Altium files are not the ones this design was imported from, so your edits cannot be matched to them.\n\nWrite New Files makes new Altium files from this design alone, without what only the originals held. The originals are left as they are.".into(),
+            text: "Nothing was exported. The Altium files are not the ones this design was imported from, so your edits cannot be matched to them.\n\nTo take in what changed first, close this, right-click the project in the Projects panel and choose Changes In Altium.\n\nWrite New Files makes new Altium files from this design alone, without what only the originals held. The originals are left as they are.".into(),
             yes: "Write New Files",
             run: ("export.altium", params),
             reload: None,

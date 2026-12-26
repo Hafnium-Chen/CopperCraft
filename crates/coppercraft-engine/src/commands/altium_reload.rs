@@ -8,11 +8,11 @@ use coppercraft_altium_import::{Imported, import, still_listed};
 use coppercraft_connect::top::top_sheet;
 use coppercraft_model::{AltiumLink, Project};
 use serde::Deserialize;
-use serde_json::json;
-use std::path::Path;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PROJECT_ALTIUM_CHANGES, &PROJECT_RELOAD_ALTIUM]
+    vec![&PROJECT_ALTIUM_CHANGES, &PROJECT_FIND_ALTIUM, &PROJECT_RELOAD_ALTIUM]
 }
 
 /// What to do when Altium's files do not say whether an object there is one made here.
@@ -75,26 +75,44 @@ impl Look {
     }
 }
 
-/// The link to the Altium files, and those that are not as they were imported. Refused when there
-/// is nothing to take in: no link, no change, or a file that is gone.
-fn changed(p: &Project) -> crate::Result<(AltiumLink, Vec<String>)> {
-    let Some(link) = p.altium.clone() else {
-        return Err(Error::Refused("this design has no link to Altium files: open them with project.import_altium".into()));
-    };
+/// How to say where the Altium files are.
+fn find(link: &AltiumLink) -> String {
+    let source = json!({"source": format!("/path/to/{}", link.path.file_name().unwrap_or_default().to_string_lossy())});
+    format!("project.find_altium {source} says where they are, also when they were changed since. Ask the user for the place: other files of the same name are not to be taken for them")
+}
+
+/// What is not as it was imported in the Altium files behind `link`, or why they cannot be read.
+fn differs(link: &AltiumLink) -> Result<Vec<String>, String> {
+    if let Some(lost) = &link.lost {
+        return Err(lost.why.clone());
+    }
     if !link.path.exists() {
-        return Err(Error::Refused(format!("the Altium original {} is not there any more: put it back, or give export.altium its new place as `source`", link.path.display())));
+        return Err(format!("the Altium original {} is not there any more", link.path.display()));
     }
     let now = link.differs(&link.path);
     // A document the project no longer lists was removed in Altium; one it still lists is lost.
-    let lost = still_listed(&link.path, now.missing.clone());
+    let mut lost = still_listed(&link.path, now.missing.iter().map(|f| link.place(f).to_string()).collect());
+    lost.extend(link.still_listed(&now.missing));
     if !lost.is_empty() {
         let (are, it) = if lost.len() == 1 { ("is", "it") } else { ("are", "them") };
-        return Err(Error::Refused(format!("{} {are} not in {} any more, and {} still lists {it}: put {it} back, or remove {it} from the project in Altium and save the project there", lost.join(", "), link.path.parent().unwrap_or(&link.path).display(), link.path.file_name().unwrap_or_default().display())));
+        return Err(format!("{} {are} not in {} any more, and {} still lists {it}: put {it} back, or remove {it} from the project in Altium and save the project there", lost.join(", "), link.path.parent().unwrap_or(&link.path).display(), link.path.file_name().unwrap_or_default().display()));
     }
-    if now.is_empty() {
+    Ok(now.changed.into_iter().chain(now.missing).collect())
+}
+
+fn unlinked() -> Error {
+    Error::Refused("this design has no link to Altium files: open them with project.import_altium".into())
+}
+
+/// The link to the Altium files, and those that are not as they were imported. Refused when there
+/// is nothing to take in: no link, no change, or a file that is gone.
+fn changed(p: &Project) -> crate::Result<(AltiumLink, Vec<String>)> {
+    let link = p.altium.clone().ok_or_else(unlinked)?;
+    let files = differs(&link).map_err(|why| Error::Refused(format!("{why}. {}", find(&link))))?;
+    if files.is_empty() {
         return Err(Error::Refused(format!("nothing to load: the Altium files at {} are as they were imported", link.path.display())));
     }
-    Ok((link, now.changed.into_iter().chain(now.missing).collect()))
+    Ok((link, files))
 }
 
 /// The Altium files as they are now, in the ids of `p` where that can be worked out: what a
@@ -120,28 +138,64 @@ pub fn keep_originals(s: &Session) -> Option<String> {
 /// about saving go by this too.
 pub const OVER_ORIGINALS: bool = false;
 
-cmd!(PROJECT_ALTIUM_CHANGES, "project.altium_changes", "Changes In Altium", "What changed in the Altium files this design was imported from, since the import. `state` is \"none\" (the design has no Altium files), \"same\", \"changed\" (`files` names them) or \"missing\" (`why` says which). When changed: `theirs` lists what changed in Altium, `here` what changed in this design since the import (null when that cannot be told, and `why` says so), and `both` what was changed in both and cannot be put together. `can_keep` says whether project.reload_altium can take Altium's changes and keep the ones here. For this a copy of the imported files is kept on this computer: those of the last 10 imports, up to 500 MB together, and of any used in the last hour. Changes nothing.", edits: false, effect: Reads,
+cmd!(PROJECT_ALTIUM_CHANGES, "project.altium_changes", "Changes In Altium", "What changed in the Altium files this design was imported from, since the import. `state` is \"none\" (the design has no Altium files), \"same\", \"changed\" (`files` names them) or \"missing\" (`why` says which, and project.find_altium says where they are). When changed: `theirs` lists what changed in Altium, `here` what changed in this design since the import (null when that cannot be told, and `why` says so), and `both` what was changed in both and cannot be put together. `can_keep` says whether project.reload_altium can take Altium's changes and keep the ones here. For this a copy of the imported files is kept on this computer: those of the last 10 imports, up to 500 MB together, and of any used in the last hour. Changes nothing.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _v| {
-        let Some(link) = &s.project.altium else {
-            return Ok(json!({"state": "none", "next": "project.import_altium opens an Altium project"}));
+    run: |s, _v| changes(s));
+
+/// What project.altium_changes says.
+fn changes(s: &Session) -> crate::Result<Value> {
+    let Some(link) = &s.project.altium else {
+        return Ok(json!({"state": "none", "next": "project.import_altium opens an Altium project"}));
+    };
+    let files = match differs(link) {
+        Err(why) => return Ok(json!({"state": "missing", "path": link.path, "why": why, "next": find(link)})),
+        Ok(f) if f.is_empty() => return Ok(json!({"state": "same", "path": link.path, "warnings": Vec::from_iter(keep_originals(s))})),
+        Ok(f) => f,
+    };
+    let look = Look::at(&s.project, link, s.altium_originals.as_deref(), None)?;
+    let next = match &look.here {
+        Some(h) if h.is_empty() => "project.reload_altium {} loads Altium's version; nothing was changed here",
+        _ if look.can_keep() => "project.reload_altium {\"keep\": true} loads Altium's version and keeps the changes here; {\"keep\": false} drops them",
+        _ if look.asks() => FROM_EXPORT,
+        _ => "project.reload_altium {\"keep\": false} loads Altium's version and drops the changes here; or leave it, and nothing changes",
+    };
+    Ok(json!({"state": "changed", "path": link.path, "files": files, "can_keep": look.can_keep(), "both": listed(look.clashes().to_vec()), "theirs": listed(look.theirs), "here": look.here.map(listed), "why": look.why, "next": next}))
+}
+
+/// Keep where the originals were said to be. What to say when it does not last without a save.
+fn keep_place(s: &Session, was: &AltiumLink) -> Option<String> {
+    let kept = match (&s.project.altium, &s.altium_originals, &s.path) {
+        (Some(link), Some(store), Some(file)) => link.keep_place(store, file, was),
+        _ => Ok(false),
+    };
+    match kept {
+        Ok(true) => None,
+        Ok(false) => Some("save the project (project.save) to keep where its Altium files are".into()),
+        Err(e) => Some(format!("where the Altium files are could not be kept on this computer ({e}): say it again once the project is opened again")),
+    }
+}
+
+cmd!(PROJECT_FIND_ALTIUM, "project.find_altium", "Find Altium Originals", "Say where on this computer the Altium files are that this design was imported from, when it does not know (project.altium_changes says `missing`), as after the project was renamed, copied or opened on another computer. `source` is the .PrjPcb (or the one .SchDoc or .PcbDoc) that was imported, or the folder it is in. The files may have been changed in Altium since. Refused, and nothing is kept, when that file has another name or none of the documents is with it. Which files are the right ones is for the user to say, as others can have the same names. The place is kept for this project, on this computer only. Returns what project.altium_changes says of the files there. The Altium files are only read.", edits: false, effect: Files,
+    example: json!({"source": "/path/to/design.PrjPcb"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { source: PathBuf }
+        let a: A = params("project.find_altium", v)?;
+        let was = s.project.altium.clone().ok_or_else(unlinked)?;
+        let link = was.given(&a.source).map_err(Error::Refused)?;
+        s.project.altium = Some(link);
+        let mut found = match changes(s) {
+            Ok(v) if v["state"] != "missing" => v,
+            other => {
+                s.project.altium = Some(was);
+                return Err(other.map_or_else(|e| e, |v| Error::Refused(v["why"].as_str().unwrap_or_default().into())));
+            }
         };
-        let path = &link.path;
-        if path.exists() && link.differs(path).is_empty() {
-            return Ok(json!({"state": "same", "path": path, "warnings": Vec::from_iter(keep_originals(s))}));
-        }
-        let (link, files) = match changed(&s.project) {
-            Ok(c) => c,
-            Err(e) => return Ok(json!({"state": "missing", "path": path, "why": e.to_string()})),
-        };
-        let look = Look::at(&s.project, &link, s.altium_originals.as_deref(), None)?;
-        let next = match &look.here {
-            Some(h) if h.is_empty() => "project.reload_altium {} loads Altium's version; nothing was changed here",
-            _ if look.can_keep() => "project.reload_altium {\"keep\": true} loads Altium's version and keeps the changes here; {\"keep\": false} drops them",
-            _ if look.asks() => FROM_EXPORT,
-            _ => "project.reload_altium {\"keep\": false} loads Altium's version and drops the changes here; or leave it, and nothing changes",
-        };
-        Ok(json!({"state": "changed", "path": link.path, "files": files, "can_keep": look.can_keep(), "both": listed(look.clashes().to_vec()), "theirs": listed(look.theirs), "here": look.here.map(listed), "why": look.why, "next": next}))
+        let unkept = keep_place(s, &was);
+        s.dirty |= unkept.is_some();
+        let warnings: Vec<Value> = found["warnings"].as_array().cloned().unwrap_or_default().into_iter().chain(unkept.map(Value::from)).collect();
+        found["warnings"] = json!(warnings);
+        Ok(found)
     });
 
 cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium", "Load the Altium files this design was imported from again, after they were changed in Altium. `keep`: true keeps the changes made here since the import and adds Altium's to them; it is refused, naming each one, when something was changed in both. `keep`: false drops the changes made here. It can be left out when nothing was changed here. `from_export` is only needed when this command asks for it: whether Altium's files come from the last export.altium, so that a via made here and found elsewhere there was moved and is not a second one. project.altium_changes lists all of it first. One undo takes the load back. The Altium files are only read. Run design.check afterwards: two sets of changes that do not touch the same object can still break a rule together.", edits: true, effect: Edits,
