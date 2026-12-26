@@ -15,7 +15,7 @@ pub fn all() -> Vec<&'static Command> {
 /// The rule a violation kind belongs to, named as Altium names its rules.
 pub fn rule_class(kind: &str) -> String {
     match kind {
-        "unrouted" => "Un-Routed Net Constraint".into(),
+        "unrouted" | "no_net" => "Un-Routed Net Constraint".into(),
         "short_circuit" | "short" => "Short-Circuit Constraint".into(),
         k => {
             let words: Vec<String> = k.split('_').filter(|w| !w.is_empty()).map(|w| {
