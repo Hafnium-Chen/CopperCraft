@@ -487,3 +487,33 @@ fn inner_layers_have_their_own_corner_radius() {
     assert_eq!([0, 1, 2].map(|i| slots(&now, i)), [[0, 45, 45, 45, 0], [20, 10, 10, 10, 20], [60, 35, 35, 35, 10]]);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Before inner sizes were read (import revision 5, or 6 with a size for each layer) a part on the bottom had none at all: the file's
+/// inner copper stays when the bottom's corner radius does.
+#[test]
+fn an_import_from_before_inner_sizes_leaves_a_bottom_parts_inner_copper_in_the_file() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-pad-corner-older-{}", std::process::id()));
+    for (mode, rev) in [(1, 1), (1, 4), (2, 1), (2, 4), (2, 5)] {
+        let mut d = rounded(true);
+        for p in d.pads_mut() {
+            build::set_pad_mode(p, mode);
+            p.set_inner_layers((866_140, 708_660), 9, 40);
+        }
+        let (original, mut p, render) = over(&dir, &d);
+        p.boards[0].imported = rev;
+        for it in &mut p.boards[0].components[0].footprint.items {
+            // These pads look the same on both sides without the per-layer block: the board's top.
+            if let Kind::Pad(p) = &mut it.kind {
+                (p.shape, p.size) = p.bottom.unwrap_or((p.shape, p.size));
+                (p.bottom, p.mid) = (None, None);
+            }
+        }
+        let (bytes, warnings) = render(&p);
+        assert!(bytes == original, "mode {mode}, import revision {rev}: an older import changed the file");
+        assert!(warnings.iter().any(|w| w.contains("3 pads keep")), "{warnings:?}");
+        // One without a revision is refused, whatever its pads.
+        p.boards[0].imported = 0;
+        assert!(coppercraft_altium_import::writeback::render(&p, &dir.join("Board.PcbDoc")).is_err());
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

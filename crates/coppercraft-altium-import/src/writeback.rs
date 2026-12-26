@@ -1292,8 +1292,8 @@ fn forget_mids(reference: &mut Board, doc: &PcbDoc, rev: u32) {
 
 /// Pad `now` with the shape `was` has on the board's bottom, where it has the one an import read there
 /// before the bottom's own corner radius was. `mirror`: the part was on the bottom in the file, so that
-/// side is its top.
-fn own_bottom(a: &ap::Pad, now: &Item, was: &Item, mirror: bool) -> Option<Item> {
+/// side is its top. `rev`: the project's import revision, as in [`forget_mids`].
+fn own_bottom(a: &ap::Pad, now: &Item, was: &Item, mirror: bool, rev: u32) -> Option<Item> {
     let (Kind::Pad(p), Kind::Pad(then)) = (&now.kind, &was.kind) else { return None };
     let under = |p: &Pad| if mirror { p.shape } else { p.bottom.map_or(p.shape, |b| b.0) };
     if a.layer() != AL::MultiLayer || a.stack_mode() == 0 || under(p) == under(then) || under(p) != crate::pcb::plain_bottom(a) {
@@ -1302,7 +1302,7 @@ fn own_bottom(a: &ap::Pad, now: &Item, was: &Item, mirror: bool) -> Option<Item>
     let mut p = p.clone();
     let top = (p.shape, p.size);
     if mirror {
-        (p.bottom, p.mid, p.shape) = (p.bottom.or(Some(top)), p.mid.or(Some(top)), under(then));
+        (p.bottom, p.mid, p.shape) = (p.bottom.or(Some(top)), p.mid.or((rev >= crate::pcb::MID_REV).then_some(top)), under(then));
     } else {
         p.bottom = Some((under(then), p.bottom.map_or(p.size, |b| b.1)));
     }
@@ -1587,7 +1587,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
             warn(report, format!("{stream} record {} was not written back: {e}", key.1));
             continue;
         }
-        let kept = doc.pads().get(key.1 as usize).filter(|_| stream == "Pads6").and_then(|a| own_bottom(a, it, was, wpl.is_some_and(|pl| pl.mirror)));
+        let kept = doc.pads().get(key.1 as usize).filter(|_| stream == "Pads6").and_then(|a| own_bottom(a, it, was, wpl.is_some_and(|pl| pl.mirror), board.imported));
         if let (Some(_), Kind::Pad(p)) = (&kept, &it.kind) {
             unread_bottoms.push(owner_of(doc, stream, key.1 as usize).and_then(|c| owners.get(&c)).map_or_else(|| format!("free pad {}", p.name), |c| format!("{}.{}", c.designator, p.name)));
         }
