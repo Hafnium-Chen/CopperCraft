@@ -22,6 +22,7 @@ enum Do {
     Rename(DocKind, usize, String),
     Close(DocKind, usize),
     Remove(DocKind, usize),
+    DeleteFile(DocKind, usize),
     SaveAll,
     /// What changed in the Altium files.
     Altium,
@@ -260,6 +261,7 @@ impl Shell {
             }
             Do::Remove(DocKind::Schematic, i) => drop(self.engine("sch.sheet.remove", json!({"sheet": i}))),
             Do::Remove(DocKind::Pcb, i) => drop(self.engine("pcb.board.remove", json!({"board": i}))),
+            Do::DeleteFile(kind, i) => self.ask_delete_file(kind, i),
             Do::Altium => self.altium_ask(),
             Do::SaveAll => self.save_all(|_, _| {}),
             Do::OutJob(job) => self.open_outjob(job),
@@ -446,12 +448,7 @@ impl List<'_> {
     }
 
     fn name(&self, kind: DocKind, i: usize) -> String {
-        let p = &self.shell.session.project;
-        match kind {
-            DocKind::Schematic => p.sheets.get(i).map(|s| s.name.clone()),
-            DocKind::Pcb => p.boards.get(i).map(|b| b.name.clone()),
-        }
-        .unwrap_or_default()
+        self.shell.name_of(kind, i)
     }
 
     fn tip(&self, n: &Node, open: bool) -> String {
@@ -522,8 +519,15 @@ impl List<'_> {
             ui.close();
         }
         let p = &self.shell.session.project;
-        if ui.add_enabled(p.sheets.len() + p.boards.len() > 1, egui::Button::new("Remove from Project")).on_disabled_hover_text("A project keeps at least one document").clicked() {
+        let others = p.sheets.len() + p.boards.len() > 1;
+        let last = "A project keeps at least one document";
+        if ui.add_enabled(others, egui::Button::new("Remove from Project")).on_hover_text("Its file stays on disk").on_disabled_hover_text(last).clicked() {
             *self.todo = Some(Do::Remove(kind, i));
+            ui.close();
+        }
+        // One that was never saved has no file.
+        if self.shell.doc_file(kind, i).is_some() && ui.add_enabled(others, egui::Button::new("Delete File...")).on_disabled_hover_text(last).clicked() {
+            *self.todo = Some(Do::DeleteFile(kind, i));
             ui.close();
         }
     }

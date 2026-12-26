@@ -961,6 +961,22 @@ impl Shell {
     }
 }
 
+#[cfg(test)]
+impl Shell {
+    pub(super) fn panel_state(&self) -> (serde_json::Value, Vec<String>, Vec<String>) {
+        let d = self.docking.as_ref().unwrap();
+        (serde_json::to_value(d.runtime.layout().layout()).unwrap(), d.fronts_of_all().into_iter().map(|i| i.0).collect(), self.open_panels.clone())
+    }
+}
+#[cfg(test)]
+impl Docking {
+    pub(super) fn float_for_test(&mut self, panel: &str) {
+        let id = instance(panel).unwrap();
+        let m = self.float_move(&id, egui::pos2(600.0, 200.0));
+        self.apply(&Models("pcb"), vec![m]).unwrap();
+    }
+}
+
 /// What a row of the panel menu asks for.
 enum Pick {
     Allow(bool, bool),
@@ -1417,7 +1433,7 @@ mod tests {
         let mut service = LayoutService::new(all.clone(), default_layout(&all).unwrap(), HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 }).unwrap();
         let (kind, id) = (PanelKind::new("view.panel.snippets").unwrap(), InstanceId::new("view.panel.snippets").unwrap());
         let mutations = vec![
-            Mutation::Open { kind, instance: id.clone(), destination: Some(Destination::JoinTab { section: section("left"), index: 0 }) },
+            Mutation::Open { kind, instance: id, destination: Some(Destination::JoinTab { section: section("left"), index: 0 }) },
             Mutation::Close { instance: InstanceId::new("view.panel.messages").unwrap() },
         ];
         service.dispatch(LayoutAction::Apply { expected_revision: None, mutations }).unwrap();

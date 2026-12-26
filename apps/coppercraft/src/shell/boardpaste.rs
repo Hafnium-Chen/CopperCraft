@@ -187,10 +187,10 @@ impl Shell {
                 self.engine_start("edit.paste_special", opts);
             }
             None if keep => {
-                self.engine_start("edit.paste_special", json!({"clipboard": clip, "at": [at.x, at.y], "sheet": sheet, "keep_designators": true}));
+                self.engine_start("edit.paste_special", json!({"clipboard": clip, "at": [at.x, at.y], "sheet": sheet, "keep_designators": true, "inline": true}));
             }
             None => {
-                self.engine_start("edit.paste", json!({"clipboard": clip, "at": [at.x, at.y], "sheet": sheet, "board": board}));
+                self.engine_start("edit.paste", json!({"clipboard": clip, "at": [at.x, at.y], "sheet": sheet, "board": board, "inline": true}));
             }
         }
     }

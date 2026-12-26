@@ -2,7 +2,7 @@
 //! command and the app's preview share, so the preview shows exactly what a click does.
 
 use super::{Len, P, sheet_mut};
-use crate::{Command, Error, params};
+use crate::{Command, Error, Session, params};
 use coppercraft_model::geom::{Coord, Point, distance_to_segment, mil, pt};
 use coppercraft_model::sch;
 use serde::Deserialize;
@@ -93,6 +93,24 @@ pub fn wire_point(points: &[Point], k: usize, t: f64) -> Point {
     pt(p.x + ((q.x - p.x) as f64 * t / len).round() as i64, p.y + ((q.y - p.y) as f64 * t / len).round() as i64)
 }
 
+/// Put `pieces` in the place of wire or bus `ii` of sheet `sheet`, drawn as it was, and return the
+/// ids of those with a length. The first of them keeps the wire's id.
+pub(super) fn leave_pieces(s: &mut Session, sheet: usize, ii: usize, pieces: [Vec<Point>; 2]) -> Vec<u64> {
+    let old = s.project.sheets[sheet].items.remove(ii);
+    let mut ids = vec![];
+    for left in pieces.into_iter().filter(|p| !p.is_empty()) {
+        let id = if ids.is_empty() { old.id } else { s.project.new_id() };
+        let mut item = sch::Item { id, origin: None, style: old.style, kind: old.kind.clone() };
+        if let sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } = &mut item.kind { *points = left }
+        s.project.sheets[sheet].items.insert(ii + ids.len(), item.into());
+        ids.push(id.0);
+    }
+    if ids.is_empty() {
+        s.selection.retain(|x| *x != crate::Sel::Sheet { sheet, id: old.id.0 });
+    }
+    ids
+}
+
 cmd!(EDIT_BREAK_WIRE, "edit.break_wire", "Break Wire", "Cut the wire (or bus) under `at` on `sheet` in two. With `gap` (a length) a piece that long centred on `at` is taken out, leaving two separate wires; a gap longer than the segment takes the whole segment. `segment: true` takes out the whole segment under `at` (a one-segment wire is deleted). With neither the wire is just split there, so each half can be moved or deleted on its own. A cut that would leave a new end on a pin or a crossing wire (with no junction) is refused, as that end would join them. The result has the ids of the wires left.", edits: true,
     example: json!({"sheet": 0, "at": ["1250mil", "1000mil"], "gap": "100mil"}),
     run: |s, v| {
@@ -103,8 +121,7 @@ cmd!(EDIT_BREAK_WIRE, "edit.break_wire", "Break Wire", "Cut the wire (or bus) un
         let gap = if a.segment { None } else { Some(a.gap.map_or(0, |l| l.0)) };
         let sh = sheet_mut(s, a.sheet)?;
         let Some((ii, k, t0, t1)) = wire_cut(sh, at, gap) else { return Err(Error::Refused(format!("no wire at ({:.0} mil, {:.0} mil) on sheet {}; give `at` a point on a wire", at.x as f64 / 25400.0, at.y as f64 / 25400.0, a.sheet))) };
-        let item = sh.items[ii].clone();
-        let (sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. }) = &item.kind else { unreachable!() };
+        let (sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. }) = &sh.items[ii].kind else { unreachable!() };
         let pieces = cut_pieces(points, k, t0, t1);
         if pieces.iter().all(Vec::is_empty) && !a.segment {
             return Err(Error::Refused("the gap takes the whole wire; delete the wire instead (or give segment: true)".into()));
@@ -113,21 +130,5 @@ cmd!(EDIT_BREAK_WIRE, "edit.break_wire", "Break Wire", "Cut the wire (or bus) un
         if !hit.is_empty() {
             return Err(Error::Refused(format!("the cut would end the wire on {}, joining it there; move the cut or change the gap", hit.join(" and "))));
         }
-        let make = |pts: Vec<Point>| match item.kind { sch::Kind::Bus { style, .. } => sch::Kind::Bus { points: pts, style }, sch::Kind::Wire { style, .. } => sch::Kind::Wire { points: pts, style }, _ => sch::Kind::Wire { points: pts, style: Default::default() } };
-        let mut ids = vec![];
-        let sh = sheet_mut(s, a.sheet)?;
-        let old = sh.items.remove(ii);
-        let mut at_i = ii;
-        for part in pieces {
-            if !part.is_empty() {
-                let id = if ids.is_empty() { old.id } else { s.project.new_id() };
-                s.project.sheets[a.sheet].items.insert(at_i, sch::Item { id, origin: None, style: Default::default(), kind: make(part) }.into());
-                at_i += 1;
-                ids.push(id.0);
-            }
-        }
-        if ids.is_empty() {
-            s.selection.retain(|x| *x != crate::Sel::Sheet { sheet: a.sheet, id: old.id.0 });
-        }
-        Ok(json!({"ids": ids}))
+        Ok(json!({"ids": leave_pieces(s, a.sheet, ii, pieces)}))
     });

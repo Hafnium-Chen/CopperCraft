@@ -16,7 +16,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 /// Where an object is and what it says, without how it looks.
-fn place(v: &impl Serialize, out: &mut Vec<Value>) {
+pub(crate) fn place(v: &impl Serialize, out: &mut Vec<Value>) {
     fn walk(v: &Value, out: &mut Vec<Value>) {
         match v {
             Value::Object(m) => m.iter().for_each(|(k, v)| match (k.as_str(), v) {
