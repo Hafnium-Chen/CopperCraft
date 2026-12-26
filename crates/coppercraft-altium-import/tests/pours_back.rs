@@ -188,10 +188,11 @@ fn real_pours_keep_their_arcs() {
 /// where the rules, or the values without a rule, give the same.
 #[test]
 fn a_new_file_names_the_pours_whose_own_settings_it_leaves_out() {
-    let said = |settings: PourSettings, rules: &[(RuleKind, &str, &str)]| {
+    let named = |name: &str, settings: PourSettings, rules: &[(RuleKind, &str, &str)]| {
         let (mut p, src) = board("own-settings");
         _ = std::fs::remove_dir_all(src.parent().unwrap());
         pour(&mut p).settings = settings;
+        pour(&mut p).name = name.into();
         p.boards[0].rules = rules.iter().map(|(kind, key, value)| {
             let mut r = Rule::new(kind.clone(), "R", 1);
             r.set(key, *value);
@@ -202,6 +203,7 @@ fn a_new_file_names_the_pours_whose_own_settings_it_leaves_out() {
         assert!(said.len() < 2, "{said:?}");
         said.into_iter().next()
     };
+    let said = |settings, rules: &[_]| named("GND", settings, rules);
     let own = PourSettings::default();
     let gap = [(RuleKind::Clearance, "GAP", "0.3mm")];
     let direct = [(RuleKind::PolygonConnect, "CONNECTSTYLE", "Direct")];
@@ -221,4 +223,6 @@ fn a_new_file_names_the_pours_whose_own_settings_it_leaves_out() {
         let said = said(settings, rules).unwrap_or_default();
         assert!(said.starts_with("B.PcbDoc: 1 polygon with") && said.contains(want) && said.contains("before you repour"), "{want}: {said}");
     }
+    let unnamed = named("", PourSettings { clearance: Some(MM / 2), ..own }, &gap).unwrap();
+    assert!(unnamed.contains(": no net on ") && unnamed.contains(" (clearance 0.5 mm)"), "{unnamed}");
 }

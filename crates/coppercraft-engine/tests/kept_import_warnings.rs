@@ -129,7 +129,7 @@ fn new_altium_files_say_what_is_wrong_in_them_and_those_from_the_originals_do_no
             let r = s.run("export.altium", json!({"dir": dir.join(format!("out-{square}-{new_files}")), "new_files": new_files})).unwrap();
             let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|w| w.contains(SAYS)).collect();
             assert_eq!(said.len(), usize::from(square && new_files), "{r}");
-            assert!(said.iter().all(|w| w.contains("give `source`, the original .PrjPcb, to keep what Altium had") && w.contains("design rule check")), "{said:?}");
+            assert!(said.iter().all(|w| w.contains("an unchanged copy of the original project (`source`)") && w.contains("design rule check")), "{said:?}");
         }
     }
 }

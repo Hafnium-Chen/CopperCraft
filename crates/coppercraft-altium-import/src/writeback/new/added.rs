@@ -8,7 +8,7 @@ use coppercraft_altium::sch::{Record, SchDoc};
 use coppercraft_connect::harness::{Harnesses, analyse};
 use coppercraft_connect::top;
 use coppercraft_model::Id;
-use coppercraft_model::pcb::{Board, Kind as ItemKind, Layer, Pour, PourConnect, PourSettings, RuleKind};
+use coppercraft_model::pcb::{Board, Kind as ItemKind, Layer, NetId, Pour, PourConnect, PourSettings, RuleKind};
 use coppercraft_model::rules::{of_kind, values::Joins};
 use coppercraft_model::sch::{Item, Kind, Sheet};
 use coppercraft_pour::{Settings, polygon_connection};
@@ -41,9 +41,9 @@ pub(super) fn sheet(project: &Project, si: usize, file: &str, renamed: &BTreeMap
     Ok(out)
 }
 
-/// The name of `p` and those of its own settings that the rules of `board` do not give too; None without any. A
+/// The name of `p`, or its net and layer where it has none, and those of its own settings that the rules of `board` do not give too; None without any. A
 /// pour on an internal plane is not written as a polygon.
-fn own_settings(board: &Board, p: &Pour) -> Option<String> {
+fn own_settings(board: &Board, p: &Pour, net: Option<NetId>) -> Option<String> {
     let (s, rules) = (&p.settings, Settings::from_board(board));
     if s.is_empty() || matches!(p.layer, Layer::Plane(_)) {
         return None;
@@ -63,7 +63,13 @@ fn own_settings(board: &Board, p: &Pour) -> Option<String> {
         differs(s.pads, &[Joins::Pad, Joins::SmdPad]).then(|| "pad connection".into()),
         differs(s.vias, &[Joins::Via]).then(|| "via connection".into()),
     ].into_iter().flatten().collect();
-    (!own.is_empty()).then(|| format!("{} ({})", p.name, own.join(", ")))
+    let name = || if p.name.is_empty() {
+        let layer = board.stack.layers.iter().find(|l| l.layer == Some(p.layer)).map_or_else(|| format!("{:?}", p.layer), |l| l.name.clone());
+        format!("{} on {layer}", net.or(p.net).and_then(|n| board.net_name(n)).unwrap_or("no net"))
+    } else {
+        p.name.clone()
+    };
+    (!own.is_empty()).then(|| format!("{} ({})", name(), own.join(", ")))
 }
 
 /// `board` of `project` as `file`, made from the board here alone, so with what the import could not hold wrong
@@ -75,11 +81,11 @@ pub(super) fn board(project: &Project, board: &Board, file: &str, links: &Links,
     if !board.not_held.is_empty() {
         let own = format!("{file}: ");
         let what: Vec<&str> = board.not_held.iter().map(|w| w.strip_prefix(&own).unwrap_or(w)).collect();
-        report.warnings.push(format!("{file} is a new file with the same wrong copper or holes as the board here, so do not make outputs from it in Altium as it is. Export again without `new_files`, into another folder, and give `source`, the original .PrjPcb, to keep what Altium had; or correct each one in Altium and run its design rule check first. Wrong in it: {}", what.join(". ")));
+        report.warnings.push(format!("{file} is a new file with the same wrong copper or holes as the board here, so do not make outputs from it in Altium as it is. Export again starting from an unchanged copy of the original project (`source`), or import the changed Altium files again first; or correct each one in Altium and run its design rule check first. Wrong in it: {}", what.join(". ")));
     }
-    let pours = board.items.iter().chain(&board.shelved).filter_map(|i| if let ItemKind::Pour(p) = &i.kind { own_settings(board, p) } else { None });
+    let pours = board.items.iter().chain(&board.shelved).filter_map(|i| if let ItemKind::Pour(p) = &i.kind { own_settings(board, p, i.net) } else { None });
     if let Some((count, names)) = crate::pcb::some_of(&pours.collect::<Vec<_>>()) {
-        report.warnings.push(format!("{file}: {} with settings of their own that the new file does not have: {names}. The copper in the file is right, but it can change when it is poured again in Altium: set these values there before you repour", count.replace("pad", "polygon")));
+        report.warnings.push(format!("{file}: {} with settings of their own that the new file does not have: {names}. Set these values in Altium before you repour there", count.replace("pad", "polygon")));
     }
     let (linked, refs) = links::follow(project, links, board, file, report);
     board_doc(&linked, &project.models, file, &refs, report).map_err(|msg| Error::Read { path: file.into(), msg })
