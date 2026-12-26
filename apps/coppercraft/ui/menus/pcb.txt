@@ -150,12 +150,12 @@ Edit
     Align Right                                 edit.align.align_right
     Align Horizontal Centers                    edit.align.align_horizontal_centers
     Distribute Horizontally                     edit.align.distribute_horizontally
+    Increase Horizontal Spacing                 edit.align.increase_horizontal_spacing
+    Decrease Horizontal Spacing                 edit.align.decrease_horizontal_spacing
     Align Top                                   edit.align.align_top
     Align Bottom                                edit.align.align_bottom
     Align Vertical Centers                      edit.align.align_vertical_centers
     Distribute Vertically                       edit.align.distribute_vertically
-    Increase Horizontal Spacing                 edit.align.increase_horizontal_spacing
-    Decrease Horizontal Spacing                 edit.align.decrease_horizontal_spacing
     Increase Vertical Spacing                   edit.align.increase_vertical_spacing
     Decrease Vertical Spacing                   edit.align.decrease_vertical_spacing
     Align To Grid                               edit.align.align_to_grid
@@ -210,24 +210,10 @@ View
     All Layers                                  view.switch_layer.all_layers
   View Configuration...                         view.view_configuration
   Full Screen                                   view.full_screen
-  Panels
-    Projects                                    view.panel.projects
-    Properties                                  view.panel.properties
-    Messages                                    view.panel.messages
-    Agents                                      view.panel.agents
-    Log                                         view.panel.log
-    Components                                  view.panel.components
-    Navigator                                   view.panel.navigator
-    Storage Manager                             view.panel.storage_manager
+  Panels # the panels of ui/panels.txt come first (outline::Ui::load)
     Explorer                                    view.panel.explorer
-    Differences                                 view.panel.differences
-    Snippets                                    view.panel.snippets
-    To-Do                                       view.panel.todo
-    PCB                                         view.panel.pcb
-    PCB Filter                                  view.panel.pcb_filter
-    View Configuration                          view.panel.view_configuration
-    PCB List                                    view.panel.pcb_list
-    PCB Rules And Violations                    view.panel.pcb_rules_and_violations
+    ---
+    Reset Panel Layout                          view.workspace_panels.reset_panel_layout
   Toolbars
     Navigation                                  view.toolbars.navigation
     PCB Standard                                view.toolbars.pcb_standard
@@ -236,8 +222,6 @@ View
     Align                                       view.toolbars.align
     Layers                                      view.toolbars.layers
     Customize...                                view.toolbars.customize
-  Workspace Panels
-    Reset Panel Layout                          view.workspace_panels.reset_panel_layout
   Status Bar                                    view.status_bar
   Command Status                                view.command_status
   ---
@@ -318,6 +302,7 @@ Place
   String                                        pcb.place.string
   Text Frame                                    pcb.place.text_frame
   Line                                          pcb.place.line
+  Rectangle                                     pcb.place.rectangle
   Fill                                          pcb.place.fill
   Solid Region                                  pcb.place.solid_region
   Solid Region (Board Cutout)                   pcb.place.solid_region_board_cutout

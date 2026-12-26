@@ -1,4 +1,4 @@
-# Only the menus that differ from the PCB Editor; the rest are the PCB Editor's (see Ui::load). Items not built show Soon.
+# Only the menus that differ from the PCB Editor; the rest are the PCB Editor's (see Ui::load). Items not built show Soon, and a release leaves them out.
 Place
   Arc
     Arc (Center)                                pcb.place.arc

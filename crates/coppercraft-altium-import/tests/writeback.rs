@@ -1467,7 +1467,7 @@ fn typed_parts(path: &Path, n: usize, kind: &str) {
     for (i, (d, kind)) in parts.enumerate() {
         let me = records.len() - 1; // OWNERINDEX counts objects after the header record
         records.push(rec(format!("|RECORD=1|LIBREFERENCE=X|PARTCOUNT=2|CURRENTPARTID=1|LOCATION.X={}|LOCATION.Y=100{kind}|", 100 * (i + 1))));
-        records.push(rec(format!("|RECORD=34|OWNERINDEX={me}|NAME=Designator|TEXT={d}|")));
+        records.push(rec(format!("|RECORD=34|OWNERINDEX={me}|LOCATION.X={}|LOCATION.Y=110|NAME=Designator|TEXT={d}|", 100 * (i + 1))));
     }
     let data = RecordStream { records, trailing: vec![] }.encode().unwrap();
     Compound { streams: vec![Stream { path: "/FileHeader".into(), data }], ..Compound::default() }.write(path).unwrap();
@@ -1602,6 +1602,58 @@ fn a_design_item_id_is_read_and_only_one_set_on_the_part_is_written_back() {
     assert_eq!(ids(&files[0].1), ["PN-100", "PN-200"]);
     let (was, now) = (SchDoc::read(&path).unwrap(), SchDoc::from_compound(Compound::from_bytes(&files[0].1).unwrap()).unwrap());
     assert_eq!(was.objects().iter().zip(now.objects()).filter(|(a, b)| a != b).count(), 1, "only R2's record changes");
+}
+
+/// A new part is written as a copy of one on the sheet that is like it, but with its own Design Item
+/// ID and Type: with the other part's, the BOM bought the wrong thing.
+#[test]
+fn a_copied_part_is_written_with_its_own_design_item_id_and_type() {
+    use coppercraft_altium::sch::SchDoc;
+    use coppercraft_model::sch::{Component, Kind, PartType};
+    let path = scratch("copied-part").join("Main.SchDoc");
+    // The ID, library and Type fields the copy of `of` is written with once `edit` changed it.
+    let copied = |of: &str, imported: Option<u32>, edit: &dyn Fn(&mut Component)| {
+        let mut p = coppercraft_altium_import::import(&path).unwrap().project;
+        let mut it = p.sheets[0].items.iter().find(|i| matches!(&i.kind, Kind::Component(c) if c.designator == of)).unwrap().clone();
+        {
+            let it = &mut *it;
+            (it.id, it.origin) = (coppercraft_model::Id(9_999), None);
+            let Kind::Component(c) = &mut it.kind else { unreachable!() };
+            c.designator = "R9".into();
+            c.placement.at = c.placement.at + pt(2_540_000, 5_080_000);
+            edit(c);
+        }
+        p.sheets[0].items.push(it);
+        p.sheets[0].imported = imported.unwrap_or(p.sheets[0].imported);
+        let (files, report) = coppercraft_altium_import::writeback::render(&p, &path).unwrap();
+        let doc = files.first().map(|f| SchDoc::from_compound(Compound::from_bytes(&f.1).unwrap()).unwrap()).unwrap();
+        let parts: Vec<_> = doc.objects().iter().filter(|r| r.get_i64("RECORD") == Some(1)).map(|r| ["DESIGNITEMID", "SOURCELIBRARYNAME", "COMPONENTKIND", "COMPONENTKINDVERSION2"].map(|k| r.get_str(k).unwrap_or_default())).collect();
+        (parts[3..].to_vec(), report.warnings.join("; "))
+    };
+    let own = |id: &str, lib: &str, kind: &str, later: &str| vec![[id, lib, kind, later].map(String::from)];
+
+    typed_parts(&path, 2, "|DESIGNITEMID=PN-100|SOURCELIBRARYNAME=A|COMPONENTKIND=4");
+    assert_eq!(copied("R1", None, &|_| ()), (own("PN-100", "A", "4", ""), String::new()), "unchanged");
+    let changed = copied("R1", None, &|c| (c.attrs.design_item_id, c.attrs.kind) = ("PN-200".into(), PartType::StandardNoBom));
+    assert_eq!(changed, (own("PN-200", "A", "", "5"), String::new()), "its own ID and Type");
+    let plain = |c: &mut Component| c.attrs = Default::default();
+    // Of the parts it is like, the one it was copied from: its library is not read.
+    assert_eq!(copied("C1", None, &|_| ()), (own("", "", "0", ""), String::new()));
+    assert_eq!(copied("R1", None, &plain).0, own("", "", "0", ""), "like C1");
+    // A sheet imported before either was read: its parts have none, and the copy keeps Altium's.
+    assert_eq!(copied("R1", Some(1), &plain).0, own("PN-100", "A", "4", ""), "older import");
+    // What cannot be written is named.
+    let (parts, warned) = copied("R1", None, &|c| c.attrs.locked = true);
+    assert!(parts == own("PN-100", "A", "4", "") && warned.contains("R9") && warned.contains("its lock"), "{warned}");
+    let (parts, warned) = copied("R1", None, &|c| c.attrs.kind = PartType::Jumper);
+    assert!(parts.is_empty() && warned.contains("new part R9") && warned.contains("Jumper"), "{warned}");
+
+    // With no part like it that has none set either, that is its library reference and Standard.
+    let mut bytes = std::fs::read(&path).unwrap();
+    let c1 = bytes.windows(14).rposition(|w| w == b"LIBREFERENCE=X").unwrap();
+    bytes[c1 + 13] = b'Y';
+    std::fs::write(&path, bytes).unwrap();
+    assert_eq!(copied("R1", None, &plain), (own("X", "A", "", ""), String::new()), "an empty ID");
 }
 
 /// An internal plane's position in the stack has no Altium signal layer, and the plane itself is

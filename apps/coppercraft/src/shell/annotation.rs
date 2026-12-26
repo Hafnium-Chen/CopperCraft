@@ -116,10 +116,12 @@ impl Shell {
                         }
                     });
                 });
-                ui.horizontal(|ui| {
-                    ui.add_enabled(false, egui::Label::new("Matching Options (match parts by parameters and across sheets)"));
-                    ui.label(egui::RichText::new("Soon").small().color(solidcraft_theme::Tokens::get().accent));
-                });
+                if super::soon::shown() {
+                    ui.horizontal(|ui| {
+                        ui.add_enabled(false, egui::Label::new("Matching Options (match parts by parameters and across sheets)"));
+                        ui.label(egui::RichText::new("Soon").small().color(solidcraft_theme::Tokens::get().accent));
+                    });
+                }
                 if previous_scope != dialog.scope || previous_options != dialog.options || dialog.revision != self.session.edits {
                     dialog.changes = preview(&self.session.project, dialog.scope, &dialog.options);
                     dialog.revision = self.session.edits;

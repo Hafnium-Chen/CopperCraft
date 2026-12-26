@@ -3,6 +3,12 @@
 
 use super::*;
 
+/// A RoutingVias rule that allows certain via templates. The smallest and largest sizes stored
+/// beside them are not in use, and the import does not read the templates, so it checks nothing.
+pub(crate) fn by_template(r: &Rule) -> bool {
+    r.kind() == RuleKind::RoutingVias && r.get("USEVIATEMPLATES").is_some_and(|v| v.eq_ignore_ascii_case("TRUE"))
+}
+
 impl Ctx<'_> {
     pub(crate) fn vias(&mut self) {
         self.vias_under_smd();

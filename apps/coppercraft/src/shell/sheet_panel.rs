@@ -357,10 +357,11 @@ impl Shell {
         if was.open[PARAMS] {
             rows::fold_body(ui, |ui| s.parameters(ui, run));
         }
-        if rows::fold(ui, "Coming soon", &props::soon_count("sch.document").to_string(), was.open[SOON]).clicked() {
+        let soon = props::soon_count("sch.document");
+        if soon > 0 && rows::fold(ui, "Coming soon", &soon.to_string(), was.open[SOON]).clicked() {
             folds.flip(SOON);
         }
-        if was.open[SOON] {
+        if soon > 0 && was.open[SOON] {
             rows::fold_body(ui, |ui| props::coming_soon_rows(ui, "sch.document"));
         }
         if folds != was {

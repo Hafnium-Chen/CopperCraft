@@ -8,6 +8,15 @@ use coppercraft_keymap::{Binding, Context, Keymap, Stroke};
 /// Menu titles whose letter is not their first (Project is C in Altium, Route is U).
 const TITLES: &[(&str, char)] = &[("Project", 'C'), ("Route", 'U')];
 
+/// Submenus one key opens on its own: A is Edit > Align. Their rows take the letters of that key's chords.
+const POPUPS: &[(&str, char)] = &[("Align", 'A')];
+
+/// The rows of the submenu that `key` opens on its own (see [`POPUPS`]).
+pub fn popup(menus: &[Node], key: char) -> Option<&[Node]> {
+    let (title, _) = POPUPS.iter().find(|(_, c)| c.eq_ignore_ascii_case(&key))?;
+    menus.iter().flat_map(|m| &m.children).find(|n| n.label == *title && !n.children.is_empty()).map(|n| &n.children[..])
+}
+
 /// Underline letters for `menus` and return the chord bindings their paths make.
 pub fn assign(menus: &mut [Node], map: &Keymap, ctx: Context) -> Vec<Binding> {
     let chords: Vec<(Vec<char>, &str)> = map
@@ -92,7 +101,11 @@ fn level(nodes: &mut [Node], path: &mut Vec<char>, chords: &[(Vec<char>, &str)],
                 out.push((path.clone(), c.clone()));
             }
         } else {
-            level(&mut n.children, path, chords, out);
+            // A popup's chords (A,L) name its rows wherever its menu path (E,G) leads.
+            let own: Vec<_> = POPUPS.iter().filter(|(t, _)| *t == n.label)
+                .flat_map(|(_, key)| chords.iter().filter(move |(k, _)| k[0] == *key))
+                .map(|(k, c)| ([&path[..], &k[1..]].concat(), *c)).collect();
+            level(&mut n.children, path, if own.is_empty() { chords } else { &own }, out);
         }
         path.pop();
     }

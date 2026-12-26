@@ -204,8 +204,8 @@ steps.
 
 ### What 0.1.1 misses
 
-These are over budget today. They are `known` in `limits.json`: they pass while they stay put, and fail
-if they grow.
+These were over budget in 0.1.1. All but ERC are `known` in `limits.json`: they pass while they stay put,
+and fail if they grow. ERC is inside its budget now, and fails when it goes over it.
 
 | Step | 0.1.1 | Budget |
 |---|---:|---:|

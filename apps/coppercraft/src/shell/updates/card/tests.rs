@@ -270,7 +270,7 @@ fn the_buttons_do_what_they_say() {
 
     let (ctx, mut shell) = open("itself,updated,staging,beta");
     assert!(words(&click(&ctx, &mut shell, "What's New")).is_empty());
-    assert!(shell.home_shows_notes());
+    assert!(shell.whats_new.open.is_some());
 
     // Trying again checks again.
     let (ctx, mut shell) = open("itself,failed,staging,beta");

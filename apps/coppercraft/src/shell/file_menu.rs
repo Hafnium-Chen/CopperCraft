@@ -19,7 +19,8 @@ pub struct State {
     /// The control channel agents attach to (shell/control.rs).
     pub control: super::control::State,
     /// The recent list the Recent Projects menus were last built from.
-    menu_built_from: Option<Vec<PathBuf>>,
+    /// None makes the next frame fill Recent Projects again.
+    pub(super) menu_built_from: Option<Vec<PathBuf>>,
 }
 
 const RECENT: &str = "app.recent_projects.open.";
@@ -221,14 +222,6 @@ impl Shell {
         self.help_window(ctx);
         if self.fm.history {
             self.undo_history(ctx);
-        }
-        // Dev: COPPERCRAFT_MENU="File/Recent Projects" pins that submenu open for screenshots.
-        if std::env::var("COPPERCRAFT_MENU").is_ok_and(|m| m == "File/Recent Projects") {
-            let items = self.ui.pcb_menus.iter().flat_map(|m| &m.children).find(|n| n.label == "Recent Projects").map(|n| n.children.clone()).unwrap_or_default();
-            let mut chosen = None;
-            egui::Area::new(egui::Id::unique("dev_recent_menu")).fixed_pos(egui::pos2(220.0, 60.0)).fade_in(false).order(egui::Order::Foreground).show(ctx, |ui| {
-                egui::Frame::menu(ui.style()).show(ui, |ui| super::show_entries(ui, &items, &mut chosen, &self.keys, self.context()));
-            });
         }
     }
 

@@ -19,7 +19,7 @@ This four-layer USB hub is one of the [examples](examples). It is built from sta
 ![The USB hub example in 3D](docs/images/board-3d.webp)
 
 > [!NOTE]
-> CopperCraft is early and moving fast. Check your fab files before you order. Features that are not built yet have a **Soon** badge in the app.
+> CopperCraft is early and moving fast. Check your fab files before you order. Features that are not built yet have a **Soon** badge in beta builds; a release leaves them out.
 
 ## Quick start
 
