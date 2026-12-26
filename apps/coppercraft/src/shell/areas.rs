@@ -464,9 +464,11 @@ mod tests {
         assert!(s.live.is_none());
         let said = s.messages.last().unwrap().clone();
         assert!(said.contains("Mechanical 1") && said.contains("Top Layer"), "{said}");
+        assert_eq!(s.notice, "Pick Top Layer to route: Mechanical 1 is not copper", "the status bar says it");
         assert!(matches!(&s.tool, Tool::Route { points, .. } if points.is_empty()), "the tool stays in hand");
         s.active_layer = s.layers.iter().position(|l| l.id == pcb::Layer::Copper(1)).unwrap();
         s.any_click(at(20, 20), Click::Left, 1_000);
         assert!(s.live.is_some() && matches!(s.tool, Tool::Route { layer: 1, .. }));
+        assert_eq!(s.notice, "");
     }
 }

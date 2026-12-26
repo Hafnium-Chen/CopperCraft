@@ -119,7 +119,9 @@ impl Shell {
             pcb::Layer::Copper(_) | pcb::Layer::Plane(_) => {}
             _ => {
                 let top = self.layers.iter().find(|l| l.id == pcb::Layer::Copper(0)).map_or("Top Layer", |l| l.name);
-                self.messages.push(format!("{} is not a copper layer, so no track can go on it: pick {top} or another copper layer in the layer tabs, or use Place > Line to draw a plain line here", now.name));
+                // In the status bar too: the Log is not open as a rule.
+                self.notice = format!("Pick {top} to route: {} is not copper", now.name);
+                self.messages.push(format!("{} is not a copper layer: pick {top} or another copper layer to route on, or use Place > Line for a plain line", now.name));
                 return None;
             }
         }
@@ -147,6 +149,7 @@ impl Shell {
         let Some(l) = &mut self.live else {
             let Some(layer) = self.route_start_layer(board) else { return };
             let width = len(&self.opts.width).filter(|_| self.opts.width_set);
+            self.notice.clear();
             self.live = self.live_begin(board, at, layer, width, self.opts.route_via);
             if let Some(l) = &self.live {
                 // The width follows the Width rule (or the last width typed in).
