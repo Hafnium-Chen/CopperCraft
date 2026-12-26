@@ -95,6 +95,7 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
         }
         .map_err(|e| Error::Refused(format!("could not write the Altium files: {e}")))?;
         let mut r = r;
+        r.warnings.extend(r.planes.iter().flat_map(super::altium_planes::cut_off));
         r.warnings.extend(coppercraft_connect::netlist(&s.project).altium_differs);
         r.warnings.extend(remember_export(s, &dir, &r.files));
         Ok(json!({ "dir": dir, "files": r.files, "changed": r.changed, "added": r.added, "deleted": r.deleted, "warnings": r.warnings,

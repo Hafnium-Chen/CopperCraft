@@ -2,6 +2,10 @@
 //! but for what is drawn on it, each area of a split plane is a polygon on it, and Altium makes the
 //! copper. Here a plane has pours and cutouts instead.
 
+mod filled;
+
+pub use filled::NewPlanes;
+
 use super::{Fresh, Report, copper::Known, fmt_mil, new::norm};
 use crate::keepout;
 use coppercraft_altium::pcb::{Layer as AL, PcbDoc, Primitive, PropRecord, build, nm_to_units};
@@ -82,7 +86,12 @@ pub(super) fn prepare(b: &mut Board, file: &str, report: &mut Report) -> Planes 
         let direct = b.items.iter().all(|it| !matches!(&it.kind, Kind::Pour(p) if p.layer == layer && !matches!(p.settings.vias, None | Some(PourConnect::Direct))));
         solid = Some(solid.unwrap_or(true) && made && direct);
         if made {
+            // Altium's planes go through keepouts, so what those take from the pours is cut out of the plane.
+            let voids = coppercraft_pour::kept_off(b, layer);
             set_plane(b, place, true);
+            if let Some(layer) = b.stack.layers[at].layer {
+                b.items.extend(voids.into_iter().map(|polygon| Item { id: Id(0), origin: None, net: None, kind: Kind::Region { layer, polygon, kind: RegionKind::Cutout } }.into()));
+            }
         }
         kept.push((at, id));
     }
@@ -205,7 +214,8 @@ fn near_ring(ring: &[Point], p: Point) -> f64 {
     ring.iter().zip(ring.iter().cycle().skip(1)).map(|(&a, &b)| distance_to_segment(p, a, b)).fold(f64::INFINITY, f64::min)
 }
 
-/// The cutouts of plane `layer` as Altium has them: the line, arc or fill each was, or a region.
+/// The cutouts of plane `layer` as Altium has them: the line, arc or fill each was, or a polygon cutout,
+/// which Altium takes out of a plane too, and which other programs do not take for copper.
 /// Those along the board's edge are left out, as [`Planes::finish`] makes them from the edge.
 fn voids(b: &mut Board, layer: Layer, edge: &[Point], pullback: Coord) {
     b.items.retain_mut(|it| {
@@ -222,10 +232,11 @@ fn voids(b: &mut Board, layer: Layer, edge: &[Point], pullback: Coord) {
         {
             return false;
         }
-        let kind = shape.unwrap_or_else(|| Kind::Region { layer, polygon: polygon.clone(), kind: RegionKind::Copper });
-        let mut item = (**it).clone();
-        item.kind = kind;
-        *it = item.into();
+        if let Some(kind) = shape {
+            let mut item = (**it).clone();
+            item.kind = kind;
+            *it = item.into();
+        }
         true
     });
 }

@@ -56,6 +56,7 @@ mod setup;
 mod shapes;
 mod stack_v8;
 
+pub use planes::NewPlanes;
 pub use new::{Models, export_library, export_new, export_new_with, render_library, render_new, render_new_with, there_and_back};
 
 /// What [`export`] wrote.
@@ -71,6 +72,8 @@ pub struct Report {
     /// Edits the files do not hold, one by one, for a caller that must not lose any. Each is in
     /// `warnings` too. Design rules and the layer stack only so far: the other edits are in `warnings` alone.
     pub unwritten: Vec<Unwritten>,
+    /// The boards written new with internal planes, whose copper Altium makes by rules of its own.
+    pub planes: Vec<NewPlanes>,
 }
 
 /// An edit that was not written.

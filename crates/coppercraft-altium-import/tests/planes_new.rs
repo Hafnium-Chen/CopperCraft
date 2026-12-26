@@ -1,6 +1,9 @@
 //! A new Altium file has its internal planes as planes, with their nets, splits, voids and pullback
 //! (#1064). Hand-made boards, and the corpus when there is one.
 
+#[path = "planes_new/cut.rs"]
+mod cut;
+
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::pcb::{Layer as AL, OutlineVertex, PcbDoc, Primitive, PropRecord, Track, build, nm_to_units};
 use coppercraft_altium_import::import;
@@ -271,11 +274,9 @@ fn the_newer_stack_keys_say_what_the_older_ones_do() {
     }
 }
 
-/// A plane of a board made here: its number is that of the layer, and its pours have no lines round
-/// them. One with a track on it can only be a signal layer.
-#[test]
-fn a_plane_made_here_is_a_plane_unless_copper_is_drawn_on_it() {
-    let mut p = read(&folder("made"), &original());
+/// The board as if made here: its second plane has a pour of GND and one of VCC on it, the first none.
+fn made(name: &str) -> Project {
+    let mut p = read(&folder(name), &original());
     let b = &mut p.boards[0];
     b.imported = 0;
     b.items.retain(|i| i.kind.layers()[0].is_none_or(|l| !matches!(l, Layer::Plane(_))));
@@ -289,6 +290,14 @@ fn a_plane_made_here_is_a_plane_unless_copper_is_drawn_on_it() {
     };
     b.items.push(pour(9001, 0, rect(0, 0, 3000, 3000)).into());
     b.items.push(pour(9002, 1, rect(400, 400, 1200, 1200)).into());
+    p
+}
+
+/// A plane of a board made here: its number is that of the layer, and its pours have no lines round
+/// them. One with a track on it can only be a signal layer.
+#[test]
+fn a_plane_made_here_is_a_plane_unless_copper_is_drawn_on_it() {
+    let mut p = made("made");
     let (doc, said, back) = there_and_back("made-back", &p);
     assert_eq!(doc.copper_layers().iter().map(|l| l.id).collect::<Vec<_>>(), [1, 39, 2, 40, 32]);
     let now = planes(&back.boards[0]);
@@ -354,6 +363,80 @@ fn mm2(polygons: &[Polygon]) -> f64 {
 /// The voids on plane `l`.
 fn voids(b: &Board, l: Layer) -> Vec<Polygon> {
     b.items.iter().filter_map(|i| if let Kind::Region { layer, polygon, kind: RegionKind::Cutout } = &i.kind { (*layer == l).then(|| polygon.clone()) } else { None }).collect()
+}
+
+/// The copper of the pours on layer `l` in the box `at`, in square millimetres.
+fn copper_in(b: &Board, l: Layer, at: &[At]) -> f64 {
+    let all = [Polygon::new(at.iter().map(|&(x, y)| pt(nm(x), nm(y))).collect())];
+    let fill: Vec<Polygon> = b.items.iter().flat_map(|i| if let Kind::Pour(p) = &i.kind && p.layer == l { p.fill.to_vec() } else { vec![] }).collect();
+    mm2(&all) - mm2(&without(&all, &fill))
+}
+
+fn keepout(id: u64, layer: Layer, at: &[At]) -> Item {
+    let polygon = Polygon::new(at.iter().map(|&(x, y)| pt(nm(x), nm(y))).collect());
+    Item { id: Id(id), origin: None, net: None, kind: Kind::Region { layer, polygon, kind: RegionKind::KeepOut } }
+}
+
+/// Altium's planes go through keepouts, so a plane made of our pours has voids where they stay out of one.
+#[test]
+fn a_plane_made_here_stays_out_of_the_keepouts_its_pours_do() {
+    let (on, all) = (Layer::Copper(3), Layer::KeepOut);
+    let mut p = made("kept");
+    let b = &mut p.boards[0];
+    let plain = there_and_back("kept-plain", &Project { boards: vec![b.clone()], ..Project::new("P") });
+    let mut bare = b.clone();
+    coppercraft_pour::repour_all(&mut bare).unwrap();
+    b.items.push(keepout(9100, on, &rect(1400, 300, 1800, 500)).into());
+    let line = Kind::Track { layer: all, a: pt(nm(1400), nm(800)), b: pt(nm(1900), nm(900)), width: nm(20) };
+    b.items.push(Item { id: Id(9101), origin: None, net: None, kind: line }.into());
+    b.items.push(keepout(9102, Layer::Copper(2), &rect(2200, 300, 2600, 500)).into());
+    b.items.push(keepout(9103, on, &rect(1100, 600, 1400, 700)).into());
+    // Over the hole of a via of the net, and all of another one.
+    b.items.push(keepout(9104, on, &rect(1800, 1950, 2008, 2050)).into());
+    b.items.push(keepout(9105, on, &rect(500, 2300, 700, 2500)).into());
+    let mut via = b.items.iter().find(|i| matches!(&i.kind, Kind::Via(v) if v.at == pt(nm(2000), nm(2000)))).unwrap().to_owned();
+    via.id = Id(9106);
+    if let Kind::Via(v) = &mut via.kind { v.at = pt(nm(600), nm(2400)); }
+    b.items.push(via);
+    // An arc in a turned part on the bottom.
+    let arc = Kind::Arc { layer: all, arc: coppercraft_model::geom::Arc { centre: pt(nm(100), 0), radius: nm(100), start: 0.0, sweep: 90.0 }, width: nm(20) };
+    let footprint = coppercraft_model::pcb::Footprint { name: "K".into(), items: vec![Item { id: Id(9108), origin: None, net: None, kind: arc }], ..Default::default() };
+    let placement = coppercraft_model::geom::BoardPlacement { at: pt(nm(2500), nm(1200)), rotation: 30.0, mirror: true };
+    b.components.push(coppercraft_model::pcb::Component { id: Id(9107), designator: "K1".into(), placement, origin: None, footprint, params: vec![], unique_id: "ABCDEFGH".into(), locked: false, part: String::new() }.into());
+    coppercraft_pour::repour_all(b).unwrap();
+
+    let (doc, said, back) = there_and_back("kept-back", &p);
+    // Each void is a polygon cutout, as Altium draws one on a plane. The four keepouts on
+    // that layer are there too, each inside its void.
+    for regions in [doc.regions(), doc.shape_regions()] {
+        let on: Vec<_> = regions.iter().filter(|r| matches!(r.layer(), AL::Plane(_)) && !r.is_keepout()).collect();
+        assert_eq!(on.len(), 6, "{:?}", on.iter().map(|r| (r.kind(), r.vertex_count())).collect::<Vec<_>>());
+        assert!(on.iter().all(|r| r.kind() == Some(1) && r.net().is_none() && r.polygon().is_none() && r.component().is_none()));
+    }
+    let (b, back) = (&p.boards[0], &back.boards[0]);
+    let to = back.stack.layers.iter().filter(|l| l.kind == StackKind::Plane).nth(1).unwrap().layer.unwrap();
+    for (what, at, least) in [
+        ("on the layer", rect(1350, 250, 1850, 550), 50.0),
+        ("on all layers", rect(1350, 750, 1950, 950), 10.0),
+        ("on another layer", rect(2150, 250, 2650, 550), 0.0),
+        ("over two areas", rect(1050, 550, 1450, 750), 15.0),
+        ("in a part", rect(2250, 950, 2750, 1450), 3.0),
+        ("over a via", rect(1700, 1900, 1950, 2100), 10.0),
+        ("round a via", rect(450, 2250, 750, 2550), 20.0),
+    ] {
+        let [box_, was, now, without] = [mm2(&[Polygon::new(at.iter().map(|&(x, y)| pt(nm(x), nm(y))).collect())]), copper_in(b, on, &at), copper_in(back, to, &at), copper_in(&plain.2.boards[0], to, &at)];
+        // The line between two areas takes some of the plane, with or without a keepout.
+        let line = copper_in(&bare, on, &at) - without;
+        assert!(was - now > -0.05 && was - now < line + 0.05, "{what}: {was:.3} mm2 here, {now:.3} in Altium");
+        assert!(box_ - was >= least && without - now >= least * 0.5, "{what}: {box_:.3}, {was:.3}, {without:.3}");
+    }
+    // The via at the edge of its keepout joins the plane as it does here, and the one in the middle does not.
+    assert!(copper_at(back, 1, pt(nm(2015), nm(2000))) && copper_at(back, 1, pt(nm(2060), nm(2000))));
+    assert!(!copper_at(back, 1, pt(nm(620), nm(2400))));
+    assert!(!said.iter().any(|w| w.contains("keepout")), "{said:?}");
+    assert_eq!(voids(back, to).len(), voids(&plain.2.boards[0], to).len() + 6);
+    // Without keepouts there is nothing to add.
+    assert!(coppercraft_pour::kept_off(&bare, on).is_empty());
 }
 
 /// The copper that is made of each plane and net: the areas without the voids.

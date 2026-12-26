@@ -1133,7 +1133,7 @@ fn warn_plane(d: &PcbDoc, b: &Board, file: &str, k: u8, layer: Layer, name: &str
 }
 
 /// The split lines (strokes), fills and regions on plane `layer` become cutouts.
-fn plane_voids(b: &mut Board, project: &mut Project, layer: Layer) {
+pub(crate) fn plane_voids(b: &mut Board, project: &mut Project, layer: Layer) {
     let mut cuts = vec![];
     b.items.retain(|it| match &it.kind {
         Kind::Track { layer: x, a, b: e, width } if *x == layer => {
@@ -1202,7 +1202,7 @@ fn pour_not_kept(pr: &PropRecord) -> impl Iterator<Item = String> {
 /// An Altium plane keeps every neck of copper between its anti-pads, so its pour has no minimum
 /// width, on import and on every repour (the pass was also most of a large board's import time).
 /// Polygon pours keep the minimum width from their rules.
-const PLANE_MIN_WIDTH: Option<Coord> = Some(0);
+pub(crate) const PLANE_MIN_WIDTH: Option<Coord> = Some(0);
 
 /// How many internal planes on this board were filled whole (their pours come from the Board6
 /// record), and how many areas of split ones.
@@ -1212,7 +1212,7 @@ pub(crate) fn planes_filled(b: &Board) -> [usize; 2] {
     ["Board6", "Polygons6"].map(|s| b.items.iter().filter(filled).filter(|i| i.origin.as_ref().is_some_and(|o| o.stream == s)).count())
 }
 
-fn fill_planes(b: &mut Board, made: &[Id], file: &str, warnings: &mut Vec<String>) {
+pub(crate) fn fill_planes(b: &mut Board, made: &[Id], file: &str, warnings: &mut Vec<String>) {
     let s = coppercraft_pour::Settings::from_board(b);
     // All at once flattens the board once. If one cannot be filled the others still are.
     if coppercraft_pour::repour_many(b, made, &s).is_ok() {
