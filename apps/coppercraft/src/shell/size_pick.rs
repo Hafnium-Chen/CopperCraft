@@ -3,7 +3,7 @@
 //! last click with that size; the copper already placed keeps its own.
 
 use super::Shell;
-use super::panels::len_text;
+use super::panels::{len_number, len_text};
 use super::tools::len;
 use coppercraft_model::geom::{Coord, mm};
 
@@ -45,6 +45,14 @@ impl Size {
             Size::Via(d, h) => via_text((d, h), mm),
         }
     }
+
+    /// As `text`, for a column whose header names the unit.
+    fn number(self, mm: bool) -> String {
+        match self {
+            Size::Width(w) => len_number(w, mm),
+            Size::Via(d, h) => format!("{} / {}", len_number(d, mm), len_number(h, mm)),
+        }
+    }
 }
 
 /// The rule's sizes, the `common` ones inside its limits and the size in use, smallest first.
@@ -60,11 +68,29 @@ fn rows(rule: [Option<Size>; 3], common: impl Iterator<Item = Size>, now: Size, 
     v
 }
 
+/// `rows` in mm and mil under a header, the unit in use first: the row clicked.
+fn size_list(ui: &mut egui::Ui, rows: &[(Size, &'static str)], sel: Option<usize>, mm: bool) -> Option<usize> {
+    let via = matches!(rows.first(), Some((Size::Via(..), _)));
+    ui.weak(if via { "Choose Via Size (diameter / hole)" } else { "Choose Width" });
+    // Fixed-width text lines the columns up and keeps each row one click target.
+    let wide = if via { 15 } else { 8 };
+    let line = |a: &str, b: &str, name: &str| egui::RichText::new(format!("{a:<wide$}{b:<wide$}{name}")).monospace();
+    let unit = |mm| if mm { "mm" } else { "mil" };
+    ui.add_enabled(false, egui::Button::selectable(false, line(unit(mm), unit(!mm), "")));
+    let mut clicked = None;
+    for (i, (size, name)) in rows.iter().enumerate() {
+        if ui.selectable_label(sel == Some(i), line(&size.number(mm), &size.number(!mm), name)).clicked() {
+            clicked = Some(i);
+        }
+    }
+    clicked
+}
+
 /// A dropdown of `rows`.
 pub(super) fn size_combo(ui: &mut egui::Ui, now: &mut Size, rows: &[(Size, &'static str)], mm: bool) {
-    egui::ComboBox::from_id_salt("route_via").selected_text(now.text(mm)).show_ui(ui, |ui| {
-        for (size, name) in rows {
-            ui.selectable_value(now, *size, format!("{}  {name}", size.text(mm)));
+    egui::ComboBox::from_id_salt("route_via").height(400.0).selected_text(now.text(mm)).show_ui(ui, |ui| {
+        if let Some(i) = size_list(ui, rows, rows.iter().position(|(s, _)| s == now), mm) {
+            *now = rows[i].0;
         }
     });
 }
@@ -181,18 +207,7 @@ impl Shell {
         let units = self.units_mm;
         let Some(p) = self.live.as_ref().and_then(|l| l.pick.as_ref()) else { return };
         let mut chosen = None;
-        super::via_pick::list_popup(ctx, "size_pick", xf.p(p.at), 170.0, |ui| {
-            ui.weak(if matches!(p.rows.first(), Some((Size::Via(..), _))) { "Choose Via Size (diameter / hole)" } else { "Choose Width" });
-            egui::Grid::new("size_pick_rows").num_columns(2).show(ui, |ui| {
-                for (i, (size, name)) in p.rows.iter().enumerate() {
-                    if ui.selectable_label(i == p.sel, size.text(units)).clicked() {
-                        chosen = Some(i);
-                    }
-                    ui.weak(*name);
-                    ui.end_row();
-                }
-            });
-        });
+        super::via_pick::list_popup(ctx, "size_pick", xf.p(p.at), 170.0, |ui| chosen = size_list(ui, &p.rows, Some(p.sel), units));
         if chosen.is_some() {
             self.size_pick_done(chosen);
         }
@@ -321,6 +336,42 @@ mod tests {
         s.units_mm = false;
         s.size_pick_open(false);
         assert!(rows(&s).contains(&("10mil".to_string(), "")), "{:?}", rows(&s));
+    }
+
+    /// The lines the open list paints, each split into its columns.
+    fn painted(s: &mut Shell, ctx: &egui::Context) -> Vec<Vec<String>> {
+        let xf = crate::view::Xf { screen: egui::pos2(100.0, 100.0), centre: egui::Pos2::ZERO, zoom: 0.1 };
+        // The first frame only measures the popup.
+        ctx.run_ui(Default::default(), |ui| s.size_pick_popup(ui.ctx(), &xf)).textures_delta.clear();
+        let mut out = ctx.run_ui(Default::default(), |ui| s.size_pick_popup(ui.ctx(), &xf));
+        out.textures_delta.clear();
+        let texts = out.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some(t.galley.text().to_string()) } else { None });
+        texts.map(|t| t.split("  ").map(str::trim).filter(|c| !c.is_empty()).map(String::from).collect()).collect()
+    }
+
+    /// Both lists show mm and mil under a header, the unit in use first; the size picked stays exact.
+    #[test]
+    fn the_lists_show_both_units() {
+        let ctx = egui::Context::default();
+        let mut s = routing(&ctx);
+        let has = |s: &mut Shell, want: &[&str]| {
+            let lines = painted(s, &ctx);
+            assert!(lines.iter().any(|l| l == want), "{want:?} in {lines:?}");
+        };
+        s.size_pick_open(false);
+        has(&mut s, &["mm", "mil"]);
+        has(&mut s, &["0.5", "19.69"]);
+        s.size_pick_open(true);
+        has(&mut s, &["mm", "mil"]);
+        has(&mut s, &["0.8 / 0.4", "31.5 / 15.75"]);
+        s.units_mm = false;
+        s.size_pick_open(true);
+        has(&mut s, &["mil", "mm"]);
+        has(&mut s, &["32 / 16", "0.813 / 0.406"]);
+        s.size_pick_open(false);
+        has(&mut s, &["20", "0.508"]);
+        choose(&mut s, &ctx, Size::Width(508_000));
+        assert_eq!(s.live.as_ref().unwrap().route().width(), 508_000);
     }
 
     /// The other routing keys, pressed in the middle of a route.
