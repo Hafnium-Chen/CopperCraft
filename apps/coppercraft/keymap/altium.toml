@@ -89,6 +89,12 @@ keys = "P,L"
 command = "pcb.place.line"
 context = "pcb"
 
+# Ours: this chord came from Solid Region's menu letters before.
+[[bind]]
+keys = "P,R"
+command = "pcb.place.rectangle"
+context = "pcb"
+
 [[bind]]
 keys = "P,S"
 command = "pcb.place.string"

@@ -332,7 +332,7 @@ impl Shell {
                 let mid = pt((a.x + e.x) / 2, (a.y + e.y) / 2);
                 ("pcb.place.slot", json!({"board": b, "at": pt2(mid), "length": a.distance(*e).round() as Coord, "width": self.opts.hole, "angle": angle(*a, *e), "plated": false}))
             }
-            (Draw::TextFrame, [a, e]) => ("pcb.place.text_frame", json!({"board": b, "a": pt2(*a), "b": pt2(*e), "text": self.opts.text, "height": self.opts.text_height, "layer": if layer == pcb::Layer::BottomOverlay { l } else { json!("top_silk") }})),
+            (Draw::TextFrame, [a, e]) => ("pcb.place.text_frame", json!({"board": b, "a": pt2(*a), "b": pt2(*e), "text": self.opts.text, "height": self.opts.text_height, "layer": l})),
             (Draw::Room, [a, e]) => ("pcb.place.room", json!({"board": b, "a": pt2(*a), "b": pt2(*e)})),
             _ => return,
         };

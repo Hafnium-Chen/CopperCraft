@@ -302,6 +302,7 @@ Place
   String                                        pcb.place.string
   Text Frame                                    pcb.place.text_frame
   Line                                          pcb.place.line
+  Rectangle                                     pcb.place.rectangle
   Fill                                          pcb.place.fill
   Solid Region                                  pcb.place.solid_region
   Solid Region (Board Cutout)                   pcb.place.solid_region_board_cutout

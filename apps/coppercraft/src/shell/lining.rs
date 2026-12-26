@@ -43,7 +43,7 @@ impl Shell {
             _ if self.lining.span == 0 => return None,
             (Some(t), _) => t.corners()?,
             (None, Tool::Shape { points, rect: false } | Tool::Pour { points }) => (points, true),
-            (None, Tool::Area { kind, points }) if !kind.rect() => (points, *kind != super::areas::Area::KeepoutTrack),
+            (None, Tool::Area { kind, points }) if !kind.rect() => (points, !kind.open()),
             (None, Tool::Edit(Edit::Draw { kind: Draw::Slot, pts })) => (pts, false),
             _ => return None,
         };

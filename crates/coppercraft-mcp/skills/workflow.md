@@ -254,7 +254,7 @@ A project imported by an older version keeps the pin's own name: import it again
    Mounting holes are board items, not parts: `pcb.place.hole {"board": 0, "at": ["3.5mm", "3.5mm"], "diameter": "3.2mm"}`
    (non-plated, in the NPTH drill file; `"plated": true, "net": "GND"` for a grounded one).
    Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV {Rev}", "height": "1mm"}` (`{Rev}`, `{Date}` and the other values under Panels fill themselves in; `"layer": "bottom_silk"`
-   is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; the stroke defaults to 15% of the height and at least 0.15 mm, which fabs print; `"top"`/`"bottom"` put it in copper, where it carries no net: pcb.drc checks its plotted shapes like any other copper
+   is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; the stroke defaults to 15% of the height and at least 0.15 mm, which fabs print; any other single layer works too, such as `"mechanical1"`; `"top"`/`"bottom"` put it in copper, where it carries no net: pcb.drc checks its plotted shapes like any other copper
    and pours keep clear of its box); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
    Text is the single-line stroke font unless you give `"font": "Inter"`, `"JetBrains Mono"` or `"Liberation Sans"` (filled TrueType; Liberation Sans has Arial's widths,
    with `"bold"` / `"italic"`; its height is the whole letter cell, so capitals come out about 60% of it).
@@ -285,6 +285,10 @@ A project imported by an older version keeps the pin's own name: import it again
    copper text may cross it, and so may copper with a Clearance rule of gap 0 for `IsKeepOut`.
    (In the app, a tool that takes two points, on a sheet or a board, takes two clicks or one drag. Esc or a right click
    during the drag drops the shape and keeps the tool.)
+   A plain line on any one layer, on no net: `pcb.place.drawing_line {"board": 0, "layer": "mechanical1", "points": [..],
+   "width": "0.2mm"}`; the outline of a rectangle is `pcb.place.rectangle {"board": 0, "layer": "top_silk", "a": .., "b": ..,
+   "width": "0.2mm"}`. Both default to 0.25 mm wide and return the `ids` of their lines; on `"keepout"` no copper may cross
+   them. (`pcb.place.line` draws tracks, on copper layers only.)
    A fill goes on any layer (`"layer": "top_paste"`, `"mechanical1"`); only copper takes a `net`. For any shape use
    `pcb.place.region {"board": 0, "kind": "copper"|"pour_cutout"|"board_cutout"|"keepout", "layer": .., "points": [..]}`:
    a pour cutout keeps pours off that area of one copper layer, a board cutout is a hole through the board (corners
@@ -398,7 +402,7 @@ A project imported by an older version keeps the pin's own name: import it again
    **Arcs, slots, frames, rooms (optional).** `pcb.place.arc.arc_edge {"start": [..], "end": [..], "layer": "top_silk"}` is a quarter arc through two points
    (`"flip": true` for the other side); `pcb.place.arc.arc_any_angle {"centre", "start", "end"}` and `pcb.place.arc.full_circle {"centre", "radius"}`;
    `pcb.place.keepout.arc` / `pcb.place.keepout.full_circle` make keepout bands; `pcb.place.slot {"at", "length", "width", "plated"}` is a routed slot;
-   `pcb.place.text_frame {"a", "b", "text"}` wraps text inside a rectangle; `pcb.place.room {"a", "b", "name", "parts": ["U1", "C1"]}` makes a named placement room on one side (`side`, default top) that holds those parts: `pcb.drc` reports a `room` violation for each one not wholly inside it. It is stored as a RoomDefinition rule of that name (it is in `rules.list`, and goes to Altium as a room); change its parts with `rules.set {"name", "scope1": "InComponent('U1') or InComponent('C2')"}`, and set its value CONFINEMENTSTYLE to ConfineOut to keep them out instead. Without `parts` the room holds the component class of the same name, as in Altium: `pcb.component_class.set {"name": "Power", "components": ["U1", "C1"]}` fills it, and until that class exists the room is only drawn and `pcb.drc` gives an `unchecked_scope` warning.
+   `pcb.place.text_frame {"a", "b", "text"}` wraps text inside a rectangle, on any `layer` that takes text (default top_silk); `pcb.place.room {"a", "b", "name", "parts": ["U1", "C1"]}` makes a named placement room on one side (`side`, default top) that holds those parts: `pcb.drc` reports a `room` violation for each one not wholly inside it. It is stored as a RoomDefinition rule of that name (it is in `rules.list`, and goes to Altium as a room); change its parts with `rules.set {"name", "scope1": "InComponent('U1') or InComponent('C2')"}`, and set its value CONFINEMENTSTYLE to ConfineOut to keep them out instead. Without `parts` the room holds the component class of the same name, as in Altium: `pcb.component_class.set {"name": "Power", "components": ["U1", "C1"]}` fills it, and until that class exists the room is only drawn and `pcb.drc` gives an `unchecked_scope` warning.
    `pcb.tools.convert.create_region_from_selected_primitives` / `create_board_cutout_from_selected_primitives` / `create_polygon_from_selected_primitives`
    turn selected tracks and arcs forming a closed loop (or `"items": [ids]`) into a region, board cutout or filled pour; the originals stay.
    **Stitching and teardrops (optional, after routing).** `pcb.via_stitch {"board": 0, "net": "GND", "grid": "2.5mm"}` ties the net's

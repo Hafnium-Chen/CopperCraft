@@ -197,6 +197,7 @@ pub const BUILT: &[&str] = &[
     "sch.tools.select_pcb_components",
     "pcb.route.interactive",
     "pcb.place.line",
+    "pcb.place.rectangle",
     "pcb.place.via",
     "edit.rotate",
     "edit.delete",

@@ -358,6 +358,23 @@ fn a_route_starts_on_a_layer_the_copper_under_the_click_is_on() {
     }
 }
 
+/// With a layer that is not copper current, copper under the click says where to route, and empty
+/// space starts nothing.
+#[test]
+fn a_route_from_an_overlay_starts_on_a_pad_but_not_in_empty_space() {
+    use pcb::Layer::{Copper, MultiLayer, TopOverlay};
+    for (layer, want) in [(Copper(3), 3), (Copper(0), 0), (MultiLayer, 0)] {
+        let mut s = routing(&[], vec![(0, pad_at(PAD, layer))], 0);
+        s.active_layer = s.layers.iter().position(|l| l.id == TopOverlay).unwrap();
+        s.tool_click(PAD + pt(10 * MM, 0), Click::Left, 1_000);
+        assert!(s.live.is_none() && matches!(&s.tool, Tool::Route { points, .. } if points.is_empty()), "{layer:?}: empty space");
+        assert_eq!((s.layers[s.active_layer].id, s.session.project.boards[0].items.len()), (TopOverlay, 1), "{layer:?}: nothing drawn");
+        assert!(s.notice.starts_with("Pick ") && s.notice.ends_with("is not copper"), "{}", s.notice);
+        assert_eq!(started(&mut s, PAD), (Some("A".into()), want), "{layer:?}: the pad");
+        assert_eq!(s.notice, "", "{layer:?}");
+    }
+}
+
 #[test]
 fn a_hidden_layer_does_not_pull_a_route_to_it() {
     use pcb::Layer::Copper;

@@ -278,7 +278,8 @@ impl Shell {
             "pcb.place.arc" | "pcb.place.arc.arc_edge" | "pcb.place.arc.arc_any_angle" | "pcb.place.arc.full_circle" => drop(self.pe_command("part.tool.arc")),
             "pcb.place.string" => drop(self.pe_command("part.tool.text")),
             "pcb.place.fill" => drop(self.pe_command("part.tool.fill")),
-            "pcb.place.solid_region" => drop(self.pe_command("part.tool.region")),
+            // Its P,R chord is Rectangle on a board.
+            "pcb.place.solid_region" | "pcb.place.rectangle" => drop(self.pe_command("part.tool.region")),
             "pcb.place.keepout.region" => drop(self.pe_command("part.tool.keepout")),
             "pcb.place.pad_array" => {
                 self.pe_command("part.tool.pad");
