@@ -586,7 +586,7 @@ pub const BUILT: &[&str] = &[
     "app.save_copy_as",
     "app.close_all_documents",
     "app.recent_documents.clear_recent_documents",
-    "app.import.altium", "app.import.kicad_project",
+    "app.import.altium",
     "app.export.kicad",
 ];
 
