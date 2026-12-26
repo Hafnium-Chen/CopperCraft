@@ -38,13 +38,16 @@ pub struct Sides {
     pub asks: Vec<Id>,
     /// What to call a document whose name another has too.
     called: HashMap<Id, String>,
+    /// The documents that are in another folder now.
+    moved: Vec<String>,
 }
 
 impl Sides {
     /// What changed in Altium's files and what changed here, each as [`rows`] has it.
     pub fn rows(&self) -> [(Vec<Change>, Vec<String>); 2] {
         let said = |p| altium_names::said(p, &self.called);
-        [rows(&said(&self.base), &said(&self.theirs)), rows(&said(&self.quiet), &said(&self.ours))]
+        let (there, theirs) = rows(&said(&self.base), &said(&self.theirs));
+        [(there, self.moved.iter().cloned().chain(theirs).collect()), rows(&said(&self.quiet), &said(&self.ours))]
     }
 }
 
@@ -416,15 +419,16 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
         return Err(why);
     }
     let mut ours = ours.clone();
-    let names = altium_names::between(&base, &theirs)?;
+    // Before the names: only a document made here has no import of its own.
+    sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
+    boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
+    let (names, moved) = altium_names::between(&base, &theirs)?;
     altium_names::rename(&mut ours, &names);
     altium_names::rename(&mut base, &names);
-    if let Some(why) = altium_names::made_twice(&ours, &theirs, &sheet_pairs(&ours, &theirs), &board_pairs(&ours, &theirs)) {
+    if let Some(why) = altium_names::made_twice(&ours, &theirs, &names, &sheet_pairs(&ours, &theirs), &board_pairs(&ours, &theirs)) {
         return Err(why);
     }
     let exports: Vec<Export> = exports.iter().map(|e| e.renamed(&names)).collect();
-    sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
-    boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
     // As read now: a board imported before these were kept has none, which is no change made here.
     for (i, j) in board_pairs(&ours, &base) {
         if ours.boards[i].not_held != base.boards[j].not_held {
@@ -483,7 +487,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     }
     let quiet = altium_twins::quiet(&base, &ours);
     let called = altium_names::called([&base, &ours, &theirs], &theirs);
-    Ok(Sides { base, ours, theirs, quiet, asks, called })
+    Ok(Sides { base, ours, theirs, quiet, asks, called, moved })
 }
 
 // ---------------------------------------------------------------- both together

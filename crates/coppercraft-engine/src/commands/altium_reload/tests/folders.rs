@@ -180,6 +180,8 @@ fn a_moved_document_is_followed_and_two_copies_are_refused() {
     assert!(["A/Top.SchDoc", "Copy/Top.SchDoc", "New/Top.SchDoc"].iter().all(|f| e.contains(f)), "{e}");
     assert_eq!(s.project, was);
     list(&b, &["New"]);
+    let there = s.run("project.altium_changes", json!({})).unwrap()["theirs"].to_string();
+    assert!(["Top.SchDoc", "Board.PcbDoc"].iter().all(|f| there.contains(&format!("A/{f} is now New/{f}"))), "{there}");
     s.run("project.reload_altium", json!({"keep": true})).unwrap();
     assert_eq!(held(&s.project), ["Board: R1, 0 vias", "Top: R1, sheet in A, mine on A"]);
 }
@@ -295,4 +297,56 @@ fn a_symbol_that_fits_two_sheets_is_said_with_both() {
         let said = r["warnings"].as_array().unwrap().iter().filter(|w| w.as_str().is_some_and(|w| w.contains("Top.SchDoc") && w.contains("B/Top.SchDoc") && w.contains("2 sheets"))).count();
         assert_eq!(said, 2, "{file}: {r:#}");
     }
+}
+
+/// The top sheet stays the top when it takes its bare file name back.
+#[test]
+fn the_top_sheet_stays_the_top_there_and_back() {
+    let b = bench("topback", &["A"]);
+    let mut s = b.open();
+    s.run("sch.set_top_sheet", json!({"sheet": 0})).unwrap();
+    documents(&b.root, "B", "R2");
+    for order in [["B", "A"], ["A", "B"]] {
+        list(&b, &order);
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        let top = coppercraft_connect::top::top_sheet(&s.project).map(|t| s.project.sheets[t].file.clone());
+        let r1 = s.project.sheets.iter().find(|x| x.items.iter().any(|i| matches!(&i.kind, sch::Kind::Component(c) if c.designator == "R1"))).map(|x| x.file.clone());
+        assert!(top.is_some() && top == r1, "{order:?}: {top:?} {:?}", s.project.params);
+    }
+}
+
+/// Unrelated circuits drawn on one company frame are not one document that was moved.
+#[test]
+fn a_shared_frame_does_not_make_two_circuits_one() {
+    let b = bench("frame", &["A"]);
+    documents(&b.root, "C", "R3");
+    for f in ["A", "C"] {
+        list(&b, &[f]);
+        b.in_altium_at(f, |s| for n in 0..12 {
+            s.run("sch.place.text", json!({"sheet": 0, "at": [format!("{}mil", 200 * n), "200mil"], "text": format!("frame {n}")})).unwrap();
+        });
+    }
+    list(&b, &["A"]);
+    let mut s = b.open();
+    text(&mut s, 0, "mine on A");
+    list(&b, &["C"]);
+    let was = held(&s.project);
+    s.run("project.reload_altium", json!({"keep": true})).unwrap_err();
+    assert_eq!(held(&s.project), was);
+}
+
+/// A sheet made here keeps its file name when an imported one of that name gives it up, and is not
+/// taken for the one Altium has there.
+#[test]
+fn a_sheet_made_here_is_not_the_new_one_beside_the_project() {
+    let b = bench("beside", &["A"]);
+    let mut s = b.open();
+    s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+    text(&mut s, 1, "second");
+    documents(&b.root, "", "R2");
+    list(&b, &["A", ""]);
+    let was = held(&s.project);
+    let e = s.run("project.reload_altium", json!({"keep": true})).unwrap_err().to_string();
+    assert!(e.contains("was made here"), "{e}");
+    assert_eq!(held(&s.project), was);
 }
