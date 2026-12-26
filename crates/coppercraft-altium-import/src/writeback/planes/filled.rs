@@ -4,7 +4,7 @@ use super::Planes;
 use crate::pcb::{PLANE_MIN_WIDTH, fill_planes, plane_voids};
 use coppercraft_altium::pcb::PcbDoc;
 use coppercraft_model::copper::FIRST_PLANE;
-use coppercraft_model::pcb::{Board, Item, Kind, Layer, Pour, PourSettings};
+use coppercraft_model::pcb::{Board, Item, Kind, Layer, Pour, PourSettings, StackKind};
 use coppercraft_model::rules::Rule;
 use coppercraft_model::{Id, Project};
 
@@ -18,6 +18,11 @@ pub struct NewPlanes {
 }
 
 impl NewPlanes {
+    /// The names of its planes.
+    pub fn names(&self) -> Vec<&str> {
+        self.there.stack.layers.iter().filter(|l| l.kind == StackKind::Plane).map(|l| l.name.as_str()).collect()
+    }
+
     /// The board with its planes filled by the plane rules, as an import of the new file fills them.
     /// Its pads, vias and parts are in the order they have in `here`. None when a plane cannot be filled.
     pub fn there(&self) -> Option<Board> {
