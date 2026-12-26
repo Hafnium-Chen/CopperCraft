@@ -448,7 +448,8 @@ fn via_openings(b: &Board) -> Option<String> {
 }
 
 /// A warning for the rings that touch a plane of another net but must stay: copper of their own net
-/// needs them. KiCad's own fill clears them, but on real boards it also cuts other pours apart.
+/// needs them. KiCad's own fill clears a pad but not a via, which KiCad gives the net of the plane, and
+/// on real boards it also cuts other pours apart.
 fn touching(b: &Board, rings: &Rings) -> Option<String> {
     let name = |&(id, at): &Holed| match b.components.iter().find(|c| c.id == id) {
         Some(c) => {
@@ -460,7 +461,7 @@ fn touching(b: &Board, rings: &Rings) -> Option<String> {
     let (n, named) = (rings.kept.len(), rings.kept.iter().take(3).map(name).collect::<Vec<_>>().join(", "));
     let more = if n > 3 { format!(" and {} more", n - 3) } else { String::new() };
     let what = if n == 1 { "ring of 1 pad or via touches".into() } else { format!("rings of {n} pads or vias touch") };
-    (n > 0).then(|| format!("the {what} a plane of another net in the KiCad board: {named}{more}. That is a short, so do not make the board from this file as it is. Filling the zones again in KiCad (press B) clears it but can open other connections: run KiCad's DRC after it and fix what it finds"))
+    (n > 0).then(|| format!("the {what} a plane of another net in the KiCad board: {named}{more}. That is a short, so do not make the board from this file: make the fab files in CopperCraft. Do not count on filling the zones again in KiCad (press B): a via can stay shorted without KiCad's DRC showing it, and other connections can open"))
 }
 
 /// What `board_file` cannot write of `b`'s copper and mask: one warning per kind, naming the parts.
@@ -499,16 +500,14 @@ fn zone_node(lm: &LayerMap, nets: &Nets, pour: &Pour, priority: usize, ps: &copp
     if filled {
         fill = fill.atom("yes");
     }
-    // KiCad has one connection style per zone and always four spokes; the pads' style wins.
-    let (mode, gap, bridge, angle) = match ps.pads {
-        Connect::Direct => (Some("yes"), 0.5, 0.5, None),
-        Connect::None => (Some("no"), 0.5, 0.5, None),
-        Connect::Relief { angle, conductor_width, air_gap, .. } => (None, mm(air_gap), mm(conductor_width), (angle != 0.0).then_some(angle)),
+    // KiCad has one connection style per zone and always four spokes, whose angle a zone cannot
+    // say (KiCad does not open a board that does); the pads' style wins.
+    let (mode, gap, bridge) = match ps.pads {
+        Connect::Direct => (Some("yes"), 0.5, 0.5),
+        Connect::None => (Some("no"), 0.5, 0.5),
+        Connect::Relief { conductor_width, air_gap, .. } => (None, mm(air_gap), mm(conductor_width)),
     };
     fill = fill.child(node("thermal_gap").num(gap)).child(node("thermal_bridge_width").num(bridge));
-    if let Some(a) = angle {
-        fill = fill.child(node("thermal_bridge_angle").num(a));
-    }
     fill = fill.child(node("island_removal_mode").int(if pour.remove_islands { 0 } else { 1 }));
     let mut connect = node("connect_pads");
     if let Some(m) = mode {

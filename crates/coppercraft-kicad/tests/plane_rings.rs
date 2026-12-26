@@ -138,7 +138,7 @@ fn a_ring_its_net_needs_stays_and_is_warned_of() {
     let stays: Vec<usize> = (0..kept.len()).filter(|&i| kept[i].is_none()).collect();
     assert_eq!(stays, [1, 5, 6, 10, 11, 12, 13, 15, 16], "{kept:?}");
     assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains("rings of 4 pads or vias") && warnings[0].contains("5, 20 mm") && warnings[0].contains("25, 20 mm") && warnings[0].contains("and 1 more") && warnings[0].contains("do not make the board from this file"), "{warnings:?}");
+    assert!(warnings[0].contains("rings of 4 pads or vias") && warnings[0].contains("5, 20 mm") && warnings[0].contains("25, 20 mm") && warnings[0].contains("and 1 more") && warnings[0].contains("do not make the board from this file") && warnings[0].contains("make the fab files in CopperCraft"), "{warnings:?}");
 }
 
 /// KiCad's faults about copper that touches or does not, each its kind and the things it is between.
@@ -173,6 +173,25 @@ fn kicad_finds_no_short_before_or_after_a_refill() {
         assert!(faults.iter().all(|(t, _)| t == "unconnected_items"), "refill {refill}: {faults:#?}");
         let (sig, other): (Vec<_>, Vec<_>) = faults.iter().partition(|(_, w)| w.contains("[SIG]"));
         assert_eq!((sig.len(), other.len()), (4, edge), "refill {refill}: {faults:#?}");
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// A zone has no word for the angle of its spokes: KiCad does not open a board that gives one.
+#[test]
+fn kicad_opens_a_pour_with_turned_spokes() {
+    let mut b = board(true);
+    for it in &mut b.items {
+        if let Kind::Pour(p) = &mut it.kind {
+            p.settings.pads = Some(PourConnect::Relief { spokes: 4, angle: 45.0, width: mm(0.3), air_gap: mm(0.25) });
+        }
+    }
+    let (dir, files) = write(b, "rings-spokes");
+    let text = std::fs::read_to_string(&files.boards[0]).unwrap();
+    assert!(text.contains("(thermal_gap 0.25)") && text.contains("(thermal_bridge_width 0.3)") && !text.contains("thermal_bridge_angle"), "{text}");
+    match kicad_cli() {
+        Some(cli) => drop(faults(&cli, &dir, &files.boards[0], false)),
+        None => eprintln!("kicad-cli not found, skipping"),
     }
     std::fs::remove_dir_all(dir).ok();
 }
