@@ -1,4 +1,3 @@
-# Altium Designer (AD24/AD25) PCB Editor main menu bar, structure and wording per public Altium documentation and product knowledge.
 File
   New
     Project...                                  app.new.project

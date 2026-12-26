@@ -1,4 +1,3 @@
-# Altium Designer (AD24/AD25) panels available in the Schematic and PCB editors, per public Altium documentation and product knowledge.
 Projects  view.panel.projects  dock=left  editors=sch,pcb
 Navigator  view.panel.navigator  dock=left  editors=sch,pcb
 Components  view.panel.components  dock=right  editors=sch,pcb

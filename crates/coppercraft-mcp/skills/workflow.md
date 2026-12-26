@@ -514,6 +514,7 @@ A project imported by an older version keeps the pin's own name: import it again
     The fab exports and output jobs warn, in `warnings`, of text and footprint objects drawn on an internal plane from Altium: they are
     copper in these files, while Altium cuts them out of the plane. They also say how many nets are still open, and name a few,
     and repeat what an Altium import could not hold (`import_loss` in pcb.drc), waived or not: do not order that board from these files.
+    `export.kicad` repeats that too.
     Coordinates are relative to the board's user origin (Edit > Origin > Set, imported from Altium),
     so they line up with Altium's own Gerbers; `{"absolute": true}` (or `absolute` in an outjob) writes them from absolute zero.
     A part's X/Y in a pick and place file is the middle of its pad centres (Altium's Center-X/Y), not the footprint's origin; a part with no pads gets its origin.

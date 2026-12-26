@@ -1,9 +1,4 @@
-# Altium Designer default shortcuts. Chords are comma separated strokes.
-# Checked against Altium's published shortcut tables (Schematic Editor and PCB Editor pages):
-#   https://www.altium.com/documentation/altium-designer/shortcut-keys/schematic-editors
-#   https://www.altium.com/documentation/altium-designer/shortcut-keys/pcb-editors
-# Menu chords (P,W and so on) follow the menu structure in ui/menus. Bindings for commands
-# Altium does not list as shortcuts were removed (Ctrl+Q, schematic Ctrl+D).
+# Shortcuts. Chords are comma separated strokes; menu chords (P,W and so on) follow ui/menus.
 # `when = "active"` bindings apply only while an object is dragged or placed, `when = "idle"` ones only
 # when nothing is, so bare X (mirror) and the X,A chord can both exist. PCB G is a chord prefix (G,G sets the
 # snap grid), so the grid menu has no bare G here.
