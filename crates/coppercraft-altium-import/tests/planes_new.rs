@@ -402,7 +402,14 @@ fn a_plane_made_here_stays_out_of_the_keepouts_its_pours_do() {
     b.components.push(coppercraft_model::pcb::Component { id: Id(9107), designator: "K1".into(), placement, origin: None, footprint, params: vec![], unique_id: "ABCDEFGH".into(), locked: false, part: String::new() }.into());
     coppercraft_pour::repour_all(b).unwrap();
 
-    let (_, said, back) = there_and_back("kept-back", &p);
+    let (doc, said, back) = there_and_back("kept-back", &p);
+    // Each void is a polygon cutout, as Altium draws one on a plane. The four keepouts on
+    // that layer are there too, each inside its void.
+    for regions in [doc.regions(), doc.shape_regions()] {
+        let on: Vec<_> = regions.iter().filter(|r| matches!(r.layer(), AL::Plane(_)) && !r.is_keepout()).collect();
+        assert_eq!(on.len(), 6, "{:?}", on.iter().map(|r| (r.kind(), r.vertex_count())).collect::<Vec<_>>());
+        assert!(on.iter().all(|r| r.kind() == Some(1) && r.net().is_none() && r.polygon().is_none() && r.component().is_none()));
+    }
     let (b, back) = (&p.boards[0], &back.boards[0]);
     let to = back.stack.layers.iter().filter(|l| l.kind == StackKind::Plane).nth(1).unwrap().layer.unwrap();
     for (what, at, least) in [

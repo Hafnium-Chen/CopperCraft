@@ -220,7 +220,8 @@ fn near_ring(ring: &[Point], p: Point) -> f64 {
     ring.iter().zip(ring.iter().cycle().skip(1)).map(|(&a, &b)| distance_to_segment(p, a, b)).fold(f64::INFINITY, f64::min)
 }
 
-/// The cutouts of plane `layer` as Altium has them: the line, arc or fill each was, or a region.
+/// The cutouts of plane `layer` as Altium has them: the line, arc or fill each was, or a polygon cutout,
+/// which Altium takes out of a plane too, and which other programs do not take for copper.
 /// Those along the board's edge are left out, as [`Planes::finish`] makes them from the edge.
 fn voids(b: &mut Board, layer: Layer, edge: &[Point], pullback: Coord) {
     b.items.retain_mut(|it| {
@@ -237,10 +238,11 @@ fn voids(b: &mut Board, layer: Layer, edge: &[Point], pullback: Coord) {
         {
             return false;
         }
-        let kind = shape.unwrap_or_else(|| Kind::Region { layer, polygon: polygon.clone(), kind: RegionKind::Copper });
-        let mut item = (**it).clone();
-        item.kind = kind;
-        *it = item.into();
+        if let Some(kind) = shape {
+            let mut item = (**it).clone();
+            item.kind = kind;
+            *it = item.into();
+        }
         true
     });
 }
