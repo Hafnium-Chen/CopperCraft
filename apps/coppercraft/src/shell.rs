@@ -1147,7 +1147,10 @@ impl Shell {
                         None => self.pn.lit(doc.index, self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1)),
                     };
                     view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, lit);
-                    blocked_pours::draw(&p, &xf, &self.blocked.of(&project.boards[doc.index], p.ctx()), &self.layers);
+                    let held = self.drag_view.as_ref().and_then(|v| v.1.boards.get(doc.index)).map(|b| &**b);
+                    if let Some(real) = self.session.project.boards.get(doc.index) {
+                        blocked_pours::draw(&p, &xf, &self.blocked.during(real, held, p.ctx()), &self.layers);
+                    }
                     if self.pn.show.rats {
                         viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board, self.drag_view.as_ref().and(self.session.project.boards.get(doc.index)).map(|b| &**b)));
                     }
