@@ -22,7 +22,7 @@ pub struct State {
     /// Why the last Save from the question failed.
     problem: Option<String>,
     /// Checked for an autosave of a never-saved project at start-up.
-    started: bool,
+    pub(super) started: bool,
     title: String,
     /// The question waiting for its answer.
     confirm: Option<Confirm>,
@@ -89,6 +89,11 @@ impl State {
     /// Whether a question of this file is open.
     pub(super) fn asks(&self) -> bool {
         self.confirm.is_some() || self.closing.is_some()
+    }
+
+    /// Whether a question is open, or one about the unsaved work of an earlier run.
+    pub(super) fn waits(&self) -> bool {
+        self.offer.is_some() || self.asks()
     }
 }
 

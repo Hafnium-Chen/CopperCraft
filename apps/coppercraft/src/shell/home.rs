@@ -1,19 +1,17 @@
 //! The Home page: a document tab shown at start when no project was given. A grid of sections:
 //! Start (new, open, Altium import) and the last ten projects with when they were opened, What's
-//! new in this version (release-notes.toml), picture cards for the bundled examples
+//! new in this version (shell/whats_new.rs), picture cards for the bundled examples
 //! (assets/home, made by scripts/home-images.sh) and Learn (the guide and the first shortcuts).
 //! Recent projects live in the app data folder (recent.txt, one `unix seconds<TAB>path` per line). Dev runs
 //! (`COPPERCRAFT_SHOT`) start in the editor unless `COPPERCRAFT_HOME=1`, and no automated run touches Recent.
 
-use super::{Shell, new_project, release_notes};
+use super::{Shell, new_project};
 use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Vec2, pos2, vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const RECENT_MAX: usize = 10;
-/// How many headlines What's new shows for the running version.
-const HEADLINES: usize = 3;
-const COPPER: Color32 = Color32::from_rgb(0xE8, 0x8D, 0x55);
+pub(super) const COPPER: Color32 = Color32::from_rgb(0xE8, 0x8D, 0x55);
 
 /// A bundled example: its picture (made by scripts/home-images.sh) and the command script it
 /// opens, which is also a file under examples/.
@@ -54,12 +52,14 @@ pub struct State {
     /// The Home tab is the one shown.
     pub active: bool,
     recent: Vec<PathBuf>,
+    /// The app was used before this start, as it was before this start wrote anything.
+    pub(super) used: bool,
     /// When each recent project was last opened, in unix seconds.
     opened: HashMap<PathBuf, u64>,
     art: Option<[TextureHandle; 2]>,
     pictures: Vec<Option<TextureHandle>>,
     /// What's new lists every release instead of the running one.
-    all_notes: bool,
+    pub(super) all_notes: bool,
     pub(super) error: Option<String>,
     /// The project open now, as last written to open.txt.
     kept: Option<PathBuf>,
@@ -70,7 +70,7 @@ pub struct State {
 impl State {
     pub fn new(show: bool) -> Self {
         let (recent, opened) = load_recent();
-        Self { active: show, recent, opened, art: None, pictures: vec![], all_notes: false, error: None, kept: None, resuming: false }
+        Self { active: show, used: !recent.is_empty() || has_settings(eframe::storage_dir("Coppercraft").as_deref()), recent, opened, art: None, pictures: vec![], all_notes: false, error: None, kept: None, resuming: false }
     }
 
     /// Keep note of the project that is open, for the next start.
@@ -114,6 +114,12 @@ impl State {
             let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new("."))).and_then(|_| std::fs::write(&file, text));
         }
     }
+}
+
+/// Whether an earlier start left its preferences or panel layout in the app data folder `dir`: the
+/// recent projects can be cleared.
+pub(super) fn has_settings(dir: Option<&Path>) -> bool {
+    dir.is_some_and(|d| ["prefs.json", "layout.json"].iter().any(|f| d.join(f).is_file()))
 }
 
 /// Whether Home shows at start: when no project was given, except in dev runs.
@@ -187,14 +193,17 @@ fn ago(now: u64, then: u64) -> String {
     }
 }
 
-enum Act {
+pub(super) enum Act {
     New,
     Open,
     Import,
     Example(usize),
     Recent(PathBuf),
     Guide,
+    /// Every release on Home, or only the running one again.
     Notes,
+    /// The What's New window, at the things to check or from the start.
+    News { checks: bool },
 }
 
 impl Shell {
@@ -263,17 +272,6 @@ impl Shell {
         self.home.active = true;
     }
 
-    #[cfg(test)]
-    pub(super) fn home_shows_notes(&self) -> bool {
-        self.home.active && self.home.all_notes
-    }
-
-    /// Help > Release Notes: Home, with What's new listing every release.
-    pub(super) fn home_notes(&mut self) {
-        self.home.active = true;
-        self.home.all_notes = true;
-    }
-
     /// Draw the Home page in place of the editor; false when another document is shown.
     pub(super) fn home_page(&mut self, ui: &mut egui::Ui) -> bool {
         if !self.home.active {
@@ -302,9 +300,8 @@ impl Shell {
                 ui.ctx().request_repaint();
             }
             Some(Act::Guide) => self.dispatch("help.getting_started"),
-            Some(Act::Notes) => {
-                self.home.all_notes = !self.home.all_notes;
-            }
+            Some(Act::Notes) => self.home.all_notes = !self.home.all_notes,
+            Some(Act::News { checks }) => self.whats_new_show(checks),
             Some(Act::Recent(path)) => {
                 self.home_open_recent(path);
                 ui.ctx().request_repaint();
@@ -425,54 +422,6 @@ impl Shell {
         act
     }
 
-    /// What's new in the running version (or every release, after "See all release notes").
-    fn home_news(&mut self, ui: &mut egui::Ui, w: f32) -> Option<Act> {
-        let t = solidcraft_theme::Tokens::get();
-        let mut act = None;
-        let version = crate::version_label();
-        let Some((newest, exact)) = release_notes::for_version(&version) else {
-            heading(ui, "What's new");
-            ui.label(RichText::new("No release notes are bundled with this build.").color(t.file_dim));
-            return None;
-        };
-        let all = self.home.all_notes;
-        heading(ui, &if all { "Release notes".to_string() } else { format!("What's new in Version {}", newest.version) });
-        let releases: &[release_notes::Release] = if all { release_notes::all() } else { std::slice::from_ref(newest) };
-        let frame = egui::Frame::new().fill(t.file_surface).stroke(Stroke::new(1.0, t.file_border)).corner_radius(8.0).inner_margin(egui::Margin { left: 20, right: 16, top: 14, bottom: 14 });
-        let r = frame.show(ui, |ui| {
-            ui.set_width(w - 38.0);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for (n, rel) in releases.iter().enumerate() {
-                if n > 0 {
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-                }
-                if all {
-                    ui.label(RichText::new(format!("Version {}", rel.version)).size(13.5).strong().color(t.text));
-                }
-                ui.label(RichText::new(format!("{}  ·  {}", rel.title, rel.date)).size(12.0).color(COPPER));
-                ui.add_space(8.0);
-                // Home shows the first few headlines; the full list is one click away.
-                for item in rel.items.iter().take(if all { usize::MAX } else { HEADLINES }) {
-                    news_item(ui, w - 38.0, &item.title, &item.about);
-                }
-            }
-            if !exact && !all {
-                ui.add_space(2.0);
-                ui.label(RichText::new(format!("This is development build {version}; these are the notes for the newest release.")).size(11.5).color(t.file_dim));
-            }
-            ui.add_space(8.0);
-            if ui.link(if all { "Show only this version" } else { "See all release notes" }).clicked() {
-                act = Some(Act::Notes);
-            }
-        });
-        // The brand's copper edge on the card.
-        let edge = r.response.rect;
-        ui.painter().line_segment([edge.left_top() + vec2(1.0, 8.0), edge.left_bottom() + vec2(1.0, -8.0)], Stroke::new(3.0, COPPER));
-        act
-    }
-
     /// Picture cards for the bundled examples.
     fn home_examples(&mut self, ui: &mut egui::Ui, width: f32, gap: f32) -> Option<Act> {
         let mut act = None;
@@ -480,7 +429,7 @@ impl Shell {
         let cols = if width >= 1000.0 { 3 } else if width >= 700.0 { 2 } else { 1 };
         let card_w = (width - gap * (cols - 1) as f32) / cols as f32;
         if self.home.pictures.is_empty() {
-            self.home.pictures = EXAMPLES.iter().map(|e| load_picture(ui.ctx(), e)).collect();
+            self.home.pictures = EXAMPLES.iter().map(|e| load_picture(ui.ctx(), e.name, e.picture)).collect();
         }
         for row in (0..EXAMPLES.len()).collect::<Vec<_>>().chunks(cols) {
             ui.horizontal_top(|ui| {
@@ -532,10 +481,10 @@ impl Shell {
     }
 }
 
-fn load_picture(ctx: &egui::Context, e: &Example) -> Option<TextureHandle> {
-    let img = image::load_from_memory(e.picture).ok()?.to_rgba8();
+pub(super) fn load_picture(ctx: &egui::Context, name: &str, png: &[u8]) -> Option<TextureHandle> {
+    let img = image::load_from_memory(png).ok()?.to_rgba8();
     let opts = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
-    Some(ctx.load_texture(format!("home-example-{}", e.name), egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), opts))
+    Some(ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), opts))
 }
 
 fn column(ui: &mut egui::Ui, w: f32, body: impl FnOnce(&mut egui::Ui)) {
@@ -546,30 +495,17 @@ fn column(ui: &mut egui::Ui, w: f32, body: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-fn heading(ui: &mut egui::Ui, text: &str) {
+pub(super) fn heading(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text.to_uppercase()).size(11.5).strong().color(solidcraft_theme::Tokens::get().file_dim));
     ui.add_space(2.0);
 }
 
 /// Wrapped text laid out at `wrap` points wide, at most `rows` lines.
-fn wrapped(ui: &egui::Ui, text: &str, size: f32, color: Color32, wrap: f32, rows: usize) -> std::sync::Arc<egui::Galley> {
+pub(super) fn wrapped(ui: &egui::Ui, text: &str, size: f32, color: Color32, wrap: f32, rows: usize) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple(text.to_string(), FontId::proportional(size), color, wrap);
     job.wrap.max_rows = rows;
     job.wrap.break_anywhere = false;
     ui.fonts_mut(|f| f.layout_job(job))
-}
-
-/// One headline of What's new: a copper bullet, the title and its text, which is never cut short
-/// because it can end in what to do before ordering a board.
-fn news_item(ui: &mut egui::Ui, width: f32, title: &str, about: &str) {
-    let t = solidcraft_theme::Tokens::get();
-    let indent = 18.0;
-    let head = wrapped(ui, title, 13.5, t.text, width - indent, 2);
-    let body = wrapped(ui, about, 12.0, t.file_dim, width - indent, usize::MAX);
-    let (r, _) = ui.allocate_exact_size(vec2(width, head.size().y + 2.0 + body.size().y + 11.0), Sense::hover());
-    ui.painter().circle_filled(pos2(r.left() + 4.0, r.top() + 8.0), 3.0, COPPER);
-    ui.painter().galley(pos2(r.left() + indent, r.top()), head.clone(), t.text);
-    ui.painter().galley(pos2(r.left() + indent, r.top() + head.size().y + 2.0), body, t.file_dim);
 }
 
 /// A clickable card with a glyph, a title and one line of help.
@@ -829,13 +765,5 @@ mod tests {
             });
             out.textures_delta.clear();
         }
-    }
-
-    #[test]
-    fn help_release_notes_shows_the_full_notes_on_home() {
-        let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.home.active = false;
-        shell.dispatch("help.release_notes");
-        assert!(shell.home.active && shell.home.all_notes);
     }
 }

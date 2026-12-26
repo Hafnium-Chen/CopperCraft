@@ -78,6 +78,11 @@ pub struct Prefs {
     pub agent_setting: String,
     /// The builds this copy updates to; None follows the channel it was built for.
     pub update_channel: Option<coppercraft_update::Channel>,
+    /// The newest release whose notes were shown, or were there on the first start.
+    pub notes_seen: String,
+    /// The version that ran before the last update, empty when it is not known; None on a new install.
+    /// What there is to check is that of every release since.
+    pub notes_from: Option<String>,
     /// Schematic editing: Reset Parts Designators On Paste and the Break Wire page.
     pub sch: schematic::SchEdit,
 }
@@ -113,6 +118,8 @@ impl Default for Prefs {
             favorites: Default::default(),
             agent_setting: "ask".into(),
             update_channel: None,
+            notes_seen: String::new(),
+            notes_from: None,
             sch: Default::default(),
         }
     }
@@ -307,6 +314,20 @@ pub fn set_grid(sheet: bool, nm: Coord) -> Result<(), String> {
     store(&p)
 }
 
+/// Keep that the notes of release `version` were shown.
+pub fn set_notes_seen(version: &str) -> Result<(), String> {
+    let mut p = get();
+    p.notes_seen = version.into();
+    store(&p)
+}
+
+/// Keep that this copy was updated from `version`.
+pub fn set_notes_from(version: &str) -> Result<(), String> {
+    let mut p = get();
+    p.notes_from = Some(version.into());
+    store(&p)
+}
+
 /// Keep `queries` as the favorites of the PCB Filter (`side` 0) or the SCH Filter (1).
 pub fn set_favorites(side: usize, queries: Vec<String>) -> Result<(), String> {
     let mut p = get();
@@ -377,6 +398,8 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         favorites: ["pcb_favorite_queries", "sch_favorite_queries"].map(|k| v[k].as_array().map(|a| a.iter().filter_map(|q| q.as_str()).map(str::to_string).collect()).unwrap_or_default()),
         device_sheets: v["device_sheet_folders"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         agent_setting: text("agent_setting", d.agent_setting),
+        notes_seen: text("release_notes_seen", d.notes_seen),
+        notes_from: v["release_notes_from"].as_str().map(str::to_string),
         update_channel: v["update_channel"].as_str().and_then(coppercraft_update::Channel::from_id),
         sch: schematic::read(v),
     }
@@ -387,6 +410,8 @@ fn to_json(p: &Prefs) -> serde_json::Value {
     let mut out = json!({
         "units": if p.units_mm { "mm" } else { "mil" },
         "agent_setting": p.agent_setting,
+        "release_notes_seen": p.notes_seen,
+        "release_notes_from": p.notes_from,
         "update_channel": p.update_channel.map(coppercraft_update::Channel::id),
         "sheet_grid_nm": p.sheet_grid,
         "board_grid_nm": p.board_grid,
@@ -1148,6 +1173,8 @@ mod tests {
         let p = Prefs {
             agent_setting: "allow".into(),
             update_channel: Some(coppercraft_update::Channel::Main),
+            notes_seen: "0.2.0".into(),
+            notes_from: Some("0.1.3".into()),
             units_mm: false,
             sheet_grid: 1_270_000,
             board_grid: 127_000,
