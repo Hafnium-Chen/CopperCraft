@@ -1,8 +1,10 @@
 //! Replace Component: swap a placed part for any other library part, pins and all. Swap Parts
 //! (`sch_audit.rs`) is the narrower one for parts with the same pins.
 
+use super::replace_keep::{self as keep, PinMap};
 use crate::{Command, Error, Result, Session, params};
-use coppercraft_model::geom::Point;
+use coppercraft_model::contact::{CONTACT_REACH, ROUNDING, entry_point, harness_entry_point, port_ends};
+use coppercraft_model::geom::{Point, distance_to_segment, pt};
 use coppercraft_model::{Param, part_text, pcb, sch};
 use coppercraft_parts::Part;
 use serde::Deserialize;
@@ -120,29 +122,46 @@ fn new_params(c: &sch::Component, old: Option<&Part>, part: &Part, value: Option
     (out, kept)
 }
 
-fn on_segment(q: Point, a: Point, b: Point) -> bool {
-    let cross = (b.x - a.x) as i128 * (q.y - a.y) as i128 - (b.y - a.y) as i128 * (q.x - a.x) as i128;
-    cross == 0 && q.x >= a.x.min(b.x) && q.x <= a.x.max(b.x) && q.y >= a.y.min(b.y) && q.y <= a.y.max(b.y)
+/// The point of a line nearest to `q`: one of its corners when that is on `q`.
+fn nearest(points: &[Point], q: Point) -> Option<Point> {
+    let corner = points.iter().copied().find(|p| p.distance(q) <= ROUNDING);
+    corner.or_else(|| points.windows(2).map(|w| {
+        // A sloping piece only counts where it is.
+        let p = pt(q.x.clamp(w[0].x.min(w[1].x), w[0].x.max(w[1].x)), q.y.clamp(w[0].y.min(w[1].y), w[0].y.max(w[1].y)));
+        (distance_to_segment(p, w[0], w[1]), p)
+    }).filter(|(off, _)| *off <= ROUNDING).map(|x| x.1).min_by(|a, b| a.distance(q).total_cmp(&b.distance(q))))
 }
 
-/// What a pin with its hot point at `at` connects to, leaving out the component's own units.
-fn contacts(sheet: &sch::Sheet, at: Point, own: &[u64]) -> BTreeSet<(u64, String)> {
-    let mut out = BTreeSet::new();
-    for it in &sheet.items {
-        let what = match &it.kind {
-            sch::Kind::Wire { points, .. } if points.windows(2).any(|w| on_segment(at, w[0], w[1])) => "a wire".into(),
-            sch::Kind::PowerPort(p) if p.at == at => format!("power port {}", p.net),
-            sch::Kind::NetLabel(l) if l.at == at => format!("net label {}", l.text),
-            sch::Kind::Port(p) if p.at == at => format!("port {}", p.name),
-            sch::Kind::Component(c) if !own.contains(&it.id.0) => match c.symbol.pins.iter().find(|p| c.placement.apply(p.hot()) == at) {
-                Some(p) => format!("pin {}.{}", c.designator, p.number),
-                None => continue,
-            },
-            _ => continue,
+/// What a pin with its hot point at `at` connects to and where, leaving out the component's own
+/// units. It joins what the netlist joins: all it is on, or else the nearest thing in reach, since
+/// the pins of an imported part can be a few nanometres off their wires.
+pub(super) fn contact_points(sheet: &sch::Sheet, at: Point, own: &[u64]) -> Vec<(u64, String, Point)> {
+    let mut all = vec![];
+    for it in sheet.items.iter().filter(|i| !own.contains(&i.id.0)) {
+        let mut add = |p: Point, what: &dyn Fn() -> String| {
+            let off = p.distance(at);
+            if off <= CONTACT_REACH { all.push((off, it.id.0, what(), p)) }
         };
-        out.insert((it.id.0, what));
+        match &it.kind {
+            sch::Kind::Wire { points, .. } => if let Some(p) = nearest(points, at) { add(p, &|| "a wire".into()) },
+            sch::Kind::PowerPort(p) => add(p.at, &|| format!("power port {}", p.net)),
+            sch::Kind::NetLabel(l) => add(l.at, &|| format!("net label {}", l.text)),
+            sch::Kind::Port(p) => port_ends(p).into_iter().for_each(|e| add(e, &|| format!("port {}", p.name))),
+            sch::Kind::SheetSymbol(s) => s.entries.iter().for_each(|e| add(entry_point(s, e), &|| format!("sheet entry {}", e.name))),
+            sch::Kind::HarnessConnector(h) => h.entries.iter().for_each(|e| add(harness_entry_point(h, e), &|| format!("harness entry {}", e.name))),
+            sch::Kind::Component(c) => c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part).for_each(|p| add(c.placement.apply(p.hot()), &|| format!("pin {}.{}", c.designator, p.number))),
+            _ => {}
+        }
     }
-    out
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let on = all.iter().filter(|x| x.0 <= ROUNDING).count();
+    all.truncate(on.max(1));
+    all.into_iter().map(|(_, id, what, p)| (id, what, p)).collect()
+}
+
+/// [`contact_points`] without the places.
+pub(super) fn contacts(sheet: &sch::Sheet, at: Point, own: &[u64]) -> BTreeSet<(u64, String)> {
+    contact_points(sheet, at, own).into_iter().map(|(id, what, _)| (id, what)).collect()
 }
 
 /// The variants with something of their own to say about `designator`, in words.
@@ -215,6 +234,16 @@ fn targets(s: &Session, designators: &[String], sheet: Option<usize>, ids: &[u64
     Ok(out)
 }
 
+/// How the connections of a replaced part are treated: `Some` keeps them, with these new numbers.
+type Keep<'a> = Option<&'a PinMap>;
+
+/// The pins that would lose their connection, in words.
+fn refusal(s: &str, part: &str, lost: &[(String, String, String)]) -> Error {
+    let first = lost.first().map_or("1", |l| l.1.as_str());
+    let list: Vec<String> = lost.iter().map(|(d, pin, why)| format!("{d} pin {pin}{why}")).collect();
+    Error::Refused(format!("{s} cannot become {part} and keep every connection: {}. Nothing was changed. Say which new pin takes the place of an old one (`pins`: {{\"{first}\": \"2\"}}, old number to new), pick another part, or give `connections`: \"leave\" to swap it anyway and wire those pins yourself", list.join("; ")))
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Names {
@@ -222,7 +251,7 @@ enum Names {
     Many(Vec<String>),
 }
 
-fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>) -> Result<(Value, Vec<String>)> {
+fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>, pins: Keep, lost: &mut Vec<(String, String, String)>) -> Result<(Value, Vec<String>)> {
     let d = t.designator.clone();
     let units = part.unit_count();
     let over: Vec<String> = t.units.iter().filter(|u| u.2 > units).map(|u| format!("{d}{}", (b'A' + (u.2.clamp(1, 26) - 1) as u8) as char)).collect();
@@ -231,6 +260,7 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>) -> R
     }
     let own: Vec<u64> = t.units.iter().map(|u| u.1).collect();
     let (mut off, mut gained, mut kept) = (vec![], vec![], vec![]);
+    let (mut wires, mut moved, mut renumbered) = (vec![], vec![], vec![]);
     let mut dropped = BTreeSet::new();
     let (mut before, mut after) = (BTreeSet::new(), BTreeSet::new());
     let (mut footprint, mut value_change, mut old_part) = (Value::Null, Value::Null, String::new());
@@ -277,7 +307,17 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>) -> R
         after.extend(next.symbol.pins.iter().map(|p| p.number.clone()));
 
         let drawn = sch::part_designator(&next);
-        for old_pin in &c.symbol.pins {
+        if let Some(map) = pins {
+            match keep::fit(sheet, id, c, &mut next, &own, map) {
+                Ok(w) => wires.extend(w.into_iter().map(|w| (si, w))),
+                Err(l) => lost.extend(l.into_iter().map(|(pin, why)| (d.clone(), pin, why))),
+            }
+            renumbered.extend(keep::renumbered(c, &next, map));
+            if next.placement != c.placement {
+                moved.push(json!({"unit": drawn, "from": c.placement, "to": next.placement}));
+            }
+        }
+        for old_pin in c.symbol.pins.iter().filter(|_| pins.is_none()) {
             let at = c.placement.apply(old_pin.hot());
             let was = contacts(sheet, at, &own);
             if was.is_empty() { continue }
@@ -288,7 +328,7 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>) -> R
                 off.push(json!({"pin": old_pin.number, "unit": drawn, "was_at": [at.x, at.y], "now_at": now.map(|p| [p.x, p.y]), "was_on": lost}));
             }
         }
-        for new_pin in &next.symbol.pins {
+        for new_pin in next.symbol.pins.iter().filter(|_| pins.is_none()) {
             let at = next.placement.apply(new_pin.hot());
             let now = contacts(sheet, at, &own);
             let was = c.symbol.pins.iter().find(|p| p.number == new_pin.number).map(|p| contacts(sheet, c.placement.apply(p.hot()), &own)).unwrap_or_default();
@@ -300,6 +340,10 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>) -> R
         if let Some(it) = s.project.sheets[si].items.iter_mut().find(|it| it.id.0 == id) {
             it.kind = sch::Kind::Component(next);
         }
+    }
+    let mut wires_added = vec![];
+    for (si, points) in wires {
+        wires_added.push(super::push_sch(s, si, sch::Kind::Wire { points, style: Default::default() })?["id"].take());
     }
     let removed: Vec<String> = before.difference(&after).cloned().collect();
     let added: Vec<String> = after.difference(&before).cloned().collect();
@@ -322,6 +366,9 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>) -> R
     if value_change["old"] != value_change["new"] && value_change["old"] != "" {
         warnings.push(format!("{d}: value is now {} (was {}); change it with sch.component.set_param or in Properties if it should stay", value_change["new"], value_change["old"]));
     }
+    for (pin, name, other) in renumbered {
+        warnings.push(format!("{d} pin {pin} was {name}, which is pin {other} of {}: if the connection should follow the name, undo and give `pins`: {{\"{pin}\": \"{other}\"}}", part.id));
+    }
     let mut ask: Vec<&str> = kept.iter().filter(|p| p["value"] != "").filter_map(|p| p["name"].as_str()).filter(|n| maybe_order(n)).collect();
     ask.dedup();
     if !ask.is_empty() {
@@ -335,24 +382,82 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>) -> R
     if s.project.boards.iter().any(|b| b.components.iter().any(|c| boards.contains(&c.designator))) {
         warnings.push(format!("{d} is on the board: run Design > Update PCB (pcb.update_from_schematic) to swap its footprint"));
     }
-    let out = json!({"designator": d, "old_part": old_part, "ids": own, "footprint": footprint, "value": value_change, "kept_parameters": kept,
+    let out = json!({"designator": d, "old_part": old_part, "ids": own, "footprint": footprint, "value": value_change, "kept_parameters": kept, "moved": moved, "wires_added": wires_added,
         "pins_off_wire": off, "pins_new_contacts": gained, "pins_removed": removed, "pins_added": added, "variants": variants});
     Ok((out, warnings))
 }
 
-cmd!(REPLACE, "sch.component.replace", "Replace Component", "Swap placed components for another library part, whatever its pins. `designators` (or `sheet` and `ids`) become library part `part`; all units of a multi-unit part go together. Each keeps its id, designator, position, rotation, mirror, DNP and the parameters you added yourself (listed in `kept_parameters`); symbol, footprint, value (or `value`), description, order numbers and datasheet are the new part's. Wires are not moved: `pins_off_wire`, `pins_new_contacts`, `pins_removed`, `pins_added` and `warnings` say what to check. A placed footprint changes at the next Update PCB.", edits: true,
+/// Each target as the netlist names it, before it is replaced by `part`.
+fn swapped(s: &Session, all: &[Target], part: &Part) -> Vec<keep::Swapped> {
+    // Parts still called "R?" share their name in the netlist, so only their wires can be compared.
+    all.iter().filter(|t| !t.designator.ends_with('?')).map(|t| {
+        let units: BTreeSet<u32> = t.units.iter().map(|u| u.2.max(1)).collect();
+        let new: Vec<sch::Pin> = units.iter().flat_map(|u| part.unit(*u).pins).collect();
+        keep::Swapped {
+            names: coppercraft_connect::channels::names(&s.project, &t.designator).into_iter().chain([t.designator.clone()]).collect(),
+            old_pins: components(s).filter(|c| t.units.iter().any(|u| (u.0, u.1) == (c.0, c.1))).flat_map(|c| c.2.symbol.pins.iter().map(|p| p.number.clone())).collect(),
+            by_name: new.iter().filter(|p| p.power_net().is_some()).map(|p| p.number.clone()).collect(),
+            new_pins: new.into_iter().map(|p| p.number).collect(),
+        }
+    }).collect()
+}
+
+/// `pins` as given, with numbers or text, checked against the parts.
+fn pin_map(pins: BTreeMap<String, Value>, parts: &[keep::Swapped], part: &Part) -> Result<PinMap> {
+    let map: PinMap = pins.into_iter().map(|(k, v)| (k, v.as_str().map_or_else(|| v.to_string(), str::to_string))).collect();
+    for (old, new) in &map {
+        if !parts.is_empty() && !parts.iter().any(|p| p.old_pins.contains(old)) {
+            return Err(Error::Refused(format!("`pins` names old pin {old}, which none of these parts has: give old number to new, such as {{\"1\": \"2\"}} (inspect.pins lists a part's pins)")));
+        }
+        if !parts.is_empty() && !parts.iter().any(|p| p.new_pins.contains(new)) {
+            return Err(Error::Refused(format!("`pins` puts old pin {old} on pin {new}, which {} does not have", part.id)));
+        }
+    }
+    Ok(map)
+}
+
+#[derive(Deserialize, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Connections {
+    #[default]
+    Keep,
+    Leave,
+}
+
+cmd!(REPLACE, "sch.component.replace", "Replace Component", "Swap placed components for another library part. `designators` (or `sheet` and `ids`) become library part `part`; all units of a multi-unit part go together. Every pin keeps its connection: when the new symbol's pins are elsewhere it is moved or turned onto the wires (`moved`), or short wires are drawn (`wires_added`). If a connected pin cannot keep its net the command refuses, names each such pin and changes nothing. `pins` ({\"1\": \"3\"}, old number to new) says which new pin takes over when the numbers differ. `connections`: \"leave\" moves and draws nothing and swaps the part anyway: `pins_off_wire`, `pins_new_contacts` and `warnings` say what to wire. Each part keeps its id, designator, DNP and the parameters you added yourself (`kept_parameters`); symbol, footprint, value (or `value`), description, order numbers and datasheet are the new part's. A placed footprint changes at the next Update PCB.", edits: true,
     example: json!({"designators": ["R1"], "part": "RES-0805"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default, alias = "designator")] designators: Option<Names>, sheet: Option<usize>, #[serde(default)] ids: Vec<u64>, part: String, value: Option<String> }
+        struct A { #[serde(default, alias = "designator")] designators: Option<Names>, sheet: Option<usize>, #[serde(default)] ids: Vec<u64>, part: String, value: Option<String>, #[serde(default)] connections: Connections, #[serde(default)] pins: BTreeMap<String, Value> }
         let a: A = params("sch.component.replace", v)?;
         let part = s.library.get(&a.part).cloned().ok_or_else(|| Error::Refused(format!("no part `{}` in the library (try library.search)", a.part)))?;
         let names = match a.designators { Some(Names::One(n)) => vec![n], Some(Names::Many(n)) => n, None => vec![] };
-        let (mut replaced, mut warnings) = (vec![], vec![]);
-        for t in targets(s, &names, a.sheet, &a.ids)? {
-            let (r, w) = replace(s, &t, &part, a.value.clone())?;
+        let all = targets(s, &names, a.sheet, &a.ids)?;
+        let keeps = a.connections == Connections::Keep;
+        if !keeps && !a.pins.is_empty() {
+            return Err(Error::Refused("`pins` says how connections are kept, and `connections` is \"leave\": give one of them".into()));
+        }
+        let parts = swapped(s, &all, &part);
+        let map = pin_map(a.pins, &parts, &part)?;
+        let before = keeps.then(|| coppercraft_connect::netlist(&s.project));
+        let (mut replaced, mut warnings, mut lost) = (vec![], vec![], vec![]);
+        for t in &all {
+            let (r, w) = replace(s, t, &part, a.value.clone(), keeps.then_some(&map), &mut lost)?;
             replaced.push(r);
             warnings.extend(w);
+        }
+        if let Some(before) = before {
+            if lost.is_empty() {
+                lost = keep::changed(&before, &coppercraft_connect::netlist(&s.project), &parts, &map);
+            }
+            if !lost.is_empty() {
+                for (d, pin, why) in &mut lost {
+                    let net = before.net_of(d, pin).filter(|_| !d.ends_with('?')).map(|n| format!(" (net {n})")).unwrap_or_default();
+                    *why = format!("{net}: {why}");
+                }
+                let names: Vec<&str> = all.iter().map(|t| t.designator.as_str()).filter(|n| lost.iter().any(|l| l.0 == *n || l.0.starts_with(n))).collect();
+                return Err(refusal(&names.join(", "), &part.id, &lost));
+            }
         }
         super::variants::refresh_trust(s);
         Ok(json!({"part": part.id, "replaced": replaced, "warnings": warnings}))
@@ -415,7 +520,7 @@ mod tests {
         let at = s.project.boards[0].components[0].placement;
         let before = (s.project.sheets.clone(), s.project.boards.clone());
 
-        let r = s.run("sch.component.replace", json!({"designator": "R1", "part": "SOIC-8"})).unwrap();
+        let r = s.run("sch.component.replace", json!({"designator": "R1", "part": "SOIC-8", "connections": "leave"})).unwrap();
         let (new_id, c) = part(&s, "R1");
         assert_eq!((new_id, c.placement, c.lib_ref.as_str()), (id, placement, "SOIC-8"));
         assert_ne!(param(&c.params, "MPN"), Some("OLD-MPN"));

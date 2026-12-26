@@ -61,6 +61,7 @@ mod project_files;
 mod project_lib;
 mod props_leftovers;
 mod recover;
+mod replace_keeps;
 mod replace_swaps;
 mod resize;
 mod route;
