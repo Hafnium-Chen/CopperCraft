@@ -76,6 +76,25 @@ fn the_steps_go_on_and_back_with_the_mouse_and_the_keys() {
     assert_eq!(step(&s), None);
 }
 
+/// The title starts as far under the picture's band as it does under the edge without one.
+#[test]
+fn the_title_is_clear_of_the_picture() {
+    let ctx = fake::context();
+    let item = release("0.2.0").headlines()[0];
+    let picture = State::default().picture(&ctx, item);
+    assert!(picture.is_some());
+    let mut w = 0.0;
+    let mut top = |p: Option<&TextureHandle>| {
+        let seen = fake::pass(&ctx, vec![], |ui| {
+            w = ui.available_width();
+            headline(ui, item, p);
+        });
+        seen.0.iter().find(|t| t.0 == item.title).unwrap().1.top()
+    };
+    let moved = top(picture.as_ref()) - top(None);
+    assert!((moved - w / SHAPE).abs() < 1.0, "{moved} for a band of {}", w / SHAPE);
+}
+
 /// Every check is in the last step in full, and in the list that is copied.
 #[test]
 fn the_last_step_has_every_check_in_full() {

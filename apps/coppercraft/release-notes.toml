@@ -47,7 +47,7 @@ topic = "Altium in and out"
 headline = "Load them and keep your own"
 picture = "altium-changes"
 picture_text = "The window that lists what changed in Altium and what changed here, with a button to load the changes and keep your own"
-about = "When the Altium files behind your design change, CopperCraft lists what changed. You can load the changes and keep your own, unless both sides changed the same thing."
+about = "When the Altium files behind your design change, CopperCraft lists what changed. You can load the changes and keep your own, unless both sides changed the same thing. Your changes stay in the CopperCraft project; saving over the Altium files is not available yet."
 
 [[release.item]]
 title = "More of your work goes back to Altium"

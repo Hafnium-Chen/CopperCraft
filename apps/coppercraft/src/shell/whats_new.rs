@@ -13,6 +13,8 @@ use egui::{Align2, Color32, FontId, Frame, Key, Label, Margin, Modifiers, Rect, 
 const FEW: usize = 3;
 /// A picture is this many times as wide as it is high.
 const SHAPE: f32 = 2.5;
+/// The corners of its frame.
+const ROUND: f32 = 8.0;
 
 macro_rules! pictures {
     ($($name:literal),*) => { [$(($name, include_bytes!(concat!("../../assets/whats-new/", $name, ".png")) as &[u8])),*] };
@@ -204,13 +206,19 @@ impl Shell {
     }
 }
 
-/// A step: its picture from edge to edge, the title and the full text.
+/// A step: its picture in a frame, the title and the full text.
 fn headline(ui: &mut Ui, item: &Item, picture: Option<&TextureHandle>) {
     let t = solidcraft_theme::Tokens::get();
     let w = ui.available_width();
     if let (Some(p), Some((_, about))) = (picture, &item.picture) {
         ui.spacing_mut().item_spacing.y = 0.0;
-        ui.add(egui::Image::new((p.id(), vec2(w, w / SHAPE))).alt_text(about));
+        // Smaller than the window and in a frame: a picture of a window is not one to click in.
+        let (band, _) = ui.allocate_exact_size(vec2(w, w / SHAPE), Sense::hover());
+        let r = Rect::from_center_size(band.center(), band.size() * 0.9);
+        ui.painter().rect_filled(band, 0.0, t.file_background);
+        ui.put(r, egui::Image::new((p.id(), r.size())).corner_radius(ROUND).alt_text(about));
+        ui.painter().rect_stroke(r, ROUND, Stroke::new(1.0, t.text_dim), egui::StrokeKind::Outside);
+        ui.advance_cursor_after_rect(band);
     }
     Frame::NONE.inner_margin(Margin { left: 28, right: 28, top: 16, bottom: 12 }).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
