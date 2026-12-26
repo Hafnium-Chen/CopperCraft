@@ -776,53 +776,37 @@ mod tests {
         assert!(own != ViewportId::ROOT && out.viewport_output[&own].commands.contains(&ViewportCommand::Focus));
     }
 
+    /// #1121: going to 3D and back leaves the panels as they were, with View Configuration in
+    /// front, docked or floating, and with the board in a window of its own.
     #[test]
-    fn explore_windows() {
-        for place in ["one", "tile", "apart"] {
-            for case in ["plain", "selected", "select-in-3d", "tool", "tool-esc", "errors", "click2d", "own-below"] {
-                let mut rig = if place == "apart" { Rig::apart("xp") } else { Rig::new("xp") };
-                if place == "tile" { rig.shell.dispatch("window.tile_vertically"); }
-                rig.shell.work_in(&rig.ctx, rig.board);
-                let f = |rig: &mut Rig, n: usize| for _ in 0..n { rig.shell.auto_panels(); rig.main(vec![]); rig.shell.v3_poll(); std::thread::sleep(std::time::Duration::from_millis(2)); };
-                f(&mut rig, 3);
-                for (p, to) in [("properties", "messages"), ("components", "messages"), ("manufacturer_part_search", "messages"), ("view_configuration", "messages"), ("agents", "messages")] {
-                    let id = format!("view.panel.{p}");
-                    rig.shell.show_panel(&id);
-                    f(&mut rig, 2);
-                    if case != "own-below" { rig.shell.docking.as_mut().unwrap().join_for_test(&id, &format!("view.panel.{to}")); }
-                    f(&mut rig, 2);
-                }
-                if case == "selected" { let id = rig.board_part("R1").or(rig.board_part("D1")).unwrap().0; rig.shell.session.run("edit.select", json!({"items": [{"board": 0, "id": id}]})).map(|_| ()).unwrap_or_else(|e| eprintln!("sel {e}")); f(&mut rig, 3); }
-                if case == "errors" { rig.shell.dispatch("pcb.tools.design_rule_check"); f(&mut rig, 5); }
-                rig.shell.show_panel("view.panel.view_configuration");
-                f(&mut rig, 3);
-                let mut was = rig.shell.panel_state();
-                eprintln!("== {place} {case}: {:?} | open {:?} sel {}", was.1, was.2, rig.shell.session.selection.len());
-                for key in [Key::Num3, Key::Num2, Key::Num3, Key::Num2] {
-                    rig.shell.auto_panels();
-                    let e = press(key, Modifiers::NONE);
-                    if place == "apart" { rig.other(e) } else { rig.main(e) }
-                    f(&mut rig, 25);
-                    let now = rig.shell.panel_state();
-                    let (l, fr, op) = (now.0 == was.0, now.1 == was.1, now.2 == was.2);
-                    eprintln!("  {} 3d {} tool {} sel {} layout {l} fronts {fr} open {op}{}", key.name(), rig.shell.v3_shows(rig.board), rig.shell.tool.name(), rig.shell.session.selection.len(), if fr && op { String::new() } else { format!(" CHANGED {:?} {:?}", now.1, now.2) });
-                    was = now;
-                    if case == "select-in-3d" && key == Key::Num3 {
-                        let id = rig.board_part("R1").or(rig.board_part("D1")).unwrap().0;
-                        rig.shell.session.selection = vec![Sel::Board { board: 0, id }]; f(&mut rig, 3);
-                        eprintln!("   selected: {:?}", rig.shell.panel_state().1);
-                        rig.shell.show_panel("view.panel.view_configuration"); f(&mut rig, 3); was = rig.shell.panel_state();
-                    }
-                    if case.starts_with("tool") && key == Key::Num2 {
-                        rig.shell.tool = tools::Tool::Via; f(&mut rig, 3);
-                        eprintln!("   tool: {:?}", rig.shell.panel_state().1);
-                        rig.shell.show_panel("view.panel.view_configuration"); f(&mut rig, 3);
-                        if case == "tool-esc" { rig.shell.cancel(); rig.shell.cancel(); f(&mut rig, 3); eprintln!("   esc: {:?}", rig.shell.panel_state().1); }
-                        was = rig.shell.panel_state();
-                    }
-                }
-                rig.shell.v3_reset();
+    fn three_d_and_back_keeps_the_panels() {
+        for (float, apart) in [(false, false), (true, false), (false, true)] {
+            let mut rig = if apart { Rig::apart("vc") } else { Rig::new("vc") };
+            rig.shell.work_in(&rig.ctx, rig.board);
+            rig.shell.show_panel("view.panel.view_configuration");
+            let settle = |rig: &mut Rig| for _ in 0..25 {
+                rig.shell.auto_panels();
+                rig.main(vec![]);
+                rig.shell.v3_poll();
+            };
+            settle(&mut rig);
+            if float {
+                rig.shell.docking.as_mut().unwrap().float_for_test("view.panel.view_configuration");
+                settle(&mut rig);
             }
+            let was = rig.shell.panel_state();
+            assert!(was.1.iter().any(|p| p == "view.panel.view_configuration"), "in front: {:?}", was.1);
+            for (key, in_3d) in [(Key::Num3, true), (Key::Num2, false), (Key::Num3, true), (Key::Num2, false)] {
+                // Pressed and let go: a key still down counts as repeating.
+                for pressed in [true, false] {
+                    let event = vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }];
+                    if apart { rig.other(event) } else { rig.main(event) }
+                }
+                settle(&mut rig);
+                assert_eq!(rig.shell.v3_shows(rig.board), in_3d, "float {float} apart {apart}");
+                assert_eq!(rig.shell.panel_state(), was, "float {float} apart {apart}: {}", key.name());
+            }
+            rig.shell.v3_reset();
         }
     }
 }

@@ -21,8 +21,6 @@ mod inset;
 mod picture;
 mod place;
 mod roll;
-#[cfg(test)]
-mod panels_test;
 pub(super) use inset::Inset;
 use picture::{Draw, Picture, mouse, ray};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

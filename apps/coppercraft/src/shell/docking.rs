@@ -970,13 +970,6 @@ impl Shell {
 }
 #[cfg(test)]
 impl Docking {
-    pub(super) fn join_for_test(&mut self, panel: &str, other: &str) {
-        let (id, other) = (instance(panel).unwrap(), instance(other).unwrap());
-        let s = self.runtime.layout().layout().containing(&other).unwrap();
-        if s.tabs.contains(&id) { return; }
-        let destination = Destination::JoinTab { section: s.id.clone(), index: s.tabs.len() };
-        self.apply(&Models("pcb"), vec![Mutation::Move { instance: id, destination }]).unwrap();
-    }
     pub(super) fn float_for_test(&mut self, panel: &str) {
         let id = instance(panel).unwrap();
         let m = self.float_move(&id, egui::pos2(600.0, 200.0));

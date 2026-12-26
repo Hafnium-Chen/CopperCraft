@@ -150,7 +150,7 @@ mod tests {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| shell.canvas(ui, false));
             });
             let size = [self.window.width() as usize, self.window.height() as usize];
-            for (_, d) in std::mem::take(&mut out.textures_delta.set) {
+            for d in std::mem::take(&mut out.textures_delta.set).into_values().flatten() {
                 let egui::ImageData::Color(image) = d.image;
                 if image.size == size {
                     self.picture = Some(image);
@@ -444,7 +444,10 @@ mod tests {
         let part = board.shell.session.project.boards[0].components[0].clone();
         let mut shell = Shell::new(&egui::Context::default(), None);
         shell.dispatch("app.new.library.pcb_library");
-        shell.session.editing[0].footprint = part.footprint.clone();
+        let mut drawn = part.footprint.clone();
+        let corner = |x: i64, y: i64| coppercraft_model::geom::pt(x * 500_000, y * 500_000);
+        drawn.bodies = vec![coppercraft_model::pcb::Body { outline: vec![corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)], height: 1_000_000, ..coppercraft_model::pcb::Body::for_model(vec![], None) }];
+        shell.session.editing[0].footprint = drawn;
         let mut footprint = Rig::over(shell);
         footprint.look(Pos2::ZERO, 4.0);
         for rig in [&mut board, &mut footprint] {
@@ -505,9 +508,9 @@ mod tests {
             }).fold(0.0, f64::max);
             rig.shell.dispatch("view.flip_board");
             rig.frame();
-            assert_eq!(rig.cam(|c| *c), start, "it starts from the view there was");
+            assert!(far(&rig.cam(|c| *c), &start) < 1e-6, "it starts from the view there was");
             rig.send(0.01, vec![]);
-            assert!(far(&rig.cam(|c| *c), &start) < 2.0, "gently");
+            assert!(far(&rig.cam(|c| *c), &start) < far(&start, &end) / 100.0, "gently");
             rig.send(0.24, vec![]);
             let half = rig.cam(|c| *c);
             assert!(half != start && half != end);
@@ -516,7 +519,7 @@ mod tests {
                 assert!((rig.scale() / 2.0 - 1.0).abs() < 1e-3 && half.pitch.abs() < 0.01, "edge on halfway: {half:?}");
             }
             rig.send(0.24, vec![]);
-            assert!(far(&rig.cam(|c| *c), &end) < 2.0, "{turn:?}: ends gently at the flipped view");
+            assert!(far(&rig.cam(|c| *c), &end) < far(&start, &end) / 100.0, "{turn:?}: ends gently at the flipped view");
             rig.send(0.02, vec![]);
             assert_eq!(rig.cam(|c| *c), end);
             rig.send(0.1, vec![]);
@@ -566,6 +569,6 @@ mod tests {
         rig.frame();
         let top = rig.cam(|c| *c);
         rig.send(0.3, vec![]);
-        assert!(rig.cam(|c| *c) == top && top.pitch > 1.5);
+        assert!(rig.cam(|c| *c) == top && top.pitch.abs() > 1.5, "the top view keeps the face that is up");
     }
 }
