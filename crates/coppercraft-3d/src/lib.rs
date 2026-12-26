@@ -15,7 +15,7 @@ use std::sync::Arc;
 pub use cad_mesh::Mesh;
 pub use cad_values::Vec3;
 use coppercraft_model::pcb;
-pub use solidcraft_viewport::{Camera, Rgb, Scene, SceneMesh, StandardView};
+pub use solidcraft_viewport::{Camera, Rgb, Scene, SceneMesh, StandardView, ease_in_out};
 use solidcraft_viewport::vec::Bounds;
 
 pub use bodies::{Body3d, ModelRef, ModelStatus, Models, NoModels, Source, Xf};
@@ -526,6 +526,13 @@ pub fn highlighted(b: &Board3d, sel: &[usize]) -> Board3d {
             p.color = Rgb(mix(p.color.0, 120), mix(p.color.1, 200), mix(p.color.2, 255));
         }
     }
+    out
+}
+
+/// The board without its parts: the 3D view with 3D Bodies off. Meshes are shared.
+pub fn without_bodies(b: &Board3d) -> Board3d {
+    let mut out = b.clone();
+    out.pieces.retain(|p| !matches!(p.what, What::Body(_)));
     out
 }
 
