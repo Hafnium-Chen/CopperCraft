@@ -81,7 +81,7 @@ impl Shell {
             ("No DRC Errors Detected", counted(c.report.evaluated.len(), "rule"))
         };
         let mut open = false;
-        egui::Area::new(Id::new("clean-check")).order(Order::Foreground).pivot(Align2::CENTER_CENTER).fixed_pos(work.center()).show(ctx, |ui| {
+        egui::Area::new(Id::unique("clean-check")).order(Order::Foreground).fade_in(false).pivot(Align2::CENTER_CENTER).fixed_pos(work.center()).show(ctx, |ui| {
             let t = solidcraft_theme::Tokens::get();
             dialog::frame().inner_margin(20).show(ui, |ui| {
                 ui.set_width(240.0);
