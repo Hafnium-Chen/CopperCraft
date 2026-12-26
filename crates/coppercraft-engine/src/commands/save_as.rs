@@ -118,6 +118,7 @@ pub(super) fn save_to(s: &mut crate::Session, path: &Path) -> crate::Result<(Pat
     use coppercraft_model::file;
     let refuse = |e: file::Error| Error::Refused(e.to_string());
     let dest = file::destination(&s.project, path).map_err(refuse)?;
+    s.keep_ids();
     if replaces(s, &dest) {
         s.way = None;
         let written = file::save_replacing(&s.project, path).map_err(refuse)?;
@@ -126,6 +127,7 @@ pub(super) fn save_to(s: &mut crate::Session, path: &Path) -> crate::Result<(Pat
     }
     let before = (s.project.clone(), s.undo.clone(), s.redo.clone());
     let renamed = s.make_way(&dest);
+    s.keep_ids();
     let saved = match file::save_own(&s.project, path, &s.trash) {
         Ok(saved) => saved,
         Err(e) => {
@@ -169,9 +171,10 @@ pub(super) fn over(s: &crate::Session, dest: &Path) -> Option<crate::Fate> {
 pub(super) fn tell(out: &mut serde_json::Value, fate: Option<crate::Fate>) {
     let Some(fate) = fate else { return };
     if !fate.kept.is_empty() && let Some(warnings) = out["warnings"].as_array_mut() {
-        warnings.push(json!(format!("{} stayed in the project: added on disk since it was opened here. Open the project again to see it", fate.kept.join(", "))));
+        let why = if fate.unsure { "it is not in what is open here" } else { "added on disk since it was opened here" };
+        warnings.push(json!(format!("{} stayed in the project: {why}. Open the project again to see it", fate.kept.join(", "))));
     }
-    if let Some(project) = &fate.project && let Some(warnings) = out["warnings"].as_array_mut() {
+    if !fate.unsure && let Some(project) = &fate.project && let Some(warnings) = out["warnings"].as_array_mut() {
         warnings.push(json!(format!("{project} itself had changed on disk too (its {}), and now has what is open here", crate::Fate::PROJECT_HOLDS)));
     }
     for (key, files) in [("replaced", fate.project.into_iter().chain(fate.replaced).collect()), ("trashed", fate.trashed), ("taken_out", fate.out), ("kept", fate.kept)] {
@@ -191,7 +194,14 @@ pub(super) fn check_disk(s: &crate::Session, dest: &Path, overwrite: bool) -> cr
     if changed.is_empty() {
         return Ok(());
     }
-    let fate = s.fate_on_disk().text();
+    let fate = s.fate_on_disk();
+    if fate.unsure {
+        return Err(Error::Refused(format!(
+            "nothing was saved: {} If nobody else worked on this project since, pass \"overwrite\": true to project.save. If somebody may have, save this one elsewhere with project.save_as and compare the two, or open the project again with project.open to go on from its files (the recovered work is lost). A save with \"overwrite\": true {}. It is asked once",
+            crate::Fate::UNSURE, fate.text()
+        )));
+    }
+    let fate = fate.text();
     let also = if fate.is_empty() { String::new() } else { format!(". That {fate}") };
     Err(Error::Refused(format!(
         "nothing was saved: {} changed on disk since this project was opened, by another program or git, and saving would undo that. Open the project again with project.open to take those changes (edits made here since the last save are lost), save this one elsewhere with project.save_as, or pass \"overwrite\": true to project.save to keep what is open here{also}",
