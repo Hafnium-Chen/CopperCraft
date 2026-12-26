@@ -149,6 +149,29 @@ fn repouring_what_changed_agrees_with_repouring_all() {
     assert!(mm2(&b, i) < 60.0);
 }
 
+/// Inside a pour of its own net the number decides, as nothing is taken from it: poured first, it
+/// would have no copper to join yet and go as dead. Two of no net are not one net.
+#[test]
+fn an_inner_pour_of_the_same_net_goes_by_its_number() {
+    let mut b = plain();
+    let o = add(&mut b, TOP, 1, [0.0, 0.0, 10.0, 8.0], 0);
+    let i = add(&mut b, TOP, 1, [2.5, 2.0, 7.5, 6.0], 1);
+    for (id, width) in [(o, 1.0), (i, 0.1)] {
+        edit(&mut b, id, |p| (p.remove_islands, p.settings.min_width) = (true, Some(mm(width))));
+    }
+    track(&mut b, TOP, Some(NetId(1)), pt(mm(1.0), mm(1.0)), pt(mm(2.0), mm(1.0)), mm(0.2));
+    // A channel 0.5 mm wide, which only the inner pour can fill.
+    for y in [3.546, 4.754] {
+        track(&mut b, TOP, Some(NetId(2)), pt(mm(3.2), mm(y)), pt(mm(6.8), mm(y)), mm(0.2));
+    }
+    repour_all(&mut b).unwrap();
+    assert!(mm2(&b, i) > 10.0 && inside(stored(&b, i), pt(mm(5.0), mm(4.15))), "{}", mm2(&b, i));
+    assert_eq!((pour_ids(&b), enclosed(&b).len()), (vec![o, i], 0));
+    settled(&b);
+    [o, i].iter().for_each(|id| edit(&mut b, *id, |p| p.net = None));
+    assert_eq!((pour_ids(&b), enclosed(&b)), (vec![i, o], [(i, vec![o])].into()));
+}
+
 /// On an internal plane the smaller pour takes its area by itself: the order stays by number.
 #[test]
 fn a_split_of_a_plane_is_not_moved() {

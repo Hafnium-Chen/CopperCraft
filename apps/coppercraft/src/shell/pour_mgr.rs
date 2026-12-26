@@ -23,7 +23,7 @@ pub struct Row {
     pub state: String,
     /// The pours above it that cover all of it, in words.
     blocked: Option<String>,
-    /// The pours it lies wholly inside, in words.
+    /// The pours of other nets it lies wholly inside, in words.
     inside: Option<String>,
     islands: u64,
     area: f64,
@@ -153,7 +153,7 @@ impl Shell {
                     ui.label("No polygon pours on this board. Place one with Place > Polygon Pour.");
                     return;
                 }
-                ui.weak("Pours fill from the top of the list down: where two overlap, the higher one takes the copper. A pour inside another always fills before it. Drag a row by its handle to change the order, then repour.");
+                ui.weak("Pours fill from the top of the list down: where two overlap, the higher one takes the copper. A pour inside one of another net always fills before it. Drag a row by its handle to change the order, then repour.");
                 ui.add_space(4.0);
                 let mut handles: Vec<egui::Rect> = vec![];
                 let grid = egui::Grid::new("pour_grid").striped(true).num_columns(9).spacing(vec2(12.0, 4.0)).show(ui, |ui| {

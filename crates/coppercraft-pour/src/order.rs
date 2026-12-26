@@ -51,7 +51,7 @@ fn numbered(board: &Board) -> Vec<usize> {
 }
 
 /// The item indexes of the board's pours in the order they fill, which every reader of the pour
-/// order goes by: [`numbered`], but a pour that lies inside others (see [`around`]) comes just
+/// order goes by: [`numbered`], but a pour that lies inside others of other nets (see [`around`]) comes just
 /// before the first of them.
 pub(crate) fn sequence(board: &Board) -> Vec<usize> {
     let all = numbered(board);
@@ -77,8 +77,9 @@ pub(crate) fn sequence(board: &Board) -> Vec<usize> {
 /// A pour on a layer: its item index, drawn outline and box.
 type Drawn<'a> = (usize, &'a [Point], Bounds);
 
-/// The pours of `all` that each one lies wholly inside, on its layer, by their drawn outlines: a
-/// repour never changes it. Of two with one outline neither is inside the other. Internal planes
+/// The pours of `all` of other nets that each one lies wholly inside, on its layer, by their drawn
+/// outlines: a repour never changes it. A pour of its own net takes nothing from it, and filled
+/// before that one it could have no copper to join. Two of no net do block each other. Of two with one outline neither is inside the other. Internal planes
 /// are left out: there the smaller pour takes its area whatever the order.
 fn around(board: &Board, all: &[usize]) -> BTreeMap<usize, Vec<usize>> {
     let layers = Copper::of(board);
@@ -88,11 +89,15 @@ fn around(board: &Board, all: &[usize]) -> BTreeMap<usize, Vec<usize>> {
             by_layer.entry(l).or_default().push((i, &p.outline, geo::bounds(geo::polygon(std::slice::from_ref(&p.outline)).iter().flatten())));
         }
     }
+    let net = |i: usize| match &board.items[i].kind {
+        Kind::Pour(p) => p.net.or(board.items[i].net),
+        _ => None,
+    };
     let shape = |o: &[Point]| geo::union(&geo::polygon(&[o.to_vec()]));
     let mut out: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for pours in by_layer.values() {
         for (i, inner, small) in pours {
-            for (o, outer, _) in pours.iter().filter(|(o, _, b)| o != i && b.has(small.lo) && b.has(small.hi)) {
+            for (o, outer, _) in pours.iter().filter(|(o, _, b)| o != i && (net(*i).is_none() || net(*i) != net(*o)) && b.has(small.lo) && b.has(small.hi)) {
                 // A corner outside says no at once, before any cutting.
                 if !inner.iter().all(|q| coppercraft_model::outline::near(outer, *q, 20_000)) {
                     continue;
@@ -107,7 +112,7 @@ fn around(board: &Board, all: &[usize]) -> BTreeMap<usize, Vec<usize>> {
     out
 }
 
-/// The pours that lie inside others on their layer, each with those around it in pour order: it
+/// The pours that lie inside others of other nets on their layer, each with those around it in pour order: it
 /// fills before them whatever their order numbers.
 pub fn enclosed(board: &Board) -> BTreeMap<Id, Vec<Id>> {
     around(board, &sequence(board)).into_iter().map(|(i, by)| (board.items[i].id, by.into_iter().map(|o| board.items[o].id).collect())).collect()

@@ -50,7 +50,7 @@ pub fn listing(b: &pcb::Board) -> Vec<Value> {
     on.chain(b.shelved.iter().filter_map(|it| row(it, "shelved"))).collect()
 }
 
-cmd!(PCB_POUR_LIST, "pcb.pour.list", "Polygon Pours", "List the board's polygon pours in pour order (lower pours are poured first, and later ones keep clear of their copper), each with `id`, `name`, `net`, `layer`, `order`, `state` (\"poured\", \"out of date\", \"empty\" or \"shelved\"), `islands` and `area_mm2`, and `blocked_by` (the ids of the pours above it that cover all of it) on one that can never fill: pcb.pour.unblock fixes that. A pour drawn wholly inside others on its layer is poured before them whatever its `order`, and lists them in `inside`. Shelved pours come last.", edits: false, effect: Reads,
+cmd!(PCB_POUR_LIST, "pcb.pour.list", "Polygon Pours", "List the board's polygon pours in pour order (lower pours are poured first, and later ones keep clear of their copper), each with `id`, `name`, `net`, `layer`, `order`, `state` (\"poured\", \"out of date\", \"empty\" or \"shelved\"), `islands` and `area_mm2`, and `blocked_by` (the ids of the pours above it that cover all of it) on one that can never fill: pcb.pour.unblock fixes that. A pour drawn wholly inside others of other nets on its layer is poured before them whatever its `order`, and lists them in `inside`. Shelved pours come last.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -60,7 +60,7 @@ cmd!(PCB_POUR_LIST, "pcb.pour.list", "Polygon Pours", "List the board's polygon 
         Ok(json!({"pours": listing(b)}))
     });
 
-cmd!(PCB_POUR_REORDER, "pcb.pour.reorder", "Set Pour Order", "Set the pour order: `ids` lists every pour on the board (not the shelved ones) once, first poured first. Where pours overlap, the earlier one takes the copper and later ones keep clear of it. A pour drawn wholly inside another on its layer is always poured before it: `notes` says so where `ids` asks for the other way round. Nothing is repoured: `stale_pours` lists the pours the new order put out of date, for pcb.pour.repour. pcb.pour.smallest_first works out an order.", edits: true,
+cmd!(PCB_POUR_REORDER, "pcb.pour.reorder", "Set Pour Order", "Set the pour order: `ids` lists every pour on the board (not the shelved ones) once, first poured first. Where pours overlap, the earlier one takes the copper and later ones keep clear of it. A pour drawn wholly inside one of another net on its layer is always poured before it: `notes` says so where `ids` asks for the other way round. Nothing is repoured: `stale_pours` lists the pours the new order put out of date, for pcb.pour.repour. pcb.pour.smallest_first works out an order.", edits: true,
     example: json!({"board": 0, "ids": [51, 50]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -487,6 +487,13 @@ mod tests {
         assert_eq!((&r["order"], r.get("notes")), (&json!([p, v, g]), None), "{r}");
         repour(&mut s);
         assert!(area(&list(&mut s), "VIN") > 99.0);
+        // Inside a pour of its own net the order asked for is the one it gets, with nothing to say.
+        let own = pour(&mut s, "GND", "top", [5, 20], 5, 5);
+        for ids in [[p, v, g, own], [own, p, v, g]] {
+            let r = s.run("pcb.pour.reorder", json!({"board": 0, "ids": ids})).unwrap();
+            assert_eq!((&r["order"], r.get("notes")), (&json!(ids), None), "{r}");
+            assert!(list(&mut s).iter().all(|x| x["id"] != json!(own) || x.get("inside").is_none()));
+        }
     }
 
     /// A smallest island leaves out smaller pieces; 0 keeps them all, and a size that is no size is refused.
