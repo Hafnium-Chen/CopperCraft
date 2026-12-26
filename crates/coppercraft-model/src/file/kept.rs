@@ -1,7 +1,7 @@
 //! The sheets and boards that somebody else added to the `.ccprj` since this session read it: a
 //! save keeps them there, with their files and the models and pictures they show.
 
-use super::{DocRef, LogoRef, ModelRef, Previous, dir_of, listed_in, locate, parse_board, parse_sheet, removed::Left};
+use super::{DocRef, LogoRef, ModelRef, Previous, dir_of, listed_in, locate, parse_board, parse_sheet, removed::Left, seen::{Seen, older}};
 use crate::{Id, Project};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -92,25 +92,44 @@ impl Keeps {
     }
 }
 
+/// Whether some of `now` is among `ours` as it is, or there is nothing in it.
+fn share<'a, T: PartialEq + 'a>(now: impl ExactSizeIterator<Item = &'a T>, mut ours: impl Iterator<Item = &'a T>) -> bool {
+    let now: Vec<&T> = now.collect();
+    now.is_empty() || ours.any(|o| now.contains(&o))
+}
+
 /// The documents of the `.ccprj` at `header` that `project`, autosaved at `at`, had too, for an
-/// autosave that does not say: those with its id and name, unless they hold something else since.
-/// A wrong no makes a copy, and a wrong yes would lose somebody's work.
-/// Known gap: a new one that both gave the same id and name, theirs saved before `at`, counts as shared.
-pub fn shared_with(project: &Project, header: &Path, at: Option<SystemTime>) -> BTreeSet<Entry> {
+/// autosave that does not say: those with an id it has, unless they were saved since and hold
+/// something else. A wrong no makes a copy, and a wrong yes would lose somebody's work.
+/// Known gap: what somebody else saved before `at` cannot be told from what `project` was made
+/// from. But one with an id it has not is not its own, nor is one of another name that shares
+/// nothing with the one here, which else is that one before it was renamed.
+fn shared_with(project: &Project, header: &Path, at: Option<SystemTime>) -> BTreeSet<Entry> {
     let dir = dir_of(header);
     let had = |e: &Entry| {
         let file = dir.join(super::relative(&e.rel).ok()?);
         let text = std::fs::read_to_string(&file).ok()?;
-        let older = || file.metadata().and_then(|m| m.modified()).ok().zip(at).is_some_and(|(saved, at)| saved <= at);
-        Some(if e.sheet {
+        let (same, ours) = if e.sheet {
             let (now, ours) = (parse_sheet(&text, &e.rel).ok()?, project.sheets.iter().find(|s| s.id == e.id)?);
-            now.name == ours.name && (now == **ours || older())
+            (now == **ours, now.name == ours.name || share(now.items.iter(), ours.items.iter()))
         } else {
             let (now, ours) = (parse_board(&text, &e.rel).ok()?, project.boards.iter().find(|b| b.id == e.id)?);
-            now.name == ours.name && (now == **ours || older())
-        })
+            let items = now.items.is_empty() || share(now.items.iter(), ours.items.iter());
+            (now == **ours, now.name == ours.name || items && share(now.components.iter(), ours.components.iter()))
+        };
+        Some(same || ours && older(&file, at))
     };
     super::read_previous(header).order.into_iter().filter(|e| had(e) == Some(true)).collect()
+}
+
+/// What the session that autosaved `project` to `autosave` knew of the project at `header`, when
+/// it left no word of that: its documents there, and the files, of which those saved since changed.
+pub fn guess_known(project: &Project, header: &Path, autosave: &Path) -> (BTreeSet<Entry>, Seen) {
+    let at = autosave.metadata().and_then(|m| m.modified()).ok();
+    let (docs, dir) = (shared_with(project, header, at), dir_of(header));
+    let theirs: Vec<PathBuf> = super::read_previous(header).order.iter().filter(|e| !docs.contains(e)).filter_map(|e| Some(dir.join(super::relative(&e.rel).ok()?))).filter(|f| f.exists()).collect();
+    let seen = Seen::since(header, at, !theirs.is_empty(), autosave).without(&theirs);
+    (docs, seen)
 }
 
 /// What a save of `project` to `path`, its own file, keeps of others' work.

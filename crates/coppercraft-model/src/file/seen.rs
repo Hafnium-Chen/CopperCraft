@@ -1,9 +1,12 @@
 //! What a project's files held when it was read or last saved, so a save can tell that another
 //! program, or git, has changed them since.
 
-use super::own_files;
+use super::{dir_of, kept::Entry, own_files};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// The files of one project and a hash of what each held.
 #[derive(Debug, Clone, Default)]
@@ -11,6 +14,36 @@ pub struct Seen {
     files: Vec<(PathBuf, u64)>,
     /// The `.ccprj` and what it held itself.
     project: Option<(PathBuf, String)>,
+}
+
+/// What a session knew of its project's files, for one that goes on with its work after a crash.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Known {
+    /// The documents it had, or had read.
+    pub docs: BTreeSet<Entry>,
+    /// The hash of the `.ccprj` as it last read or wrote it, and what that held itself.
+    header: u64,
+    own: Option<String>,
+    /// The hash of each sheet and board, by its path from the project folder.
+    files: BTreeMap<String, u64>,
+}
+
+impl Known {
+    /// What a session that knows `docs` and saw `seen` of the project at `header` leaves; None
+    /// when it saw nothing there.
+    pub fn new(docs: BTreeSet<Entry>, seen: &Seen, header: &Path) -> Option<Known> {
+        let dir = dir_of(header);
+        let ((first, hash), rest) = seen.files.split_first()?;
+        let files = rest.iter().map(|(f, h)| Some((f.strip_prefix(&dir).ok()?.to_str()?.to_string(), *h))).collect::<Option<_>>()?;
+        (first == header).then(|| Known { docs, header: *hash, own: seen.project.as_ref().map(|p| p.1.clone()), files })
+    }
+
+    /// What it saw of the project, which is at `header` now.
+    pub fn seen(&self, header: &Path) -> Seen {
+        let dir = dir_of(header);
+        let docs = self.files.iter().map(|(rel, h)| (dir.join(rel), *h));
+        Seen { files: std::iter::once((header.to_path_buf(), self.header)).chain(docs).collect(), project: self.own.clone().map(|own| (header.to_path_buf(), own)) }
+    }
 }
 
 /// What the `.ccprj` at `path` holds itself: all but the lists of documents, models and pictures
@@ -38,8 +71,9 @@ fn own_content(path: &Path) -> Option<String> {
 /// How much of a file is read at once: a board can be 50 MB, and need not all be in memory again.
 const PIECE: u64 = 1 << 18;
 
-/// A hash of what the file holds. Every save reads the whole project with it, so it must be fast;
-/// it is never written down, so it need not stay the same between versions.
+/// A hash of what the file holds. Every save reads the whole project with it, so it must be fast.
+/// An autosave keeps it: one that another version of the program hashes otherwise is a file that
+/// changed, so a question too many and never one too few.
 pub(super) fn hash(path: &Path) -> Option<u64> {
     use std::hash::{BuildHasher, Hasher};
     let mut file = std::fs::File::open(path).ok()?;
@@ -50,6 +84,11 @@ pub(super) fn hash(path: &Path) -> Option<u64> {
         piece.clear();
     }
     Some(h.finish())
+}
+
+/// Whether `file` was last written before `at`: no when either is not known, or both are the same.
+pub(super) fn older(file: &Path, at: Option<SystemTime>) -> bool {
+    file.metadata().and_then(|m| m.modified()).ok().zip(at).is_some_and(|(saved, at)| saved < at)
 }
 
 impl Seen {
@@ -66,10 +105,21 @@ impl Seen {
         self
     }
 
-    /// The `.ccprj` lists what this session never read: it counts as changed.
-    pub fn outdated(mut self) -> Seen {
-        self.files.iter_mut().take(1).for_each(|(_, h)| *h = !*h);
-        self
+    /// The project at `path` for a session that left no word of it, only when it was last heard of:
+    /// a file saved since has changed. `listed`: so has the `.ccprj`, which lists what it never read.
+    /// `own` is the `.ccprj` it wrote itself last.
+    pub fn since(path: &Path, at: Option<SystemTime>, listed: bool, own: &Path) -> Seen {
+        let mut seen = Seen::now(path);
+        for (n, (file, hash)) in seen.files.iter_mut().enumerate() {
+            let changed = !older(file, at);
+            if changed || n == 0 && listed {
+                *hash = !*hash;
+            }
+            if n == 0 && changed && let (Some(project), Some(own)) = (&mut seen.project, own_content(own)) {
+                project.1 = own;
+            }
+        }
+        seen
     }
 
     /// The files that hold something else now. One that is gone has nothing left to lose.

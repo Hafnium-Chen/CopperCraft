@@ -505,7 +505,7 @@ fn ask(ctx: &egui::Context, title: &str, text: &str, buttons: &[(&str, Choice)])
 
 /// The question about an autosave of the project called `name`.
 fn offer_text(name: &str, p: &autosave::Pending) -> String {
-    let older = if p.older_than_files { " It is older than the saved files: recovering it replaces the newer work in them at the next save." } else { "" };
+    let older = if p.older_than_files { " The files were saved elsewhere since, by another window or git: if you recover it, the next save asks before it replaces them." } else { "" };
     format!("{name} has work from {} that was autosaved but never saved, probably because CopperCraft closed unexpectedly{}.{older} Recover it, or discard it and keep the files as they are?", ago(p.saved_at), with_parts(&p.parts))
 }
 
@@ -703,11 +703,13 @@ mod tests {
             text.iter().map(|t| t.0.as_str()).collect::<Vec<_>>().join(" ")
         };
         let text = asked();
-        assert!(text.contains("never saved") && !text.contains("older than the saved files"), "{text}");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(&file, std::fs::read(&file).unwrap()).unwrap();
+        assert!(text.contains("never saved") && !text.contains("saved elsewhere since"), "{text}");
+        let mut other = coppercraft_engine::session();
+        for (command, params) in [("project.open", serde_json::json!({"path": file})), ("sch.sheet.add", serde_json::json!({"name": "Theirs"})), ("project.save", serde_json::json!({}))] {
+            other.run(command, params).unwrap();
+        }
         let text = asked();
-        assert!(text.contains("older than the saved files"), "{text}");
+        assert!(text.contains("saved elsewhere since"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

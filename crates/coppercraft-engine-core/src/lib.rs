@@ -275,15 +275,13 @@ impl Session {
         self.ids_saved = self.ids_saved.max(self.project.next_id);
     }
 
-    /// The project just opened with [`Session::replace`] is one that knew only `known` of the
-    /// documents on disk. The others are somebody else's: the next save keeps them, and asks first.
-    pub fn knew(&mut self, known: std::collections::BTreeSet<coppercraft_model::file::Entry>) {
-        let Some((path, header)) = self.path.clone().and_then(|p| Some((p.clone(), coppercraft_model::file::locate(&p).ok()?))) else { return };
+    /// The project just opened with [`Session::replace`] goes on from a session that knew only
+    /// `known` of the documents on disk, and had `seen` the files: the next save asks about what
+    /// that one would have.
+    pub fn knew(&mut self, known: std::collections::BTreeSet<coppercraft_model::file::Entry>, seen: coppercraft_model::file::Seen) {
+        let Some(header) = self.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()) else { return };
         self.project.left.knew(&header, known);
-        self.see_disk();
-        if !coppercraft_model::file::kept_files(&self.project, &path).is_empty() {
-            self.on_disk = std::mem::take(&mut self.on_disk).outdated();
-        }
+        self.on_disk = seen;
     }
 
     /// The names of the project's files that something else changed since: a save would undo that.

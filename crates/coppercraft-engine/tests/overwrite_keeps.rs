@@ -407,6 +407,7 @@ fn recovering_alone_makes_no_copies() {
         std::fs::write(&file, std::fs::read_to_string(&file).unwrap().replace("Main.ccsch", "sub/Core.ccsch")).unwrap();
         let mut a = open(&file);
         part(&mut a, 0, "R2");
+        later();
         if !old {
             run(&mut a, "sch.sheet.remove", json!({"sheet": 1}));
         }
@@ -423,6 +424,252 @@ fn recovering_alone_makes_no_copies() {
         assert!(dir.join("sub/Core.ccsch").exists() && !dir.join("Main.ccsch").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// File times are in steps of some milliseconds: what comes after this is later.
+fn later() {
+    std::thread::sleep(std::time::Duration::from_millis(20));
+}
+
+/// What a save would ask about: the files that changed, and what becomes of them.
+fn asks(s: &Session) -> (Vec<String>, String) {
+    let mut changed = s.changed_on_disk();
+    changed.sort();
+    let fate = if changed.is_empty() { String::new() } else { s.fate_on_disk().text() };
+    (changed, fate)
+}
+
+type Work = fn(&mut Session);
+
+/// What somebody else may do to a project with the sheets Main and Two.
+const THEIRS: [(&str, Work); 5] = [
+    ("changed", |b| part(b, 0, "R1")),
+    ("variant", |b| { run(b, "project.variant.add", json!({"name": "V"})); }),
+    ("removed", |b| { run(b, "sch.sheet.remove", json!({"sheet": "Two"})); }),
+    ("renamed", |b| { run(b, "sch.sheet.set", json!({"sheet": 1, "name": "Zwei"})); }),
+    ("added", |b| add(b, "Theirs")),
+];
+
+/// [`two`] with a sheet Two as well.
+fn two_sheets(dir: &Path) -> (Session, Session, PathBuf) {
+    let (mut a, _, file) = two(dir);
+    run(&mut a, "sch.sheet.add", json!({"name": "Two"}));
+    run(&mut a, "project.save", json!({}));
+    later();
+    (open(&file), open(&file), file)
+}
+
+/// A save after a recovery asks about what a save without the crash would have, by the same names,
+/// also when they saved before the last autosave, and after a second crash.
+#[test]
+fn a_save_after_a_recovery_asks_as_without_the_crash() {
+    for (what, theirs) in THEIRS {
+        for before in [false, true] {
+            let dir = temp("recover-asks");
+            let (mut a, mut b, file) = two_sheets(&dir);
+            part(&mut a, 0, "R2");
+            theirs(&mut b);
+            if before {
+                run(&mut b, "project.save", json!({}));
+                later();
+            }
+            let alive = a.clone();
+            crash(a);
+            later();
+            if !before {
+                run(&mut b, "project.save", json!({}));
+            }
+            let held = on_disk(&dir);
+            let want = asks(&alive);
+            assert!(!want.0.is_empty(), "the case under test");
+            let mut c = coppercraft_engine::session();
+            let opened = run(&mut c, "project.open", json!({"path": file}));
+            assert_eq!(opened["recovery"]["older_than_files"], json!(true), "{what}, before the autosave: {before}");
+            run(&mut c, "project.recover", json!({}));
+            assert_eq!(asks(&c), want, "{what}, before the autosave: {before}");
+            part(&mut c, 0, "R3");
+            crash(c);
+            let mut d = recover(&file);
+            assert_eq!(asks(&d), want, "{what}, before the autosave: {before}, twice");
+            d.run("project.save", json!({})).unwrap_err();
+            assert_eq!(on_disk(&dir), held, "a refused save writes nothing");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// An autosave that does not say what the files held, or says it in no way that can be read: a
+/// file saved after it has changed.
+#[test]
+fn a_recovery_that_knows_nothing_asks_about_newer_files() {
+    for (what, theirs) in THEIRS {
+        for note in [None, Some(""), Some("{"), Some("[]"), Some("null"), Some("{\"x\":1}")] {
+            let dir = temp("recover-unknown");
+            let (mut a, mut b, file) = two_sheets(&dir);
+            part(&mut a, 0, "R2");
+            let known = crash(a).with_file_name("known.json");
+            match note {
+                Some(text) => std::fs::write(&known, text).unwrap(),
+                None => std::fs::remove_file(&known).unwrap(),
+            }
+            later();
+            theirs(&mut b);
+            run(&mut b, "project.save", json!({}));
+            let held = on_disk(&dir);
+            let mut c = recover(&file);
+            let e = c.run("project.save", json!({})).unwrap_err().to_string();
+            assert!(e.contains("p.ccprj") || what == "changed" && e.contains("Main.ccsch"), "{what} {note:?}: {e}");
+            assert_eq!(on_disk(&dir), held);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// A 0.2.0 autosave, and an older file whose sheet has the id of one here but another name: ours
+/// renamed when they share something, and else somebody else's, which stays.
+#[test]
+fn an_older_file_of_another_name_is_ours_only_when_it_shares_something() {
+    let dir = temp("recover-other-name");
+    let (mut a, mut b, file) = two(&dir);
+    for (s, name, r) in [(&mut a, "Mine", "R2"), (&mut b, "Theirs", "R1")] {
+        add(s, name);
+        part(s, 1, r);
+    }
+    run(&mut b, "pcb.place.via", json!({"board": 1, "at": [0, 0], "diameter": 600_000, "hole": 300_000}));
+    assert_eq!(ids_of(&a), ids_of(&b), "the case under test");
+    run(&mut b, "project.save", json!({}));
+    later();
+    as_0_2_0(&crash(a));
+    let mut c = recover(&file);
+    save_recovered(&mut c, &[dir.join("Theirs.ccsch"), dir.join("Theirs.ccpcb")]);
+
+    // An item of Mine still has the id of one of Theirs. Opening gives it a new one, and until a
+    // save writes that, a 0.2.0 autosave shares nothing with the file and asks (a question too many).
+    let mine = || std::fs::read(dir.join("Mine.ccsch")).unwrap();
+    let (was, mut b) = (mine(), open(&file));
+    run(&mut b, "project.save", json!({}));
+    assert_ne!(mine(), was, "the new ids");
+    for (sheet, name) in [("Theirs", "New"), ("Mine", "Newer")] {
+        let sheet = b.project.sheets.iter().position(|s| s.name == sheet).unwrap();
+        run(&mut b, "sch.sheet.set", json!({"sheet": sheet, "name": name}));
+        part(&mut b, sheet, if name == "New" { "R7" } else { "R8" });
+    }
+    let want = sheets(&b);
+    later();
+    as_0_2_0(&crash(b));
+    let r = run(&mut recover(&file), "project.save", json!({}));
+    assert_eq!((&r["kept"], sheets(&open(&file))), (&Value::Null, want));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With nobody else at work a save after a recovery never asks: whatever was done, with a note of
+/// the files or none, after one crash or two, and wherever the autosave got its time from.
+#[test]
+fn a_recovery_alone_never_asks() {
+    let mine: [(&str, Work); 4] = [
+        ("changed", |a| part(a, 0, "R2")),
+        ("renamed", |a| { run(a, "sch.sheet.set", json!({"sheet": 0, "name": "Power"})); part(a, 0, "R2") }),
+        ("added", |a| add(a, "Mine")),
+        ("removed", |a| { run(a, "sch.sheet.remove", json!({"sheet": "Two"})); }),
+    ];
+    for (what, work) in mine {
+        // An old autosave does not tell a sheet removed here from one that somebody added.
+        for old in [false, true].into_iter().filter(|old| !old || what != "removed") {
+            for moved in [None, Some(false), Some(true)].into_iter().filter(|m| !old || m.is_none()) {
+                let dir = temp("recover-nobody");
+                let (mut a, _, file) = two_sheets(&dir);
+                work(&mut a);
+                let want = (sheets(&a), boards(&a));
+                let autosave = crash(a);
+                if old {
+                    as_0_2_0(&autosave);
+                }
+                if let Some(ahead) = moved {
+                    let (now, day) = (std::time::SystemTime::now(), std::time::Duration::from_secs(86400));
+                    for f in std::fs::read_dir(autosave.parent().unwrap()).unwrap().flatten() {
+                        std::fs::File::options().write(true).open(f.path()).unwrap().set_modified(if ahead { now + day } else { now - day }).unwrap();
+                    }
+                }
+                let mut c = coppercraft_engine::session();
+                let opened = run(&mut c, "project.open", json!({"path": file}));
+                assert!(opened["recovery"].is_object() && opened["recovery"].get("older_than_files").is_none(), "{opened}");
+                run(&mut c, "project.recover", json!({}));
+                assert_eq!(asks(&c).0, Vec::<String>::new(), "{what}, 0.2.0: {old}, moved: {moved:?}");
+                crash(c);
+                let mut d = recover(&file);
+                let r = run(&mut d, "project.save", json!({}));
+                assert_eq!(r["kept"], Value::Null, "{r}");
+                let now = open(&file);
+                assert_eq!((sheets(&now), boards(&now)), want, "{what}, 0.2.0: {old}, moved: {moved:?}");
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+}
+
+/// Three sessions work, save, crash and recover in any order: one that recovered asks what the one
+/// that crashed would have, each time.
+#[test]
+fn random_recoveries_ask_as_without_the_crash() {
+    let runs: u64 = std::env::var("RECOVER_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(25);
+    let first: u64 = std::env::var("RECOVER_SEED").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+    let (mut recovered, mut asked) = (0, 0);
+    for seed in first..first + runs {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 1;
+        let mut r = |n: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 20) % n };
+        let dir = temp("recover-random");
+        let (a, b, file) = two_sheets(&dir);
+        let mut all = [a, b, open(&file)];
+        // What each would ask had it never crashed.
+        let mut alive: [Option<Session>; 3] = [None, None, None];
+        let mut log = vec![];
+        for n in 0..20 {
+            let w = r(3) as usize;
+            let s = &mut all[w];
+            let many = s.project.sheets.len() > 1;
+            let what = r(12);
+            log.push((w, what));
+            match what {
+                0 | 1 => part(s, 0, &format!("R{n}")),
+                2 => add(s, &format!("S{n}")),
+                3 => { run(s, "project.variant.add", json!({"name": format!("V{n}")})); }
+                4 if many => { run(s, "sch.sheet.remove", json!({"sheet": 1})); }
+                5 if many => { run(s, "sch.sheet.set", json!({"sheet": 1, "name": format!("N{n}")})); }
+                6..=8 if s.dirty => {
+                    let twin = alive[w].take().unwrap_or_else(|| s.clone());
+                    crash(s.clone());
+                    let mut c = coppercraft_engine::session();
+                    let opened = run(&mut c, "project.open", json!({"path": file}));
+                    if opened["recovery"].is_null() {
+                        // Somebody saved the same: there is nothing to get back.
+                        *s = c;
+                        continue;
+                    }
+                    run(&mut c, "project.recover", json!({}));
+                    (*s, alive[w]) = (c, Some(twin));
+                    recovered += 1;
+                }
+                _ => {
+                    let before = on_disk(&dir);
+                    let (changed, _) = asks(s);
+                    let refused = s.run("project.save", json!({})).is_err();
+                    assert_eq!(refused, !changed.is_empty(), "seed {seed}: {log:?}");
+                    if refused {
+                        asked += 1;
+                        assert_eq!(on_disk(&dir), before, "seed {seed}: {log:?}");
+                        run(s, "project.save", json!({"overwrite": true}));
+                    }
+                    alive[w] = None;
+                }
+            }
+            for (s, twin) in all.iter().zip(&alive).filter_map(|(s, t)| Some((s, t.as_ref()?))) {
+                assert_eq!(asks(s).0, asks(twin).0, "seed {seed}: {log:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    println!("seeds {first} to {}: {recovered} recoveries, {asked} saves asked", first + runs - 1);
+    assert!(recovered > 0 && asked > 0);
 }
 
 /// Add a sheet and a board called `name`.

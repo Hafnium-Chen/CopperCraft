@@ -9,7 +9,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PROJECT_RECOVER]
 }
 
-cmd!(PROJECT_RECOVER, "project.recover", "Recover Autosave", "Get back unsaved work after a crash: open the autosave of the project at `path` (default: the open project; with none open, what a project that was never saved left behind) with its changes marked unsaved, so the next save keeps them. That save also keeps the sheets and boards that somebody else added to the files meanwhile, and asks first. Symbols and footprints that were open with unsaved edits open again (`parts`), still unsaved: part.save keeps each. Parts open from another project are closed without saving; `parts_closed` lists them. With `\"discard\": true` the autosave is thrown away instead. `recovery` in the result is another autosave that still waits: run this again for it. One with `older_than_files` is from before the files were last saved: recovering it puts it in place of that newer work, which stays in the files until the next save. After project.save_as the one that waited is still of the old project: give its `path`. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+cmd!(PROJECT_RECOVER, "project.recover", "Recover Autosave", "Get back unsaved work after a crash: open the autosave of the project at `path` (default: the open project; with none open, what a project that was never saved left behind) with its changes marked unsaved, so the next save keeps them. That save asks first when somebody else changed the files meanwhile, and keeps the sheets and boards they added. Symbols and footprints that were open with unsaved edits open again (`parts`), still unsaved: part.save keeps each. Parts open from another project are closed without saving; `parts_closed` lists them. With `\"discard\": true` the autosave is thrown away instead. `recovery` in the result is another autosave that still waits: run this again for it. One with `older_than_files` lacks what somebody else saved to the files meanwhile: recovering it puts it in place of that work, which stays in the files until a save with `\"overwrite\": true`. After project.save_as the one that waited is still of the old project: give its `path`. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -92,10 +92,10 @@ fn recover(s: &mut Session, autosave: &std::path::Path, path: Option<PathBuf>, o
         None
     };
     let closed = if other { super::close_parts(s) } else { vec![] };
-    let known = path.as_deref().zip(autosave.parent()).map(|(file, dir)| crate::autosave::known(&p, file, dir));
+    let known = path.as_deref().zip(autosave.parent()).and_then(|(file, dir)| crate::autosave::known(&p, file, dir));
     s.replace(p, path);
-    if let Some(known) = known {
-        s.knew(known);
+    if let Some((known, seen)) = known {
+        s.knew(known, seen);
     }
     s.restore_document_baseline(saved.as_ref());
     s.dirty = true;
