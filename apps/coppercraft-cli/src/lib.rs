@@ -18,8 +18,8 @@ const HELP: &str = "coppercraft-cli <command>
         run one command
   commands [--json]          list every command (with example params as JSON)
   netlist <project>          the schematic's nets
-  convert <x.PrjPcb|x.SchDoc|x.PcbDoc|x.kicad_pro|x.kicad_pcb> <out-dir> [--overwrite]
-        import an Altium design, or the board of a KiCad one, and write it as a .ccprj project in <out-dir>
+  convert <x.PrjPcb|x.SchDoc|x.PcbDoc|x.kicad_pro|x.kicad_pcb|x.kicad_sch> <out-dir> [--overwrite]
+        import an Altium or KiCad design and write it as a .ccprj project in <out-dir>
   lib import-kicad <symbols.kicad_sym> <footprints.pretty>... [--out <library.cclib>] [--only <name>]... [--footprint <name>]
         convert a KiCad symbol library and its footprint folders into one unverified .cclib file
         (--out defaults to ./<symbol library name>.cclib; --only picks symbols by name; --footprint forces one footprint)
@@ -209,7 +209,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             let (Some(src), Some(out)) = (args.get(1), args.get(2)) else { return Err("convert needs an Altium or KiCad file and an output folder: convert design.PrjPcb out/".into()) };
             let mut s = coppercraft_engine::session();
             let t = std::time::Instant::now();
-            let kicad = std::path::Path::new(src).extension().is_some_and(|e| e == "kicad_pro" || e == "kicad_pcb");
+            let kicad = std::path::Path::new(src).extension().is_some_and(|e| ["kicad_pro", "kicad_pcb", "kicad_sch"].iter().any(|k| e == *k));
             let r = s.run(if kicad { "project.import_kicad" } else { "project.import_altium" }, json!({"path": src})).map_err(|e| e.to_string())?;
             timing("import", t);
             std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;

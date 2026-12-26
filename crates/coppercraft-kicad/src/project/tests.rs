@@ -74,8 +74,8 @@ fn a_file_cut_short_is_refused() {
 #[test]
 fn what_is_not_a_project_is_refused_with_what_to_give() {
     refused(&[("old.pro", "")], &["KiCad 5 or older"]);
-    refused(&[("a.txt", "")], &["give a .kicad_pro or .kicad_pcb"]);
-    refused(&[("a.kicad_pro", "{}")], &["a.kicad_pcb is not there"]);
+    refused(&[("a.txt", "")], &["give its .kicad_pro, .kicad_pcb or top .kicad_sch file"]);
+    refused(&[("a.kicad_pro", "{}")], &["neither a board (a.kicad_pcb) nor a schematic (a.kicad_sch)", "put them back"]);
     let d = dir();
     assert!(import_project(&d).unwrap_err().contains("holds no .kicad_pro"));
     for n in ["a", "b"] {

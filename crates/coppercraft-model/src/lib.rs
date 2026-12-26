@@ -62,6 +62,11 @@ impl Origin {
         let file = self.file.to_ascii_lowercase();
         file.ends_with(".schdoc") || file.ends_with(".pcbdoc")
     }
+
+    /// Whether the file is a KiCad sheet or board.
+    pub fn is_kicad(&self) -> bool {
+        self.file.ends_with(".kicad_sch") || self.file.ends_with(".kicad_pcb")
+    }
 }
 
 /// A name and value, in the order the source had them.

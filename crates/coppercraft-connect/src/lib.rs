@@ -327,6 +327,8 @@ fn no_symbols_but(project: &Project, port: fn(&Kind) -> bool) -> bool {
 pub fn altium_scope(project: &Project) -> NetScope {
     match net_scope(project) {
         NetScope::Automatic if no_symbols_but(project, |k| matches!(k, Kind::Port(_))) => NetScope::Global,
+        // Altium has no such choice; this one joins sheets the same way.
+        NetScope::KiCad => NetScope::Hierarchical,
         scope => scope,
     }
 }

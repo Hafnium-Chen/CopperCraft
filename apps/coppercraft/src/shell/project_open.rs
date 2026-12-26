@@ -11,7 +11,7 @@ use std::path::Path;
 pub(super) type Read = Result<(Session, Value), String>;
 
 /// The files a KiCad project is opened by.
-pub(super) const KICAD: [&str; 2] = ["kicad_pro", "kicad_pcb"];
+pub(super) const KICAD: [&str; 3] = ["kicad_pro", "kicad_pcb", "kicad_sch"];
 
 /// The command that imports this file and its title, for the files of other tools.
 fn importer(path: &Path) -> Option<(&'static str, &'static str)> {

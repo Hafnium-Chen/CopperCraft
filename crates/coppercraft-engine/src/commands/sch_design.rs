@@ -104,8 +104,15 @@ cmd!(GENERATE_NETLIST, "sch.design.generate_netlist", "Generate Netlist", "Make 
 /// A library part for every distinct library reference on the sheets.
 fn sheet_parts(s: &Session) -> Vec<coppercraft_parts::Part> {
     let mut out: Vec<coppercraft_parts::Part> = vec![];
+    // KiCad has one symbol for every resistor: with several footprints it is a part for each.
+    let named = |c: &sch::Component| c.footprints.first().cloned().unwrap_or_default();
+    let mut lands: std::collections::BTreeMap<&str, std::collections::BTreeSet<String>> = Default::default();
     for (_, c) in s.project.sch_components() {
-        if out.iter().any(|p| p.id == c.lib_ref) { continue }
+        lands.entry(&c.lib_ref).or_default().insert(named(c));
+    }
+    for (_, c) in s.project.sch_components() {
+        let id = if s.library.get(&c.lib_ref).is_none() && lands[c.lib_ref.as_str()].len() > 1 { [c.lib_ref.clone(), named(c)].into_iter().filter(|n| !n.is_empty()).collect::<Vec<_>>().join("-") } else { c.lib_ref.clone() };
+        if out.iter().any(|p| p.id == id) { continue }
         let mut units: Vec<&sch::Component> = s.project.sch_components().map(|(_, k)| k).filter(|k| k.lib_ref == c.lib_ref && k.designator == c.designator).collect();
         units.sort_by_key(|k| k.part);
         let symbols: Vec<sch::Symbol> = units.iter().map(|k| k.symbol.clone()).collect();
@@ -118,7 +125,7 @@ fn sheet_parts(s: &Session) -> Vec<coppercraft_parts::Part> {
                 let fp = s.project.boards.iter().flat_map(|b| &b.components).find(|k| names.contains(&k.designator)).map(|k| k.footprint.clone()).unwrap_or_default();
                 let prefix: String = c.designator.chars().take_while(|ch| ch.is_ascii_alphabetic()).collect();
                 coppercraft_parts::Part {
-                    id: c.lib_ref.clone(), mpn: coppercraft_model::param(&c.params, "MPN").unwrap_or("").into(), manufacturer: coppercraft_model::param(&c.params, "Manufacturer").unwrap_or("").into(),
+                    id, mpn: coppercraft_model::param(&c.params, "MPN").unwrap_or("").into(), manufacturer: coppercraft_model::param(&c.params, "Manufacturer").unwrap_or("").into(),
                     description: c.description.clone(), prefix, params: c.params.iter().filter(|p| ["Value", "Tolerance", "Datasheet"].iter().any(|n| p.name.eq_ignore_ascii_case(n))).cloned().collect(),
                     symbol: symbols[0].clone(), units: if symbols.len() > 1 { symbols.clone() } else { vec![] }, footprint: fp, source: format!("made from the sheet symbol of {}", c.designator), ..Default::default()
                 }
@@ -129,7 +136,7 @@ fn sheet_parts(s: &Session) -> Vec<coppercraft_parts::Part> {
     out
 }
 
-cmd!(MAKE_LIBRARY, "sch.design.make_schematic_library", "Make Schematic Library", "Put every part used on the sheets into the project's own library (`<project>.cclib`, beside the project file), so the project carries them. A part the library already has stays as it is; one drawn differently on the sheet, or not in any library, is added as a new, unverified part (its footprint is the board's, when it is on a board). Needs a saved project. Returns the `added` ids and the `path`.", edits: false, effect: Files,
+cmd!(MAKE_LIBRARY, "sch.design.make_schematic_library", "Make Schematic Library", "Put every part used on the sheets into the project's own library (`<project>.cclib`, beside the project file), so the project carries them. A part the library already has stays as it is; one drawn differently on the sheet, or not in any library, is added as a new, unverified part (its footprint is the board's, when it is on a board); a symbol placed with several footprints is a part for each, such as `R-R_0402`. Needs a saved project. Returns the `added` ids and the `path`.", edits: false, effect: Files,
     example: json!({}),
     run: |s, _| {
         let Some(path) = s.project_lib_path() else {

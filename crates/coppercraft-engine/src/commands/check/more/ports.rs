@@ -111,7 +111,7 @@ pub(super) fn split_supplies(c: &Ctx, out: &mut Vec<ErcViolation>) {
 /// while CopperCraft still joins the power port to every other one of its name.
 fn power_scope(c: &Ctx, v: &View, ports: &[(&sch::Item, &sch::Port)], out: &mut Vec<ErcViolation>) {
     let power: Vec<(&sch::Item, &sch::PowerPort)> = v.sheet.items.iter().filter_map(|i| if let sch::Kind::PowerPort(x) = &i.kind { Some((&**i, x)) } else { None }).collect();
-    if ports.is_empty() || power.is_empty() || coppercraft_connect::net_scope(c.p) == NetScope::StrictHierarchical {
+    if ports.is_empty() || power.is_empty() || matches!(coppercraft_connect::net_scope(c.p), NetScope::StrictHierarchical | NetScope::KiCad) {
         return;
     }
     let mut next: BTreeMap<u64, Vec<u64>> = BTreeMap::new();

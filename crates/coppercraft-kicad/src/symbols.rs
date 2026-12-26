@@ -2,8 +2,9 @@
 
 use crate::sexpr::{Node, node};
 use crate::util::*;
-use coppercraft_model::geom::{Arc, Point};
+use coppercraft_model::geom::{Arc, Coord, Point};
 use coppercraft_model::sch::{Component, Justify, PinType, PowerStyle, Shape, Text};
+use coppercraft_model::sch_look::TEXT_H;
 use std::collections::HashMap;
 
 pub type PtFn<'a> = &'a dyn Fn(Point) -> (f64, f64);
@@ -189,9 +190,17 @@ pub fn kicad_special(text: &str, in_symbol: bool) -> String {
     text.to_string()
 }
 
+/// KiCad's usual text height in a schematic, where ours is `TEXT_H`.
+pub(crate) const KICAD_TEXT: Coord = 1_270_000;
+
+fn kicad_height(size: Coord) -> Coord {
+    (size as f64 * KICAD_TEXT as f64 / TEXT_H as f64).round() as Coord
+}
+
 pub fn text_node(t: &Text, pt: PtFn, seed: Option<&str>) -> Node {
     let (x, y) = pt(t.at);
-    let size = if t.size > 0 { mm(t.size) } else { 1.27 };
+    // Our size is the height of the line, and KiCad's that of its capitals.
+    let size = if t.size > 0 { mm(kicad_height(t.size)) } else { 1.27 };
     let ang = if (t.angle.rem_euclid(180.0) - 90.0).abs() < 45.0 { 90.0 } else { 0.0 };
     let mut n = node("text").str(&kicad_special(&t.text, seed.is_none()));
     if seed.is_some() {

@@ -51,6 +51,15 @@ When a piece of a split object is edited, the whole KiCad object is written: fou
 
 KiCad has more drawing layers than we have mechanical layers. The import gives each used one a free mechanical layer and lists them, and the layer keeps its KiCad name.
 
+## Nets
+
+A design from KiCad keeps KiCad's rules for nets and their names: the import sets the net scope `KiCad`. So board and schematic agree as they did in KiCad, and Update PCB finds nothing to change. Two things are ours:
+
+- A wire that ends on the side of another joins it here, and in KiCad only with a junction. The import names each such place.
+- A symbol whose only pin is a power input becomes a power port.
+
+A sheet file used several times is one sheet here, and each use keeps its own designators.
+
 ## What the model cannot hold
 
 Nothing is dropped silently.

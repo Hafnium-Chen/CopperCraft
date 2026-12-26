@@ -9,6 +9,7 @@ use super::text::{Style as TextStyle, hidden, resolved, style};
 use super::{Imported, Origins};
 use crate::import::{child_text, num, p2, stroke_of, xy_list};
 use crate::sexpr::Node;
+use crate::symbols::KICAD_TEXT;
 use coppercraft_connect::channels::{self, key_board_by_path};
 use coppercraft_connect::kicad::ALIAS_PARAM;
 use coppercraft_connect::{NetScope, SCOPE_PARAM};
@@ -24,8 +25,6 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// KiCad's usual text height, which is our default text.
-const KICAD_TEXT: Coord = 1_270_000;
 /// Half of KiCad's 100 mil grid times two: what a page's height is rounded to, so that what is on
 /// KiCad's grid is on ours.
 const GRID: Coord = 2_540_000;
