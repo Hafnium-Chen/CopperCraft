@@ -998,7 +998,7 @@ fn write_project(project: &Project, path: &Path, over: Over) -> Result<Saved, Er
     // somebody else, cannot make a save delete anything else.
     let ours = |p: &str| in_folder(p) && (has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png")));
     let is_doc = |p: &str| has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT);
-    let mut gone: Vec<&String> = prev.files.iter().filter(|old| ours(old) && !(own && is_doc(old)) && !rendered.files.contains_key(*old) && !rendered.missing.contains(*old)).collect();
+    let mut gone: Vec<&String> = prev.files.iter().filter(|old| ours(old) && !(own && is_doc(old))).filter(|old| !rendered.files.contains_key(*old) && !rendered.missing.contains(*old)).collect();
     // An old name can still be a file just written, on a disk that ignores case or how
     // Unicode spells a letter: compare the files themselves, not their names.
     let written: BTreeSet<PathBuf> = rendered.files.keys().filter_map(|k| dir.join(relative(k).ok()?).canonicalize().ok()).collect();
