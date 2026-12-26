@@ -11,7 +11,9 @@ use solidcraft_theme::Tokens;
 /// The height of a section's heading and of a box, button or row of choices in a panel.
 pub const CONTROL: f32 = 24.0;
 /// What a panel whose list fills it leaves under the list for the closed [`coming_soon`].
-pub const SOON: f32 = CONTROL + 14.0;
+pub fn soon_room() -> f32 {
+    if soon::shown() { CONTROL + 14.0 } else { 0.0 }
+}
 const CHIP: f32 = 22.0;
 /// What a field's label takes, and the least its control is left with beside it.
 const LABEL: f32 = 104.0;
@@ -391,7 +393,7 @@ fn type_in(ui: &mut Ui, at: Rect, id: Id, e: &mut Editing, right: bool) -> Optio
 pub fn height_left(ui: &Ui, least: f32) -> f32 {
     // Not from where it is on the screen: that moves as the panel scrolls.
     let above = ui.cursor().top() - ui.min_rect().top();
-    (ui.clip_rect().height() - above - SOON - 6.0).max(least)
+    (ui.clip_rect().height() - above - soon_room() - 6.0).max(least)
 }
 
 /// A panel with nothing in it: what it is for or why it is empty, and in `add` what to do about it.

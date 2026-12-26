@@ -3,7 +3,7 @@
 //! Linux keep the in-window bar. The menus follow the active document type and are rebuilt when it
 //! changes. Choosing an entry runs the same command id as the in-window menu.
 //!
-//! Items not built yet are disabled and end in " (Soon)". A direct shortcut with Cmd (Ctrl in our
+//! Items not built yet are disabled and end in " (Soon)"; a release has none. A direct shortcut with Cmd (Ctrl in our
 //! keymap) or a function key becomes the item's key equivalent; chords and single keys (P, W) stay
 //! in our keymap and are written in the title ("Wire    P, W"). Dev: `COPPERCRAFT_NATIVE_MENU=out.json`
 //! writes the menu tree both document types would get (any OS), for the test and for checking.
@@ -41,10 +41,6 @@ pub(super) fn close_swallowed() -> bool {
 
 /// Keys the system or a focused text field needs for itself.
 const RESERVED: &[&str] = &["C", "X", "V", "A", "Z", "Y", "Q", "H", "M", ","];
-
-fn built(command: &str, ctx: Context) -> bool {
-    soon::is_built_in(command, ctx) || super::file_menu::is_recent_entry(command)
-}
 
 /// The key equivalent for a command's one-stroke shortcut, such as "Cmd+Shift+S" or "F5".
 fn accelerator(keys: &Keys, command: &str, ctx: Context, used: &mut Vec<String>) -> Option<String> {
@@ -91,7 +87,7 @@ fn item(node: &Node, path: &str, keys: &Keys, ctx: Context, used: &mut Vec<Strin
         return m;
     }
     let Some(c) = node.command.as_deref() else { return Item::heading(label) };
-    let ok = built(c, ctx);
+    let ok = soon::works(c, ctx);
     let mut it = Item::action(c, &if ok { label.to_string() } else { format!("{label} (Soon)") }, "").on(ok);
     if let Some(a) = accelerator(keys, c, ctx, used).filter(|_| ok) {
         it.shortcut = a;
@@ -389,9 +385,9 @@ mod tests {
             assert_eq!(got.len(), want.len());
             for ((id, label, enabled), (cmd, text)) in got.iter().zip(&want) {
                 assert_eq!(id, cmd);
-                assert_eq!(*enabled, built(cmd, ctx), "{cmd}");
+                assert_eq!(*enabled, soon::works(cmd, ctx), "{cmd}");
                 assert!(label.starts_with(text.as_str()), "{label} vs {text}");
-                assert_eq!(label.contains(" (Soon)"), !built(cmd, ctx), "{label}");
+                assert_eq!(label.contains(" (Soon)"), !soon::works(cmd, ctx), "{label}");
             }
             assert_eq!(d["app"][0]["shortcut"], "Cmd+,");
             assert_eq!(d["quit"]["id"], "app.exit");
@@ -420,6 +416,46 @@ mod tests {
         let ticks = out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Path(p) if p.points.len() == 3)).count();
         let soon = super::super::popout::fake::text(&out.shapes).iter().filter(|t| t.0 == "Soon").count();
         assert_eq!((ticks, soon), (1, 2));
+    }
+
+    /// View > Panels of a release, in the native menu and in the window: every built panel, no other.
+    #[test]
+    fn a_release_lists_only_the_built_panels() {
+        let panels = |shell: &Shell, set| {
+            let mut rows = vec![];
+            flat(dump(&shell.native_bar(set))["menus"].as_array().unwrap(), &mut rows);
+            let native: Vec<_> = rows.into_iter().map(|r| r.0).filter(|id| id.starts_with("view.panel.")).collect();
+            let menu = shell.menus_of(set).iter().flat_map(|m| &m.children).find(|n| n.label == "Panels").unwrap();
+            let ctx = egui::Context::default();
+            let mut out = ctx.run_ui(Default::default(), |ui| super::super::show_entries(ui, &menu.children, &mut None, &shell.keys, set.context(), &[]));
+            out.textures_delta.clear();
+            let window: Vec<_> = super::super::popout::fake::text(&out.shapes).into_iter().map(|t| t.0).collect();
+            (native, window)
+        };
+        let sets = [MenuSet::Schematic, MenuSet::Pcb, MenuSet::SchLib, MenuSet::PcbLib];
+        let dev = Shell::new(&egui::Context::default(), None);
+        let all = sets.map(|set| panels(&dev, set));
+        let _view = soon::release_view::set();
+        let release = Shell::new(&egui::Context::default(), None);
+        for (set, (mut native, window)) in sets.into_iter().zip(all) {
+            let unbuilt = ["Snippets", "To-Do", "Soon"];
+            assert!(unbuilt.iter().all(|u| window.iter().any(|t| t == u)), "{set:?}: {window:?}");
+            native.retain(|id| id != "view.panel.snippets" && id != "view.panel.todo");
+            let (kept, window) = panels(&release, set);
+            assert_eq!(kept, native, "{set:?}");
+            assert!(window.len() >= kept.len() && !unbuilt.iter().any(|u| window.iter().any(|t| t == u)), "{set:?}: {window:?}");
+        }
+    }
+
+    #[test]
+    fn a_release_has_no_soon_in_the_native_menu() {
+        let _view = soon::release_view::set();
+        let s = Shell::new(&egui::Context::default(), None);
+        for (menus, ctx) in [(&s.ui.sch_menus, Context::Schematic), (&s.ui.pcb_menus, Context::Pcb), (&s.ui.schlib_menus, Context::Schematic), (&s.ui.pcblib_menus, Context::Pcb)] {
+            let mut items = vec![];
+            flat(dump(&bar(menus, &s.keys, ctx))["menus"].as_array().unwrap(), &mut items);
+            assert!(items.len() > 50 && items.iter().all(|(_, label, on)| *on && !label.contains("Soon")), "{items:?}");
+        }
     }
 
     #[test]

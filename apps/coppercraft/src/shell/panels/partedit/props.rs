@@ -123,6 +123,7 @@ impl Shell {
                 MORE => ("More details", coppercraft_model::param(&part.params, "Value").unwrap_or_default().to_string(), dim),
                 USED => ("Where it is used", String::new(), dim),
                 GRID => ("Grid", grid_text(symbol).into(), dim),
+                _ if soon_count(kind) == 0 => continue,
                 _ => ("Coming soon", soon_count(kind).to_string(), dim),
             };
             if rows::fold_in(ui, title, (if open[i] { "" } else { &summary }, colour), open[i]).clicked() {

@@ -3,7 +3,11 @@
 //!
 //! Format: two spaces of indent per level; a line is `Label  command.id  key=value...` with
 //! fields split on two or more spaces; a line with children has no command; `---` separates;
-//! `#` starts a comment.
+//! `#` starts a comment. A release leaves out what is not built ([`Ui::leave_out_soon`]).
+
+use super::soon;
+use coppercraft_keymap::Context;
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Node {
@@ -22,7 +26,6 @@ impl Node {
     }
 
     /// Every command under this node, depth first.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn commands<'a>(&'a self, out: &mut Vec<&'a str>) {
         if let Some(c) = &self.command {
             out.push(c);
@@ -123,6 +126,28 @@ pub struct Ui {
     /// The Active Bar of Board Planning Mode (shell/planning.rs).
     pub plan_bar: Vec<Node>,
     pub panels: Vec<Node>,
+    /// The commands [`Ui::leave_out_soon`] took out, so their shortcuts can go too.
+    left_out: HashSet<String>,
+}
+
+/// Take what is not built in the editor `ctx` out of `nodes`, then the groups and separators left with nothing to hold.
+fn prune(nodes: &mut Vec<Node>, ctx: Context) {
+    nodes.retain_mut(|n| {
+        let group = !n.children.is_empty();
+        prune(&mut n.children, ctx);
+        if group { !n.children.is_empty() } else { n.command.as_deref().is_none_or(|c| soon::is_built_in(c, ctx)) }
+    });
+    let mut last = true;
+    nodes.retain(|n| {
+        let keep = !(n.separator && last);
+        if keep {
+            last = n.separator;
+        }
+        keep
+    });
+    if nodes.last().is_some_and(|n| n.separator) {
+        nodes.pop();
+    }
 }
 
 impl Ui {
@@ -142,14 +167,31 @@ impl Ui {
             pcb_bar: p("activebar/pcb.txt", include_str!("../../ui/activebar/pcb.txt")),
             plan_bar: p("activebar/planning.txt", include_str!("../../ui/activebar/planning.txt")),
             panels,
+            left_out: HashSet::new(),
         }
+    }
+
+    /// The release's view: only what is built.
+    pub fn leave_out_soon(&mut self) {
+        self.left_out = self.commands().into_iter().filter(|c| !soon::is_built(c)).map(str::to_string).collect();
+        for list in [&mut self.sch_menus, &mut self.schlib_menus, &mut self.sch_bar] {
+            prune(list, Context::Schematic);
+        }
+        for list in [&mut self.pcb_menus, &mut self.pcblib_menus, &mut self.pcb_bar, &mut self.plan_bar] {
+            prune(list, Context::Pcb);
+        }
+        prune(&mut self.panels, Context::Any);
+    }
+
+    /// Whether this view leaves out `command` in the editor `ctx` stands for.
+    pub fn leaves_out(&self, command: &str, ctx: Context) -> bool {
+        self.left_out.contains(command) || !self.left_out.is_empty() && soon::is_built(command) && !soon::is_built_in(command, ctx)
     }
 
     pub fn all(&self) -> impl Iterator<Item = &Node> {
         [&self.sch_menus, &self.pcb_menus, &self.schlib_menus, &self.pcblib_menus, &self.sch_bar, &self.pcb_bar, &self.plan_bar, &self.panels].into_iter().flatten()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn commands(&self) -> Vec<&str> {
         let mut out = vec![];
         for n in self.all() {

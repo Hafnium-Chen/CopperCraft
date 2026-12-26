@@ -19,7 +19,8 @@ pub struct State {
     /// The control channel agents attach to (shell/control.rs).
     pub control: super::control::State,
     /// The recent list the Recent Projects menus were last built from.
-    menu_built_from: Option<Vec<PathBuf>>,
+    /// None makes the next frame fill Recent Projects again.
+    pub(super) menu_built_from: Option<Vec<PathBuf>>,
 }
 
 const RECENT: &str = "app.recent_projects.open.";

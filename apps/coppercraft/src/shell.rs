@@ -64,6 +64,8 @@ mod props;
 mod soon;
 #[cfg(test)]
 mod dead_buttons;
+#[cfg(test)]
+mod release_view;
 pub(crate) mod dialog;
 mod popout;
 mod net_pick;
@@ -748,7 +750,11 @@ impl Shell {
             return self.show_panel("view.panel.projects");
         }
         if command.starts_with("view.panel.") {
-            return self.dock_toggle(command);
+            // Where Soon is shown, a panel that is not built opens and says what it will be for.
+            if soon::shown() || soon::is_built_in(command, self.context()) {
+                self.dock_toggle(command);
+            }
+            return;
         }
         if command == "view.workspace_panels.reset_panel_layout" {
             return self.dock_reset();
@@ -874,8 +880,10 @@ impl Shell {
             _ => {}
         }
         if !soon::is_built_in(command, self.context()) {
-            let label = self.label_of(command).unwrap_or_else(|| keys::humanize(command));
-            self.messages.push(format!("{label} is coming soon"));
+            if soon::shown() {
+                let label = self.label_of(command).unwrap_or_else(|| keys::humanize(command));
+                self.messages.push(format!("{label} is coming soon"));
+            }
             return;
         }
         match command {
@@ -1415,7 +1423,7 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
     (w.weak_bg_fill, w.bg_stroke) = (egui::Color32::TRANSPARENT, egui::Stroke::NONE);
     ui.spacing_mut().item_spacing.y = 0.0;
     let shortcut = |c: &str, path: Option<&str>| keys.column(c, context, path);
-    let built = |c: &str| soon::is_built_in(c, context) || file_menu::is_recent_entry(c);
+    let built = |c: &str| soon::works(c, context);
     let width = entries
         .iter()
         .map(|e| match &e.command {

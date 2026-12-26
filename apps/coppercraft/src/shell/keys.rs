@@ -198,13 +198,22 @@ fn with_symbol_chords(map: &Keymap) -> Keymap {
 }
 
 /// Give the menus their underlined letters and menu-path chords from `keys.base`, and rebuild `keys.map`.
+/// A release then drops what is not built from both, so the letters are the same in every build.
 pub(super) fn bind_menus(ui: &mut super::outline::Ui, keys: &mut Keys) {
     use coppercraft_keymap::Context::{Pcb, Schematic};
-    super::accel::reset(&mut ui.sch_menus);
-    super::accel::reset(&mut ui.pcb_menus);
+    if super::soon::shown() {
+        super::accel::reset(&mut ui.sch_menus);
+        super::accel::reset(&mut ui.pcb_menus);
+    } else {
+        *ui = super::outline::Ui::load();
+    }
     keys.map = keys.base.clone();
     let made = [super::accel::assign(&mut ui.sch_menus, &keys.base, Schematic), super::accel::assign(&mut ui.pcb_menus, &keys.base, Pcb)];
     keys.map.bindings.extend(made.into_iter().flatten());
+    if !super::soon::shown() {
+        ui.leave_out_soon();
+        keys.map.bindings.retain(|b| !ui.leaves_out(&b.command, b.context));
+    }
     keys.symbol = with_symbol_chords(&keys.map);
     keys.labels.clear();
     super::accel::labels(&ui.sch_menus, Schematic, &mut keys.labels);
@@ -224,6 +233,7 @@ impl Shell {
         self.keys.typed.clear();
         self.keys.pcb_tab_selection = None;
         bind_menus(&mut self.ui, &mut self.keys);
+        self.fm.menu_built_from = None;
         self.invalidate_native_menu();
     }
 

@@ -433,6 +433,9 @@ fn checks(ui: &mut Ui, bill: &Bill, picked: &mut Option<String>) {
     let t = Tokens::get();
     ui.horizontal(|ui| {
         ui.label(RichText::new("BOM Checks").strong());
+        if !super::soon::shown() {
+            return;
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let r = ui.available_rect_before_wrap();
             let wide = super::soon::pill(ui, r.right(), r.center().y);

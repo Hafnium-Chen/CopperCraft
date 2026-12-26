@@ -220,9 +220,11 @@ impl RulesEditor {
     fn tools(&mut self, ui: &mut Ui) -> Option<Action> {
         let mut act = None;
         ui.visuals_mut().override_text_color = None;
-        ui.add_enabled_ui(false, |ui| dialog::button(ui, "Rule Wizard")).inner.on_disabled_hover_text("Coming soon: answer a few questions to make a rule");
-        let (r, _) = ui.allocate_exact_size(vec2(36.0, 16.0), egui::Sense::hover());
-        super::soon::pill(ui, r.right(), r.center().y);
+        if super::soon::shown() {
+            ui.add_enabled_ui(false, |ui| dialog::button(ui, "Rule Wizard")).inner.on_disabled_hover_text("Coming soon: answer a few questions to make a rule");
+            let (r, _) = ui.allocate_exact_size(vec2(36.0, 16.0), egui::Sense::hover());
+            super::soon::pill(ui, r.right(), r.center().y);
+        }
         let kind = self.sel_kind();
         if ui.add_enabled_ui(kind.is_some(), |ui| dialog::button(ui, "Priorities")).inner.on_hover_text("List the rules of this kind in the order they win").clicked()
             && let Some(kind) = kind
