@@ -64,7 +64,23 @@ class ThirdParty(unittest.TestCase):
         self.assertEqual(third_party.plain("<head><title>x</title></head><h1>Notices</h1>\n<p>a &lt;b&gt;\n \n\n<pre>c\n  d</pre>"), "Notices\na <b>\n\nc\n  d")
 
     def test_our_fonts_have_their_licences(self):
-        self.assertEqual(len([name for name, _ in third_party.fonts() if name.endswith("font")]), 4)
+        self.assertEqual({name for name, _ in third_party.fonts([third_party.ROOT / "crates", third_party.ROOT / "apps"])},
+                         {f"The {name} font" for name in ("Inter", "JetBrainsMono", "LiberationSans", "LiberationSerif")})
+
+    def test_each_font_of_a_crate_needs_its_own_licence(self):
+        # The names in egui's epaint_default_fonts, where a licence for one font must not count for another.
+        p = self.package("fonts", {"LICENSE": "The crate" + LONG, "fonts/Hack-Regular.ttf": "", "fonts/Hack-Regular.txt": "Bitstream Vera" + LONG,
+                                   "fonts/emoji-icon-font.ttf": "", "fonts/emoji-icon-font-mit-license.txt": "Emoji" + LONG, "fonts/NotoEmoji-Regular.ttf": "",
+                                   "fonts/OFL.txt": "Noto" + LONG, "fonts/Ubuntu-Light.ttf": "", "fonts/UFL.txt": "Ubuntu" + LONG, "tests/demo.ttf": ""})
+        text = third_party.notices([p], third_party.fonts([self.dir / "fonts"]))
+        self.assertIn("The Hack font\n" + "-" * 80 + "\nBitstream Vera and", text)
+        for font in "emoji-icon-font", "NotoEmoji", "Ubuntu":
+            self.assertIn(f"The {font} font\n---", text)
+        for licence in "Hack-Regular.txt", "OFL.txt":
+            kept = (self.dir / "fonts/fonts" / licence).rename(self.dir / "kept")
+            with self.assertRaisesRegex(SystemExit, "has no licence beside it"):
+                third_party.fonts([self.dir / "fonts"])
+            kept.rename(self.dir / "fonts/fonts" / licence)
 
 
 if __name__ == "__main__":

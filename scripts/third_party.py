@@ -15,6 +15,10 @@ NOT_TAKEN = re.compile(r"[-_.](gpl|brand)|^third[-_]party", re.I)
 TEXT = {"", ".txt", ".md", ".mit", ".apache", ".apache2"}
 # For the few crates that ship no licence file: the standard text, from a crate that does.
 STANDARD = {"Apache-2.0": "TERMS AND CONDITIONS FOR USE, REPRODUCTION", "BSL-1.0": "Boost Software License - Version 1.0"}
+FONT = {".ttf", ".otf", ".ttc", ".woff", ".woff2"}
+STYLE = re.compile(r"-(Regular|Light|Bold|Italic|BoldItalic)$")
+# A font's licence has its name, as in Hack-Regular.txt, except these.
+FONT_LICENCE = {"NotoEmoji-Regular.ttf": "OFL.txt", "Ubuntu-Light.ttf": "UFL.txt"}
 # What the Windows installer has from Ubuntu's packages: the C runtime in the program, and the installer itself.
 WINDOWS = {"mingw-w64": "mingw-w64-x86-64-dev", "NSIS": "nsis-common"}
 MIT = """Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
@@ -108,13 +112,19 @@ def notices(packages, extra):
     return rule.join([head] + ["\n".join(texts[k][1]) + "\n" + "-" * 80 + "\n" + texts[k][0] for k in order]) + "\n"
 
 
-def fonts():
-    fonts = ROOT / "crates/coppercraft-shapes/fonts"
-    found = [(f"The {p.stem.rsplit('-', 1)[0]} font", read(p)) for p in sorted(fonts.glob("*.txt"))]
-    for font in fonts.glob("*.ttf"):
-        if not any(font.name.startswith(p.stem.rsplit("-", 1)[0]) for p in fonts.glob("*.txt")):
-            raise SystemExit(f"{font.name} has no licence beside it")
-    return found
+def fonts(folders):
+    """Each font in these folders and its licence, which must be beside it. What only tests use is not in the program."""
+    found = {}
+    for folder in folders:
+        for font in sorted(p for p in folder.rglob("*") if p.suffix.lower() in FONT):
+            if {"tests", "examples", "benches"} & set(font.relative_to(folder).parts):
+                continue
+            beside = [font.with_name(FONT_LICENCE[font.name])] if font.name in FONT_LICENCE else sorted(font.parent.glob(font.stem.rsplit("-", 1)[0] + "*.txt"))
+            if not beside or not beside[0].is_file():
+                raise SystemExit(f"{font.name} has no licence beside it")
+            for text in map(read, beside):
+                found[f"The {STYLE.sub('', font.stem)} font", text] = None
+    return list(found)
 
 
 def plain(page):
@@ -122,10 +132,11 @@ def plain(page):
     return re.sub(r"\n\s*\n\s*", "\n\n", html.unescape(re.sub(r"<(style|head)\b.*?</\1>|<[^>]+>", "", page, flags=re.S))).strip()
 
 
-def extras(targets):
+def extras(packages, targets):
     """What is in the installers and is not a crate."""
     rust = Path(subprocess.run(["rustc", "--print", "sysroot"], cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True).stdout.strip())
-    found = fonts() + [("The Rust standard library", plain(read(rust / "share/doc/rust/COPYRIGHT-library.html")))]
+    folders = [ROOT / "crates", ROOT / "apps"] + [Path(p["manifest_path"]).parent for p in packages]
+    found = fonts(folders) + [("The Rust standard library", plain(read(rust / "share/doc/rust/COPYRIGHT-library.html")))]
     if any("windows" in t for t in targets):
         found += [(name, read(Path("/usr/share/doc", package, "copyright"))) for name, package in WINDOWS.items()]
     if os.environ.get("SPARKLE_DIR"):  # the updater in the packaged Mac app
@@ -142,7 +153,7 @@ def main(folder, *targets):
         raise SystemExit("cargo named no dependencies")
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "THIRD-PARTY.txt").write_text(notices(packages, extras(targets)), encoding="utf-8")
+    (folder / "THIRD-PARTY.txt").write_text(notices(packages, extras(packages, targets)), encoding="utf-8")
     print(f"licences of {len(packages)} crates written to {folder}")
 
 
