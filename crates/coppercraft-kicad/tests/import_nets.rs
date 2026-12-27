@@ -231,10 +231,12 @@ fn two_tops(one: &Page, two: &Page) -> String {
     format!("{{\"schematic\": {{\"top_level_sheets\": [{{\"filename\": \"p.kicad_sch\", \"name\": \"First\", \"uuid\": \"{}\"}}, {{\"filename\": \"two.kicad_sch\", \"name\": \"Second\", \"uuid\": \"{}\"}}]}}}}", one.id, two.id)
 }
 
-/// Variables on two top sheets, and on a sheet that both open.
+/// Variables on two top sheets, and on a sheet that both open. The top sheets have their own page
+/// numbers: KiCad 10.0.7 and 10.0.9 do not agree on which of two keeps the same one.
 fn variables_of_tops(dir: &Path) {
     let (mut one, mut two, mut sub) = (Page::new(), Page::new(), Page::new());
     let mut uses = vec![];
+    two.number = 2;
     for (p, n) in [(&mut one, 1), (&mut two, 2)] {
         let root = format!("/{}", p.id);
         uses.push(format!("{root}/{}", p.sheet("Sub", "sub.kicad_sch", (30.0, 10.0), &fields(&[("CH", &format!("{n}ch"))]), &[])));
@@ -490,7 +492,7 @@ const CASES: [Case; 13] = [
     ("off the board", off_the_board, &[("R2.1", "Net-(R2-~-Pad1)"), ("R4.1", "Net-(R4-~-Pad1)"), ("R7.1", "Net-(R7-~-Pad1)"), ("R9.1", "Net-(A8-~-Pad2)"), ("R10.2", "/Off/X")]),
     ("several tops", several_tops, &[("R15.1", "/First/SIG"), ("R25.1", "/Second/SIG"), ("R17.1", "ALL"), ("R27.1", "ALL"), ("R31.1", "/First/Sub/X"), ("R42.2", "/Second/Sub/IN")]),
     ("variables", variables, &[("R1.1", "/SPI_CLK"), ("R2.1", "One_EN"), ("R10.1", "One_EN"), ("R3.1", "Two_EN"), ("R20.1", "Two_EN"), ("R11.1", "/One/One_L"), ("R21.1", "/Two/Two_L")]),
-    ("variables of tops", variables_of_tops, &[("R150.1", "First_EN"), ("R250.1", "Second_EN"), ("R151.1", "P/First/G"), ("R152.1", "/First/First_L"), ("R252.1", "/Second/Second_L"), ("R102.1", "1ch_SG"), ("R202.1", "2ch_SG")]),
+    ("variables of tops", variables_of_tops, &[("R150.1", "First_EN"), ("R250.1", "Second_EN"), ("R151.1", "P/First/G"), ("R152.1", "/First/First_L"), ("R252.1", "/Second/Second_L"), ("R102.1", "1ch_SG"), ("R202.1", "2ch_SG"), ("R155.1", "1_P"), ("R255.1", "2_P")]),
     ("variables of a sheet used twice", variables_twice, &[("R102.1", "7_G"), ("R202.1", "8_G"), ("R103.1", "Onech_G"), ("R203.1", "Twoch_G"), ("R182.2", "Onech_V"), ("R282.2", "Twoch_V"), ("R190.1", "/One/Onech_H"), ("R180.1", "/One/Onech_H"), ("R350.1", "Onech_DG"), ("R450.1", "Twoch_DG")]),
     ("variables of a sheet used once", variables_once, &[("R101.1", "${sheetname}_G"), ("R103.1", "Onech_G"), ("R109.1", "sub.kicad_sch_G")]),
     ("page numbers", page_numbers, &[("R100.1", "5_G"), ("R200.1", "3_G"), ("R300.1", "2_G")]),

@@ -31,7 +31,8 @@ impl Texts {
 }
 
 /// The page number KiCad gives each use: its own, or the lowest that is free where it has none or
-/// another sheet has it. Of top sheets with one number, the last by uuid keeps it.
+/// another sheet has it. Of top sheets with one number, the last by uuid
+/// keeps it, as in KiCad 10.0.7 (in 10.0.9 it is the first).
 fn pages(tree: &Tree, project: &str) -> Vec<String> {
     let own = |u: &Use| -> Option<String> {
         let page = match u.above.last() {

@@ -38,11 +38,13 @@ pub fn power(name: &str, more: &str) -> String {
 pub struct Page {
     pub id: String,
     pub body: String,
+    /// The page number it has as a top sheet.
+    pub number: u32,
 }
 
 impl Page {
     pub fn new() -> Page {
-        Page { id: uuid(), body: String::new() }
+        Page { id: uuid(), body: String::new(), number: 1 }
     }
 
     pub fn add(&mut self, text: &str) -> &mut Page {
@@ -90,7 +92,7 @@ impl Page {
     }
 
     pub fn save(&self, to: &Path, symbols: &[String]) {
-        let text = format!("(kicad_sch (version 20260306) (generator \"test\") (generator_version \"10.0\") (uuid \"{}\") (paper \"A4\")\n(lib_symbols {})\n{}(sheet_instances (path \"/\" (page \"1\"))) (embedded_fonts no))\n", self.id, symbols.join("\n"), self.body);
+        let text = format!("(kicad_sch (version 20260306) (generator \"test\") (generator_version \"10.0\") (uuid \"{}\") (paper \"A4\")\n(lib_symbols {})\n{}(sheet_instances (path \"/\" (page \"{}\"))) (embedded_fonts no))\n", self.id, symbols.join("\n"), self.body, self.number);
         std::fs::write(to, text).unwrap();
     }
 }
