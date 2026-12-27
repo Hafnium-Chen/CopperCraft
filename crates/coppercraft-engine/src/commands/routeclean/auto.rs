@@ -460,7 +460,7 @@ fn replaceable(g: &Graph, joins: &[Vec<usize>], is_new: &[bool], around: &dyn Fn
 #[cfg(test)]
 mod tests {
     use crate::Session;
-    use coppercraft_model::geom::Point;
+    use coppercraft_model::geom::{Arc, Point, pt};
     use coppercraft_model::pcb;
     use serde_json::{Value, json};
 
@@ -492,6 +492,13 @@ mod tests {
         s.run("pcb.route.interactive", json!({"from": um(pts[0]), "layer": 0, "width": "0.25mm", "to_points": pts[1..].iter().map(|p| um(*p)).collect::<Vec<_>>()})).unwrap()
     }
 
+    fn arc(s: &mut Session, centre: [i64; 2], radius: i64, start: f64, sweep: f64) {
+        let id = s.project.new_id();
+        let net = s.project.boards[0].net("N");
+        let arc = Arc { centre: pt(centre[0] * 1000, centre[1] * 1000), radius: radius * 1000, start, sweep };
+        s.project.boards[0].items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Arc { layer: pcb::Layer::Copper(0), arc, width: 250_000 } }.into());
+    }
+
     fn unrouted(s: &mut Session) -> usize {
         let r = s.run("pcb.drc", json!({})).unwrap();
         r["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "unrouted").count()
@@ -499,8 +506,21 @@ mod tests {
 
     /// The length of all the tracks, in micrometres.
     fn copper(s: &Session) -> i64 {
+        length(s, false)
+    }
+
+    /// The length of all the tracks and arcs, in micrometres.
+    fn copper_with_arcs(s: &Session) -> i64 {
+        length(s, true)
+    }
+
+    fn length(s: &Session, arcs: bool) -> i64 {
         let len = |p: Point, q: Point| p.distance(q);
-        (s.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Track { a, b, .. } = i.kind { Some(len(a, b)) } else { None }).sum::<f64>() / 1000.0).round() as i64
+        (s.project.boards[0].items.iter().filter_map(|i| match i.kind {
+            pcb::Kind::Track { a, b, .. } => Some(len(a, b)),
+            pcb::Kind::Arc { arc, .. } if arcs => Some(arc.radius as f64 * arc.sweep.abs().to_radians()),
+            _ => None,
+        }).sum::<f64>() / 1000.0).round() as i64
     }
 
     fn long(pts: &[[i64; 2]]) -> i64 {
@@ -547,6 +567,108 @@ mod tests {
         let r = route(&mut s, &round);
         assert_eq!(unrouted(&mut s), 0, "{r}");
         assert_eq!(copper(&s), 2000 + 3000 + 5000 + 7000 + long(&round), "{r}");
+    }
+
+    #[test]
+    fn a_new_route_cuts_a_rounded_bump_arc_at_its_top() {
+        let mut s = board(&[[15000, 20000], [15000, 18000]]);
+        arc(&mut s, [14000, 18000], 1000, 0.0, 180.0);
+        line(&mut s, 0, &[[13000, 18000], [10000, 12000]]);
+        let was = s.project.clone();
+        let new = [[15000, 20000], [14000, 19000]];
+        let r = route(&mut s, &new);
+        assert_eq!(unrouted(&s), 0, "{r}");
+        let arcs: Vec<_> = s.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Arc { arc, .. } = i.kind { Some(arc) } else { None }).collect();
+        assert_eq!(arcs.len(), 1, "{r}");
+        let arc = arcs[0];
+        assert!(arc.centre.distance(pt(14_000_000, 18_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        assert!((arc.radius - 1_000_000).abs() <= 1_000, "{r}: {arc:?}");
+        assert!(arc.start_point().distance(pt(14_000_000, 19_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        assert!(arc.end_point().distance(pt(13_000_000, 18_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        let rest = long(&[[13000, 18000], [10000, 12000]]);
+        let expected = long(&new) + rest + (1000.0 * std::f64::consts::FRAC_PI_2).round() as i64;
+        assert!((copper_with_arcs(&s) - expected).abs() <= 2, "{r}: {} vs {expected}", copper_with_arcs(&s));
+        s.undo();
+        assert!(s.project == was, "one undo step brings the old route back");
+    }
+
+    #[test]
+    fn a_new_route_cuts_a_rounded_bump_arc_drawn_the_other_way_at_its_top() {
+        let mut s = board(&[[15000, 20000], [15000, 18000]]);
+        arc(&mut s, [14000, 18000], 1000, 180.0, -180.0);
+        line(&mut s, 0, &[[13000, 18000], [10000, 12000]]);
+        let was = s.project.clone();
+        let new = [[15000, 20000], [14000, 19000]];
+        let r = route(&mut s, &new);
+        assert_eq!(unrouted(&s), 0, "{r}");
+        let arcs: Vec<_> = s.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Arc { arc, .. } = i.kind { Some(arc) } else { None }).collect();
+        assert_eq!(arcs.len(), 1, "{r}");
+        let arc = arcs[0];
+        assert!(arc.centre.distance(pt(14_000_000, 18_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        assert!((arc.radius - 1_000_000).abs() <= 1_000, "{r}: {arc:?}");
+        assert!(arc.start_point().distance(pt(13_000_000, 18_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        assert!(arc.end_point().distance(pt(14_000_000, 19_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        let rest = long(&[[13000, 18000], [10000, 12000]]);
+        let expected = long(&new) + rest + (1000.0 * std::f64::consts::FRAC_PI_2).round() as i64;
+        assert!((copper_with_arcs(&s) - expected).abs() <= 2, "{r}: {} vs {expected}", copper_with_arcs(&s));
+        s.undo();
+        assert!(s.project == was, "one undo step brings the old route back");
+    }
+
+    #[test]
+    fn a_new_route_to_the_corner_of_a_square_bump_leaves_no_short_piece() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+        pad(&mut s, "J", [10000, 20000]);
+        pad(&mut s, "R", [40000, 20000]);
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [um([10000, 20000]), um([40000, 20000])], "width": "0.2mm", "net": "N"})).unwrap();
+        s.run("pcb.route.tune_length", json!({"net": "N", "target": 30_200_000, "style": "accordion", "corners": "square"})).unwrap();
+        let old: Vec<u64> = s.project.boards[0].items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Track { .. })).map(|i| i.id.0).collect();
+        let r_pad = pt(40_000_000, 20_000_000);
+        let (last, corner) = s.project.boards[0].items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Track { a, b, .. } if *a == r_pad => Some((i.id.0, *b)),
+            pcb::Kind::Track { a, b, .. } if *b == r_pad => Some((i.id.0, *a)),
+            _ => None,
+        }).unwrap();
+        let at = [corner.x / 1000, corner.y / 1000];
+        let new = [[10000, 20000], [10000, 10000], [at[0], 10000], at];
+        let r = route(&mut s, &new);
+        let stayed: Vec<u64> = s.project.boards[0].items.iter().filter(|i| old.contains(&i.id.0)).map(|i| i.id.0).collect();
+        assert_eq!(stayed, vec![last], "{r}");
+        assert_eq!(unrouted(&s), 0, "{r}");
+        for i in &s.project.boards[0].items {
+            if let pcb::Kind::Track { a, b, width, .. } = i.kind {
+                assert!(a.distance(b) > width as f64, "{r}: short piece {} left", i.id.0);
+            }
+        }
+        let rest = long(&[at, [40000, 20000]]);
+        assert_eq!(copper(&s), long(&new) + rest, "{r}");
+    }
+
+    #[test]
+    fn a_new_route_keeps_an_arc_way_to_a_branch() {
+        let mut s = board(&[[15000, 20000], [15000, 18000]]);
+        arc(&mut s, [14000, 18000], 1000, 0.0, 270.0);
+        line(&mut s, 0, &[[14000, 17000], [10000, 12000]]);
+        pad(&mut s, "T", [6000, 18000]);
+        line(&mut s, 0, &[[13000, 18000], [6000, 18000]]);
+        let new = [[15000, 20000], [14000, 19000]];
+        let r = route(&mut s, &new);
+        assert_eq!(unrouted(&s), 0, "{r}");
+        let arcs: Vec<_> = s.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Arc { arc, .. } = i.kind { Some(arc) } else { None }).collect();
+        assert_eq!(arcs.len(), 1, "{r}");
+        let arc = arcs[0];
+        assert!(arc.centre.distance(pt(14_000_000, 18_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        assert!((arc.radius - 1_000_000).abs() <= 1_000, "{r}: {arc:?}");
+        assert!(arc.start_point().distance(pt(14_000_000, 19_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        assert!(arc.end_point().distance(pt(14_000_000, 17_000_000)) <= 1_000.0, "{r}: {arc:?}");
+        let (y, t) = (pt(13_000_000, 18_000_000), pt(6_000_000, 18_000_000));
+        assert!(s.project.boards[0].items.iter().any(|i| matches!(&i.kind, pcb::Kind::Track { a, b, .. } if (*a == y && *b == t) || (*a == t && *b == y))), "{r}");
+        let rest = long(&[[14000, 17000], [10000, 12000]]);
+        let branch = long(&[[13000, 18000], [6000, 18000]]);
+        let expected = long(&new) + rest + branch + (1000.0 * std::f64::consts::PI).round() as i64;
+        assert!((copper_with_arcs(&s) - expected).abs() <= 2, "{r}: {} vs {expected}", copper_with_arcs(&s));
     }
 
     #[test]
