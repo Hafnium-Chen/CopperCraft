@@ -2,7 +2,7 @@
 //! tests hold the fast code to its answers. Nothing else uses it. It takes a pad for its upright
 //! box, so it is right only where the pads are rectangles square to the board.
 
-use super::auto::{Cut, Cuts, cut_left, drop_touches, hits_arc, on_arc};
+use super::auto::{Cut, Cuts, cut_left, hits_arc, on_arc};
 use coppercraft_drc::ItemRef;
 use coppercraft_drc::world::{Shape, World};
 use coppercraft_model::geom::{Arc, Coord, Point, Rect, distance_to_segment};
@@ -442,9 +442,7 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<(BTreeSet<Id>, Cuts)> {
     let world = World::new(&work);
     let mut g = graph(&work, net);
     let mids = part_way(&work, &world, net, &mut g);
-    let mut joins = joins_of(&g, &mids);
-    let short: Vec<bool> = g.runs.iter().map(|r| r.is_short()).collect();
-    drop_touches(&mut joins, &g.edges, &short, g.nodes.len());
+    let joins = joins_of(&g, &mids);
     let is_new: Vec<bool> = g.edges.iter().map(|e| fresh.contains(&Id(e.0))).collect();
     if !closes(&g, &joins, &is_new) {
         return None;

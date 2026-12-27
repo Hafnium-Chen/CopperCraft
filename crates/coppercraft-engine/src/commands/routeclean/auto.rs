@@ -114,9 +114,7 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     let pads = Pads::of(&world);
     let mut g = graph(&work, net, &pads);
     let mids = part_way(&world, net, &mut g);
-    let mut joins = joins_of(&g, &mids);
-    let short: Vec<bool> = g.runs.iter().map(|r| r.is_short()).collect();
-    drop_touches(&mut joins, &g.edges, &short, g.nodes.len());
+    let joins = joins_of(&g, &mids);
     let is_new: Vec<bool> = g.edges.iter().map(|e| fresh.contains(&Id(e.0))).collect();
     if !closes(&g, &joins, &is_new) {
         return None;
@@ -244,22 +242,6 @@ pub(super) fn cut_left(edges: &[(u64, [usize; 2], Option<[Point; 2]>)], gone: &[
     let empty = cuts.iter().filter(|c| c.1.is_empty()).map(|c| *c.0).collect();
     cuts.retain(|id, left| whole.contains(id) && !left.is_empty());
     (cuts, empty)
-}
-
-/// Drop joins that copper touching makes on an edge at a node its own ends already reach by short pieces.
-pub(super) fn drop_touches(joins: &mut [Vec<usize>], edges: &[(u64, [usize; 2], Option<[Point; 2]>)], short: &[bool], nodes: usize) {
-    let mut parent: Vec<usize> = (0..nodes).collect();
-    for (e, (_, own, _)) in edges.iter().enumerate().filter(|(e, _)| short[*e]) {
-        let (a, b) = (find(&mut parent, own[0]), find(&mut parent, own[1]));
-        parent[a] = b;
-    }
-    for (j, (_, own, _)) in joins.iter_mut().zip(edges) {
-        let (a, b) = (find(&mut parent, own[0]), find(&mut parent, own[1]));
-        j.retain(|&m| own.contains(&m) || {
-            let r = find(&mut parent, m);
-            r != a && r != b
-        });
-    }
 }
 
 /// How far along an arc a point within a micron of it lies, from 0 at its start to 1 at its end.
