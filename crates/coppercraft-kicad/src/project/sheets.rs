@@ -1,8 +1,9 @@
 //! The sheet files of a KiCad schematic, each read once, and every place they are used in.
 
-use super::{Age, Format, read, tree};
+use super::{Age, Format, tree};
 use crate::import::child_text;
 use crate::sexpr::Node;
+use crate::util::read_text;
 use coppercraft_connect::channels::MAX_SHEETS;
 use coppercraft_model::altium_link::free_name;
 use std::collections::{BTreeMap, HashMap};
@@ -97,7 +98,7 @@ impl Tree {
             return if above.contains(&i) { Err(format!("the sheet {} opens itself, so the design would never end; delete that sheet symbol in KiCad", self.files[i].name)) } else { Ok(i) };
         }
         if above.len() >= DEEPEST {
-            return Err(format!("more than {DEEPEST} sheets stand inside each other; move some up in KiCad"));
+            return Err(format!("{}: more than {DEEPEST} sheets stand inside each other; move some up in KiCad", path.file_name().unwrap_or_default().to_string_lossy()));
         }
         let name = match plain(&path).strip_prefix(plain(dir)) {
             Ok(inside) => inside.to_string_lossy().replace('\\', "/"),
@@ -108,7 +109,7 @@ impl Tree {
                 free_name(&name, &mut self.files.iter().map(|f| f.name.to_lowercase()).chain(here).collect())
             }
         };
-        let (root, age) = tree(&read(&path)?, &name, &SCHEMATIC)?;
+        let (root, age) = tree(&read_text(&path)?, &name, &SCHEMATIC)?;
         *ages.entry(age).or_default() += 1;
         let i = self.files.len();
         let symbols: Vec<(String, String, String)> = root.find_all("sheet").map(|s| (uuid(s), sheet_name(s).to_string(), sheet_field(s, "Sheetfile", "Sheet file").to_string())).collect();
@@ -122,7 +123,13 @@ impl Tree {
                 None => folder.join(&file),
             });
             if file.is_empty() || !at.is_file() {
-                warnings.push(format!("{}: the sheet {title} opens {}, which is not there, so what is on it is missing", self.files[i].name, if file.is_empty() { "no file" } else { &file }));
+                let a_folder = !file.is_empty() && at.is_dir();
+                let (why, fix) = if a_folder {
+                    ("is a folder, not a file", "move the folder aside and save the sheet there")
+                } else {
+                    ("is not there", "put the sheet file there, or delete that sheet symbol in KiCad")
+                };
+                warnings.push(format!("{}: the sheet {title} opens {}, which {why}, so what is on it is missing; {fix}", self.files[i].name, if file.is_empty() { "no file" } else { &file }));
                 continue;
             }
             let child = self.add(dir, at, above, ages, warnings)?;
@@ -134,7 +141,7 @@ impl Tree {
 
     fn place(&mut self, here: Use) -> Result<(), String> {
         if self.uses.len() >= MAX_SHEETS {
-            return Err(format!("the repeated sheets come to more than {MAX_SHEETS} sheets; use fewer in KiCad"));
+            return Err(format!("{}: the repeated sheets come to more than {MAX_SHEETS} sheets; use fewer in KiCad", self.files[here.file].name));
         }
         let mut below = vec![];
         for s in self.files[here.file].root.find_all("sheet") {

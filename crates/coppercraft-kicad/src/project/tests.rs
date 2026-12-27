@@ -350,3 +350,99 @@ fn text_in_a_box_turns_with_it_and_is_mirrored_in_it() {
     let t = make(0, "B.SilkS", "left top mirror");
     assert!(t.at.x > mm(28.0) && t.at.y > mm(-12.5) && t.mirror, "{t:?}");
 }
+
+const MINI_BOARD: &str = "(kicad_pcb (version 20260206)\n (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal))\n (segment (start 1 1) (end 2 2) (width 0.2) (layer \"F.Cu\"))\n)\n";
+const MINI_SHEET: &str = "(kicad_sch (version 20260306) (generator \"test\") (uuid \"00000000-0000-4000-8000-000000000001\") (paper \"A4\"))\n";
+
+#[test]
+fn cut_off_files_never_panic() {
+    let d = dir();
+    let pcb = d.join("b.kicad_pcb");
+    for n in 0..=MINI_BOARD.len() {
+        std::fs::write(&pcb, &MINI_BOARD[..n]).unwrap();
+        let _ = import_project(&pcb);
+    }
+    let sch = d.join("s.kicad_sch");
+    for n in 0..=MINI_SHEET.len() {
+        std::fs::write(&sch, &MINI_SHEET[..n]).unwrap();
+        let _ = import_project(&sch);
+    }
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn byte_mutated_files_never_panic() {
+    let d = dir();
+    let pattern = b"()\\\"\xff9";
+    for (name, text) in [("b.kicad_pcb", MINI_BOARD), ("s.kicad_sch", MINI_SHEET)] {
+        let path = d.join(name);
+        let original = text.as_bytes();
+        for i in 0..original.len() {
+            let mut bytes = original.to_vec();
+            bytes[i] = pattern[i % pattern.len()];
+            std::fs::write(&path, &bytes).unwrap();
+            let _ = import_project(&path);
+        }
+    }
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn folders_and_non_utf8_files_are_refused_in_plain_words() {
+    let d = dir();
+    let pcb = d.join("b.kicad_pcb");
+    std::fs::write(&pcb, board(20_260_206, "")).unwrap();
+    std::fs::create_dir(d.join("b.kicad_pro")).unwrap();
+    let e = import_project(&pcb).unwrap_err();
+    assert!(e.contains("b.kicad_pro") && e.contains("folder") && e.contains("move"), "{e}");
+    std::fs::remove_dir(d.join("b.kicad_pro")).unwrap();
+    std::fs::write(&pcb, [0xffu8, 0xfe, 0x00]).unwrap();
+    let e = import_project(&pcb).unwrap_err();
+    assert!(e.contains("b.kicad_pcb") && e.contains("UTF-8") && e.contains("backup"), "{e}");
+    std::fs::write(&pcb, board(20_260_206, "")).unwrap();
+    std::fs::create_dir(d.join("b.kicad_dru")).unwrap();
+    let e = import_project(&pcb).unwrap_err();
+    assert!(e.contains("b.kicad_dru") && e.contains("folder"), "{e}");
+    std::fs::remove_dir(d.join("b.kicad_dru")).unwrap();
+    std::fs::create_dir(d.join("b.kicad_sch")).unwrap();
+    let r = import_project(&pcb).unwrap();
+    assert!(warned(&r, "b.kicad_sch") && warned(&r, "folder"), "{:?}", r.warnings);
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[test]
+fn absurd_text_box_margins_are_refused_not_overflowed() {
+    let body = r#"(gr_text_box "T" (start 5 5) (end 20 12) (margins 1e300 0 0 0) (angle 0) (layer "F.SilkS") (uuid "00000000-0000-4000-8000-000000000011") (effects (font (size 1 1) (thickness 0.15)) (justify left top)) (border yes) (stroke (width 0.12) (type solid)))"#;
+    let e = open(&[("b.kicad_pcb", &board(20_260_206, body))]).unwrap_err();
+    assert!(e.contains("b.kicad_pcb is damaged") && e.contains("margins") && e.contains("1e300"), "{e}");
+}
+
+#[test]
+fn absurd_project_numbers_are_refused() {
+    let pro = r#"{"net_settings":{"classes":[{"name":"Default","clearance":1e300}]}}"#;
+    let e = open(&[("b.kicad_pcb", &board(20_260_206, "")), ("b.kicad_pro", pro)]).unwrap_err();
+    assert!(e.contains("b.kicad_pro") && e.contains("number") && e.contains("too large"), "{e}");
+}
+
+#[test]
+fn older_and_absurd_drawing_sheets_are_told() {
+    let pro = r#"{"schematic":{"page_layout_descr_file":"b.kicad_wks"}}"#;
+    let old = "(kicad_wks (version 20220228) (setup (left_margin 10) (right_margin 10) (top_margin 10) (bottom_margin 10)))\n";
+    let r = open(&[("b.kicad_pcb", &board(20_260_206, "")), ("b.kicad_sch", MINI_SHEET), ("b.kicad_pro", pro), ("b.kicad_wks", old)]).unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains("b.kicad_wks") && w.contains("KiCad 7 or older") && w.contains("open it in KiCad 10, save it")), "{:?}", r.warnings);
+    let huge = "(kicad_wks (version 20231118) (setup (left_margin 1e300) (right_margin 10) (top_margin 10) (bottom_margin 10)) (line (start 0 0) (end 10 0)))\n";
+    let r = open(&[("b.kicad_pcb", &board(20_260_206, "")), ("b.kicad_sch", MINI_SHEET), ("b.kicad_pro", pro), ("b.kicad_wks", huge)]).unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains("b.kicad_wks") && w.contains("1e300") && w.contains("damaged")), "{:?}", r.warnings);
+}
+
+#[test]
+fn damaged_custom_rules_files_are_refused_or_told() {
+    let good = board(20_260_206, "");
+    let e = open(&[("b.kicad_pcb", &good), ("b.kicad_dru", "")]).unwrap_err();
+    assert!(e.contains("b.kicad_dru") && e.contains("empty") && e.contains("Custom Rules"), "{e}");
+    let e = open(&[("b.kicad_pcb", &good), ("b.kicad_dru", "(kicad_pcb (version 20260206))\n")]).unwrap_err();
+    assert!(e.contains("b.kicad_dru") && e.contains("not a KiCad custom rules file") && e.contains("Custom Rules"), "{e}");
+    let huge = "(version 1)\n(rule \"a\" (constraint clearance (min 100001mm)))\n";
+    let r = open(&[("b.kicad_pcb", &good), ("b.kicad_dru", huge)]).unwrap();
+    assert!(warned(&r, "b.kicad_dru") && warned(&r, "100001mm") && warned(&r, "Custom Rules"), "{:?}", r.warnings);
+}

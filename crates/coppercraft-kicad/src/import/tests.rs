@@ -487,3 +487,41 @@ fn a_library_file_with_an_absurd_number_is_refused_by_name() {
     assert!(e.contains("L.kicad_sym: ") && e.contains("line 2") && e.contains("inf"), "{e}");
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn folders_and_non_utf8_library_files_are_refused_in_plain_words() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-oddlib-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sym = dir.join("L.kicad_sym");
+    std::fs::create_dir(&sym).unwrap();
+    let e = import(&sym, &[], &Options::default()).unwrap_err();
+    assert!(e.contains("L.kicad_sym") && e.contains("folder") && e.contains("move"), "{e}");
+    std::fs::remove_dir(&sym).unwrap();
+    std::fs::write(&sym, [0xffu8, 0x00]).unwrap();
+    let e = import(&sym, &[], &Options::default()).unwrap_err();
+    assert!(e.contains("L.kicad_sym") && e.contains("UTF-8") && e.contains("backup"), "{e}");
+    let fp = dir.join("R.kicad_mod");
+    std::fs::create_dir(&fp).unwrap();
+    let e = read_footprint(&fp).err().unwrap();
+    assert!(e.contains("R.kicad_mod") && e.contains("folder"), "{e}");
+    std::fs::remove_dir(&fp).unwrap();
+    std::fs::write(&fp, [0xffu8, 0x00]).unwrap();
+    let e = read_footprint(&fp).err().unwrap();
+    assert!(e.contains("R.kicad_mod") && e.contains("UTF-8"), "{e}");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn older_library_files_say_to_open_and_save_in_kicad_10() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-oldlib-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sym = dir.join("L.kicad_sym");
+    std::fs::write(&sym, r#"(kicad_symbol_lib (version 20220914) (symbol "R"))"#).unwrap();
+    let e = import(&sym, &[], &Options::default()).unwrap_err();
+    assert!(e.contains("L.kicad_sym") && e.contains("KiCad 7 or older") && e.contains("open it in KiCad 10, save it"), "{e}");
+    let fp = dir.join("R.kicad_mod");
+    std::fs::write(&fp, r#"(footprint "R" (version 20221018) (layer "F.Cu"))"#).unwrap();
+    let e = read_footprint(&fp).err().unwrap();
+    assert!(e.contains("R.kicad_mod") && e.contains("KiCad 7 or older") && e.contains("open it in KiCad 10, save it"), "{e}");
+    std::fs::remove_dir_all(dir).ok();
+}
