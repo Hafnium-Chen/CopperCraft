@@ -512,7 +512,7 @@ fn corners_row(v: &mut View, k: &Kind) {
     let rows = &mut v.groups[0].rows;
     let at = rows.iter().position(|r| r.label == "Layer").map_or(rows.len(), |n| n + 1);
     rows.insert(at, Field { section: "General", label: "Corners".into(), prop: String::new(), ed: Ed::Info, now: ring.len().to_string() });
-    v.foot = "Round grip: slide the edge. Its neighbours keep their angle.\nSquare grip: move one corner.\nShift with a round grip: add a corner. Delete while holding a square one: remove it.\nCtrl: off the grid. Esc: put it back.".into();
+    v.foot = "Round grip: slide the edge. Its neighbours keep their angle.\nSquare grip: move one corner.\nShift with a round grip, or Ctrl-click an edge: add a corner. Delete while holding a square one: remove it.\nCtrl: off the grid. Esc: put it back.".into();
 }
 
 /// The pour's place among all of the board's, as Polygon Pour Manager numbers them.
