@@ -540,6 +540,26 @@ fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
 }
 
 #[test]
+fn a_font_the_last_release_lacks_raises_the_format_number() {
+    let first = |s: &str| s.lines().next().unwrap().to_string();
+    let tt = |family: &str| pcb::TextFont::TrueType { family: family.into(), bold: false, italic: false };
+    let mut p = sample();
+    let (sheet, board) = (first(&sheet_text(&p.sheets[0]).unwrap()), first(&board_text(&p.boards[0]).unwrap()));
+    for (family, newest) in [("Inter", false), ("Comic Sans MS", false), ("Roboto", true), ("orbitron", false), ("VT323", true)] {
+        p.sheets[0].system_font.face = tt(family);
+        p.boards[0].options = Some(pcb::BoardOptions { text_font: tt(family), ..Default::default() });
+        let (s, b) = (sheet_text(&p.sheets[0]).unwrap(), board_text(&p.boards[0]).unwrap());
+        assert_eq!((first(&s).contains(SHEET_FORMAT), first(&b).contains(BOARD_FORMAT)), (newest, newest), "{family}");
+        assert_eq!((parse_sheet(&s, "").unwrap(), parse_board(&b, "").unwrap()), ((*p.sheets[0]).clone(), (*p.boards[0]).clone()));
+    }
+    // Words that look like the setting are only words.
+    p.sheets[0].system_font = Default::default();
+    p.sheets[0].name = "\"family\":\"Roboto\"".into();
+    assert!(!first(&sheet_text(&p.sheets[0]).unwrap()).contains(SHEET_FORMAT));
+    assert!(!sheet.contains(SHEET_FORMAT) && !board.contains(BOARD_FORMAT));
+}
+
+#[test]
 fn schematic_text_fonts_round_trip_and_the_default_writes_none() {
     let mut p = sample();
     let tt = pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: true, italic: false };
