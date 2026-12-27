@@ -63,7 +63,7 @@ fn grid_len(v: &Value) -> String {
 
 /// "U1", "U1 and U2", "U1, U2 and U3", "U1, U2, U3 and 4 more".
 fn locked_names(v: &Value) -> String {
-    let names: Vec<String> = v.as_array().iter().flatten().map(text).collect();
+    let names: Vec<String> = v.as_array().into_iter().flatten().map(text).collect();
     let more = names.len().saturating_sub(3);
     let shown: Vec<&str> = names.iter().take(3).map(String::as_str).collect();
     let list = match shown.as_slice() {
