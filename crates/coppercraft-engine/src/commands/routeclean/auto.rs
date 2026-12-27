@@ -32,7 +32,7 @@ impl Cut {
                 last[1] = b;
                 true
             }
-            (Cut::Arc(last), Cut::Arc(next)) if last.centre == next.centre && last.radius == next.radius && last.end_angle() == next.start => {
+            (Cut::Arc(last), Cut::Arc(next)) if last.centre == next.centre && last.radius == next.radius && (last.end_angle() - next.start).abs() <= 1e-6 => {
                 last.sweep += next.sweep;
                 true
             }
