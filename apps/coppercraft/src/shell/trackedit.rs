@@ -102,7 +102,7 @@ impl Shell {
                 } else if self.session.selection.is_empty() {
                     self.messages.push("Snap Selection To Grid: select something first".into());
                 } else {
-                    let grid = super::board_props::step();
+                    let grid = super::panels::len_text(super::board_props::step(), self.units_mm);
                     self.engine_start("edit.align.align_to_grid", json!({"grid": grid}));
                 }
                 return true;
