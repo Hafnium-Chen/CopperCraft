@@ -96,7 +96,7 @@ Open an example from the Home page, or start a project:
 | Place parts | Place > Part | `P,P` |
 | Wire them | Place > Wire | `P,W` |
 | Send the design to the board | Design > Update PCB Document | `D,U` |
-| Draw the board shape | Design > Board Shape > Define from Rectangle | `D,B,D` |
+| Draw the board shape | Design > Board Shape > Define from Rectangle | `D,S,F` |
 | Route | Route > Interactive Routing | `P,T` |
 | Pour copper | Place > Polygon Pour | `P,G` |
 | Check | Tools > Design Rule Check | `T,D,R` |
