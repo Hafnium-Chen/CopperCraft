@@ -296,6 +296,9 @@ impl Shell {
 
     /// Other windows a tab showing `from` can move to: each menu label and a document in that window.
     pub(super) fn window_moves(&self, from: &DocKey) -> Vec<(String, usize)> {
+        if !matches!(from, DocKey::Design(..)) {
+            return vec![];
+        }
         let here = self.win_index_of(from);
         let mut out = Vec::new();
         if here.is_some() && let Some(i) = self.main_doc() {
@@ -320,6 +323,9 @@ impl Shell {
         }
         let (Some(from_i), Some(target_i)) = (self.doc_at(from), self.doc_at(target)) else { return };
         let (source, dest) = (self.win_index_of(from), self.win_index_of(target));
+        if dest.is_some() && !matches!(from, DocKey::Design(..)) {
+            return;
+        }
         if source == dest {
             if let Some(wi) = dest {
                 let win = &mut self.windows.open[wi];
@@ -518,14 +524,21 @@ impl Shell {
         if self.window_shown_doc(win).is_none() {
             return;
         }
-        ui.add_enabled_ui(!blocked, |ui| self.window_tab_strip(ui, win));
+        // Not `add_enabled_ui`: the strips and panels take their room from the ui they are given.
+        if blocked {
+            ui.disable();
+        }
+        self.window_tab_strip(ui, win);
         let Some(i) = self.window_shown_doc(win) else { return };
         if self.docs[i].kind == DocKind::Pcb {
-            ui.add_enabled_ui(!blocked, |ui| self.layer_strip(ui, i));
+            self.layer_strip(ui, i);
         }
-        ui.add_enabled_ui(!blocked, |ui| self.window_panels(ui, win));
+        self.window_panels(ui, win);
         let Some(i) = self.window_shown_doc(win) else { return };
-        let panels = docking::set_uncovered(Some(ui.available_rect_before_wrap()));
+        let free = ui.available_rect_before_wrap();
+        #[cfg(test)]
+        tests::CANVAS.set(free);
+        let panels = docking::set_uncovered(Some(free));
         if self.active == i && !self.home.active && !blocked {
             self.canvas(ui, false);
         } else {
@@ -564,7 +577,7 @@ impl Shell {
         let pause = (std::mem::take(&mut self.opts.paused), self.opts.paused_layer, self.opts.pointer);
         let own = !matches!(self.docs[i].key, DocKey::Design(..));
         if own {
-            ui.add_enabled_ui(!blocked, |ui| self.canvas(ui, blocked));
+            self.canvas(ui, blocked);
         }
         let drawn = own || self.v3_canvas(ui, blocked);
         if self.active == i {
@@ -593,6 +606,11 @@ mod tests {
     use coppercraft_model::geom::{Point, pt};
     use egui::{Key, Modifiers, Pos2, pos2};
     use serde_json::{Value, json};
+
+    thread_local! {
+        /// The part of the last drawn document window its panels leave to the canvas.
+        pub(super) static CANVAS: std::cell::Cell<Rect> = const { std::cell::Cell::new(Rect::NOTHING) };
+    }
 
     /// The LED board example, saved, with its sheet in the main window and its board in another.
     struct Rig {
@@ -1333,6 +1351,32 @@ mod tests {
         assert!(bar.width() > 20.0 && bar.height() > 10.0, "{bar:?}");
         assert!(bar.min.x >= PANEL_WIDTH && bar.max.x <= rect.width() - PANEL_WIDTH + 1.0, "{bar:?} is between the panels");
         assert!(bar.min.y >= 20.0 && bar.max.y < rect.height() - 40.0, "{bar:?} is over the drawing");
+    }
+
+    #[test]
+    fn the_canvas_of_a_window_is_between_its_panels_and_strips() {
+        let mut rig = Rig::new("canvas-room");
+        for i in [rig.board, rig.sheet] {
+            rig.shell.window_open(i, beside(&rig.ctx));
+            (0..3).for_each(|_| rig.main(vec![]));
+            let (free, whole) = (CANVAS.get(), rig.own[0].rect.expect("the window"));
+            assert!(free.left() >= PANEL_WIDTH - 1.0 && free.right() <= whole.width() - PANEL_WIDTH + 1.0, "{free:?} is between the panels of {whole:?}");
+            assert!(free.width() > 200.0 && free.height() > whole.height() * 0.7, "{free:?} has room in {whole:?}");
+            let win = rig.shell.windows.open[0].id;
+            rig.shell.window_close(&rig.ctx.clone(), win);
+        }
+    }
+
+    #[test]
+    fn a_report_tab_stays_in_the_main_window() {
+        let mut rig = Rig::apart("report-stays");
+        rig.shell.bom_open();
+        (0..2).for_each(|_| rig.main(vec![]));
+        let report = rig.shell.docs.iter().map(|d| d.key.clone()).find(|k| !matches!(k, DocKey::Design(..))).expect("a tab that is no sheet or board");
+        assert!(rig.shell.window_moves(&report).is_empty(), "its menu offers no other window");
+        let board = rig.shell.docs[rig.board].key.clone();
+        rig.shell.tabs_move(&report, &board, true);
+        assert!(rig.shell.win_index_of(&report).is_none(), "dropping it on the window's tabs does nothing");
     }
 
     #[test]
