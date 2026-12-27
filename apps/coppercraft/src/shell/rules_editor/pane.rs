@@ -30,7 +30,7 @@ fn edit(ui: &mut Ui, id: &str, width: f32, text: &mut String, unit: &str, wrong:
     let id = Id::unique(("rules_ed", id));
     let size = vec2(width, 34.0);
     let focused = ui.memory(|m| m.has_focus(id));
-    let r = ui.add_sized(size, text_box(text, "", focused, wrong).id(id).min_size(size).desired_width(width - 20.0));
+    let r = ui.add_sized(size, text_box(ui, text, "", focused, wrong).id(id).min_size(size).desired_width(width - 20.0));
     ui.painter().text(pos2(r.rect.right() - 10.0, r.rect.center().y), Align2::RIGHT_CENTER, unit, FontId::proportional(13.0), Tokens::get().text_dim);
     r
 }
@@ -156,7 +156,7 @@ impl RulesEditor {
             for f in form {
                 self.constraint(ui, i, &f, labels, mm);
             }
-            if clearance {
+            if clearance && crate::shell::soon::shown() {
                 ui.horizontal(|ui| {
                     label(ui, labels, "Table");
                     let at = ui.cursor().min;
@@ -306,7 +306,7 @@ impl RulesEditor {
         });
         if !kinds::built(kind) {
             ui.add_space(8.0);
-            prop_rows::note(ui, "Coming soon: these rules are kept and exported, but nothing checks or uses them yet.");
+            prop_rows::note(ui, kinds::unused_note());
         }
     }
 

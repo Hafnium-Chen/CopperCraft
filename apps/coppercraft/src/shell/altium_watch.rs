@@ -24,6 +24,8 @@ const fn foot(over_originals: bool) -> &'static str {
         "Close this to carry on. The file stays marked Changed.\nSaving over the Altium files is not available yet: your changes stay in the CopperCraft project."
     }
 }
+/// What closing it means when the files were not found.
+const FOOT_MISSING: &str = "Close this to carry on. Your design is all here: only taking in changes from Altium, and writing yours into its files, need them.";
 /// The rows of one side that are shown; the rest are counted.
 const SHOWN: usize = 8;
 
@@ -48,15 +50,24 @@ pub struct State {
     /// The edits when the look began.
     edits: u64,
     ask: Option<Value>,
+    /// What is in the files somebody just found: the message for the link that comes with them.
+    found: Option<Value>,
     /// The message is on the screen.
     open: bool,
+}
+
+impl State {
+    /// The message is on the screen.
+    pub(super) fn asks(&self) -> bool {
+        self.open
+    }
 }
 
 type Sign = Vec<Option<(SystemTime, u64)>>;
 
 fn watch(link: &AltiumLink, store: Option<&Path>, worker: &Worker<News>) {
     let dir = link.path.parent().unwrap_or(Path::new(""));
-    let files: Vec<PathBuf> = std::iter::once(link.path.clone()).chain(link.files.keys().map(|f| dir.join(f))).collect();
+    let files: Vec<PathBuf> = std::iter::once(link.path.clone()).chain(link.files.keys().map(|f| dir.join(link.place(f)))).collect();
     let look = || -> Sign { files.iter().map(|f| std::fs::metadata(f).ok().and_then(|m| Some((m.modified().ok()?, m.len())))).collect() };
     let (mut read, mut last) = (None, None);
     for round in 0u64.. {
@@ -72,7 +83,7 @@ fn watch(link: &AltiumLink, store: Option<&Path>, worker: &Worker<News>) {
             let first = read.is_none();
             let differs = link.differs(&link.path);
             // One that is there and cannot be read is held by Altium: try again.
-            let held = differs.missing.iter().any(|f| dir.join(f).exists());
+            let held = differs.missing.iter().any(|f| dir.join(link.place(f)).exists());
             if !held && look() == now {
                 if let Some(store) = store.filter(|_| !differs.is_empty()) {
                     // An export put in their place is marked as taken, before Altium saves over it.
@@ -175,9 +186,9 @@ impl Shell {
     /// Each frame: follow the design's Altium files, and show the message when it is due.
     pub(super) fn altium_window(&mut self, ctx: &Context) {
         if self.altium.link != self.session.project.altium {
-            self.altium = State { link: self.session.project.altium.clone(), ..Default::default() };
+            self.altium = State { link: self.session.project.altium.clone(), before: true, ask: self.altium.found.take(), edits: self.session.edits, ..Default::default() };
             self.pn.marks.set_outside(vec![]);
-            if let Some(link) = self.altium.link.clone().filter(|_| !recovery::automated()) {
+            if let Some(link) = self.altium.link.clone().filter(|l| l.lost.is_none() && !recovery::automated()) {
                 let store = self.session.altium_originals.clone();
                 self.altium.watch = Some(Job::start("Watching the Altium files", ctx, move |w| {
                     watch(&link, store.as_deref(), w);
@@ -221,7 +232,11 @@ impl Shell {
         let names: Vec<String> = news.changed.iter().map(|f| file_name(f)).collect();
         self.pn.marks.set_outside(names.clone());
         let a = &mut self.altium;
-        (a.changed, a.before, a.ask, a.look) = (news.changed, news.first, None, None);
+        (a.changed, a.before) = (news.changed, news.first);
+        // The first look finds what a message that is already there tells.
+        if !news.first {
+            (a.ask, a.look) = (None, None);
+        }
         a.due = !names.is_empty() && !news.first;
         if !names.is_empty() {
             let when = if news.first { "after this design was imported" } else { "while it was open here" };
@@ -234,13 +249,57 @@ impl Shell {
         match got {
             // The design was edited meanwhile: what is listed as changed here is out of date.
             Ok(_) if self.altium.edits != self.session.edits => self.altium.due = true,
-            Ok(v) if v["state"] == "changed" => self.altium.ask = Some(v),
+            Ok(v) if v["state"] == "changed" || v["state"] == "missing" => self.altium.ask = Some(v),
             Ok(v) => {
                 if let Some(why) = v["why"].as_str() {
                     self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", why.into()).source = "Changes In Altium".into();
                 }
             }
             Err(e) => drop(self.messages.note(msgs::Sev::Error, msgs::Kind::General, "", e)),
+        }
+    }
+
+    /// Whether there is something to say about the Altium files: they changed, or were not found.
+    pub(super) fn altium_differs(&self) -> bool {
+        !self.pn.marks.outside().is_empty() || self.session.project.altium.as_ref().is_some_and(|l| !l.there())
+    }
+
+    /// Ask where the Altium files are, and show what changed in them.
+    fn altium_find(&mut self) {
+        let Some(link) = &self.session.project.altium else { return };
+        let ext = link.path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+        let Some(source) = super::dialog::FileDialog::new().set_title("The Altium project this design was imported from").add_filter("Altium design", &[ext]).pick_file() else { return };
+        self.altium_found_at(&source);
+    }
+
+    fn altium_found_at(&mut self, source: &Path) {
+        self.engine_job("project.find_altium", json!({"source": source}), |shell, got| match got {
+            Some(v) => {
+                shell.altium.ask = None;
+                shell.altium.found = Some(v).filter(|v| v["state"] == "changed");
+            }
+            None => {
+                // Why not, in place of what was asked.
+                if let (Some(ask), Some(m)) = (&mut shell.altium.ask, shell.messages.items.last()) {
+                    ask["why"] = json!(m.text);
+                }
+            }
+        });
+    }
+
+    fn altium_missing(&mut self, ctx: &Context) {
+        let why = self.altium.ask.as_ref().and_then(|v| v["why"].as_str()).unwrap_or_default();
+        let text = why.chars().take(1).flat_map(char::to_uppercase).chain(why.chars().skip(1)).collect::<String>() + ".";
+        let mut find = false;
+        let shown = Popup { id: "altium_missing", title: "The Altium files were not found", subtitle: "", size: Size::Note { width: 820, foot: FOOT_MISSING } }.show_modal(ctx, |ui, part| match part {
+            Part::Body => drop(ui.add(Label::new(&text).wrap())),
+            Part::Buttons => find |= main_button(ui, "Find Originals...", true).clicked(),
+            Part::Status => {}
+        });
+        if find {
+            self.altium_find();
+        } else if shown.close {
+            self.altium.ask = None;
         }
     }
 
@@ -253,6 +312,9 @@ impl Shell {
 
     fn altium_message(&mut self, ctx: &Context) {
         let Some(v) = &self.altium.ask else { return };
+        if v["state"] == "missing" {
+            return self.altium_missing(ctx);
+        }
         let w = words(v, self.altium.before, self.session.dirty);
         let (mut act, mut close) = (None, false);
         let shown = Popup { id: "altium_changed", title: &w.title, subtitle: "", size: Size::Note { width: 820, foot: foot(OVER_ORIGINALS) } }.show_modal(ctx, |ui, part| match part {

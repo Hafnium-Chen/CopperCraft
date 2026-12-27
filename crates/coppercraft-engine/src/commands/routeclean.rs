@@ -227,6 +227,11 @@ impl Run {
         self.line.windows(2).map(|w| distance_to_segment(p, w[0], w[1])).fold(f64::MAX, f64::min)
     }
 
+    /// No longer than it is wide: what ends at one end of it also touches the other.
+    fn is_short(&self) -> bool {
+        self.line.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>() <= self.width as f64
+    }
+
     /// `p`, the end of a track `width` wide, lands on this one away from its own ends.
     fn joined_at(&self, p: Point, width: Coord) -> bool {
         let reach = (self.width + width) as f64 / 2.0;
@@ -320,14 +325,23 @@ fn part_way(world: &World, net: pcb::NetId, g: &mut Graph) -> Vec<Vec<usize>> {
             least.entry(n).and_modify(|w| *w = r.width.min(*w)).or_insert(r.width);
         }
     }
+    // A short piece in a run without branches, as in a rounded bump, joins the tracks at its two
+    // ends: where they also touch each other is no branch.
+    let mut met: HashMap<usize, usize> = HashMap::new();
+    for n in g.edges.iter().flat_map(|e| e.1) {
+        *met.entry(n).or_default() += 1;
+    }
+    let plain = |n: usize| matches!(g.nodes[n], Node::Free(..)) && met[&n] == 2;
+    let short: HashSet<[usize; 2]> = runs.iter().zip(&g.edges).filter(|(r, e)| r.is_short() && e.1.into_iter().all(plain)).flat_map(|(_, &(_, [a, z], _))| [[a, z], [z, a]]).collect();
     let mut mids = vec![vec![]; runs.len()];
     for (e, run) in runs.iter().enumerate() {
+        let own = g.edges[e].1;
         for &other in g.close[e].iter().filter(|&&o| runs[o].layer == run.layer) {
             let r = &runs[other];
             for (p, n) in [(r.line[0], g.edges[other].1[0]), (r.line[r.line.len() - 1], g.edges[other].1[1])] {
                 // Most are nowhere near, and a box is quicker to ask than a line.
                 // An end in a pad or via does not make this run touch that: it is asked for itself below.
-                if run.bbox.inflate(r.width / 2 + 1).contains(p) && run.joined_at(p, r.width) && least.get(&n).is_some_and(|w| run.distance(p) <= (run.width + w) as f64 / 2.0) {
+                if run.bbox.inflate(r.width / 2 + 1).contains(p) && run.joined_at(p, r.width) && least.get(&n).is_some_and(|w| run.distance(p) <= (run.width + w) as f64 / 2.0) && !own.iter().any(|&m| short.contains(&[m, n])) {
                     mids[e].push(n);
                 }
             }
@@ -463,7 +477,7 @@ fn loops(b: &pcb::Board, world: &World, pads: &Pads, net: pcb::NetId) -> Vec<u64
     let mids = part_way(world, net, &mut g);
     let joins = joins_of(&g, &mids);
     let on = routes::on_routes(&g, &joins, net, &routes::quick);
-    let gone = loops_in(&g, &joins, &|e| on[e], &|e| on[e], &|| Touching::new(b, world, net, &g));
+    let gone = loops_in(&g, &joins, &|e| on[e], &|e| on[e], &|_| false, &|| Touching::new(b, world, net, &g));
     g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| e.0).collect()
 }
 
@@ -487,6 +501,10 @@ struct Left<'a> {
     /// nets have no loop.
     copper: Option<(Touching, Blocks)>,
     touching: &'a dyn Fn() -> Touching,
+    /// Pieces with both ends in one pad or via, which lead nowhere: they are not in `degree`.
+    jogs: BTreeSet<usize>,
+    /// The older tracks at each place with a jog.
+    at: HashMap<usize, Vec<usize>>,
 }
 
 impl Left<'_> {
@@ -507,26 +525,54 @@ impl Left<'_> {
             let blocks = Blocks::new(t.count, t.links(self.joins, nodes));
             (t, blocks)
         });
-        let touches = touching.of[e].iter().any(|&x| x >= nodes + self.gone.len() || !self.gone[x - nodes]);
-        if touches && !to.is_some_and(|to| copper.joined_without(nodes + e, |x| x >= nodes || x == to)) {
+        // A jog where `e` leads that touches only what leads there too is held by the pad or via there.
+        let (joins, count) = (self.joins, nodes + self.gone.len());
+        let held = |x: usize| self.jogs.contains(&(x - nodes)) && joins[e].contains(&joins[x - nodes][0]) && touching.of[x - nodes].iter().all(|&y| y < count && joins[y - nodes].contains(&joins[x - nodes][0]));
+        let free: Vec<usize> = touching.of[e].iter().copied().filter(|&x| held(x)).collect();
+        let touches = touching.of[e].iter().any(|x| !free.contains(x) && (*x >= nodes + self.gone.len() || !self.gone[x - nodes]));
+        if touches && !to.is_some_and(|to| copper.joined_without(nodes + e, |x| x >= nodes && !free.contains(&x) || x == to)) {
             return false;
         }
         copper.remove(nodes + e);
         self.ways.remove(nodes + e);
         self.gone[e] = true;
-        self.joins[e].iter().for_each(|&n| self.degree[n] -= 1);
+        if !self.jogs.contains(&e) {
+            self.joins[e].iter().for_each(|&n| self.degree[n] -= 1);
+        }
         true
+    }
+
+    /// Take out the jogs that led only to tracks that went.
+    fn take_jogs(&mut self) {
+        let ends = |g: &Graph, e: usize| [g.runs[e].line[0], g.runs[e].line[g.runs[e].line.len() - 1]].map(|p| (g.runs[e].layer, p));
+        let mut changed = true;
+        while std::mem::take(&mut changed) {
+            for j in self.jogs.iter().copied().filter(|&j| !self.gone[j]).collect::<Vec<_>>() {
+                let n = self.joins[j][0];
+                let there = |went: bool, p: (pcb::Layer, Point)| (self.at[&n].iter()).any(|&o| o != j && self.gone[o] == went && ends(self.g, o).iter().any(|q| p.0 == q.0 && near(p.1, q.1)));
+                let bare = self.passing(n) && self.degree[n] == 0 && self.at[&n].iter().any(|&o| self.gone[o]);
+                if (bare || ends(self.g, j).into_iter().any(|p| there(true, p) && !there(false, p))) && self.take(j, Some(n)) {
+                    changed = true;
+                }
+            }
+        }
     }
 }
 
 /// Which edges of `g` go so that it has no loop, of those that `may`; the stubs that leaves hanging
-/// go too, of those that may be a `stub`.
-fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: &dyn Fn(usize) -> bool, touching: &dyn Fn() -> Touching) -> Vec<bool> {
+/// go too, of those that may be a `stub`, and the pieces inside a pad or via that led only to what
+/// went, of the `old` tracks.
+fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: &dyn Fn(usize) -> bool, old: &dyn Fn(usize) -> bool, touching: &dyn Fn() -> Touching) -> Vec<bool> {
     let nodes = g.nodes.len();
     let mut before = vec![0; nodes];
-    joins.iter().flatten().for_each(|&n| before[n] += 1);
+    let jogs: BTreeSet<usize> = (0..joins.len()).filter(|&e| joins[e].len() == 1 && old(e)).collect();
+    let mut at: HashMap<usize, Vec<usize>> = jogs.iter().map(|&j| (joins[j][0], vec![])).collect();
+    if !at.is_empty() {
+        (0..joins.len()).filter(|&e| old(e)).for_each(|e| joins[e].iter().for_each(|n| if let Some(v) = at.get_mut(n) { v.push(e) }));
+    }
+    joins.iter().enumerate().filter(|(e, _)| !jogs.contains(e)).flat_map(|(_, j)| j).for_each(|&n| before[n] += 1);
     let ways = Blocks::new(nodes + joins.len(), links(joins, nodes));
-    let mut left = Left { g, joins, gone: vec![false; joins.len()], degree: before.clone(), ways, copper: None, touching };
+    let mut left = Left { g, joins, gone: vec![false; joins.len()], degree: before.clone(), ways, copper: None, touching, jogs, at };
     let mut order: Vec<usize> = (0..g.edges.len()).filter(|e| may(*e)).collect();
     order.sort_by_key(|&e| g.edges[e].0);
     // Oldest first: a track goes when everything it leads to stays joined without it.
@@ -547,7 +593,7 @@ fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: 
         while let Some(&n) = ends.range(from..).next() {
             tick(1);
             from = n + 1;
-            let Some(e) = left.ways.beside(n).next().map(|x| x - nodes) else { continue };
+            let Some(e) = left.ways.beside(n).map(|x| x - nodes).find(|e| !left.jogs.contains(e)) else { continue };
             let need = left.leads(e);
             if stub(e) && need.len() < 2 && left.take(e, need.first().copied()) {
                 changed = true;
@@ -556,6 +602,7 @@ fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: 
             }
         }
     }
+    left.take_jogs();
     left.gone
 }
 

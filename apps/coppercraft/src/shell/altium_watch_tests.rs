@@ -32,6 +32,62 @@ fn the_foot_goes_by_the_switch_for_saving_over_the_originals() {
     assert!(foot(false).contains("not available yet: your changes stay in the CopperCraft project.") && !foot(false).contains("Save asks"));
 }
 
+/// A project that does not know where its originals are asks for them: a wrong file is refused in
+/// the same message, and what changed in the right ones is asked about as ever.
+#[test]
+fn originals_that_were_not_found_are_asked_for() {
+    let root = std::env::temp_dir().join(format!("cc-altium-find-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut made = coppercraft_engine::session();
+    for (dir, x) in [("altium", "10mm"), ("edited", "20mm")] {
+        if dir == "altium" {
+            made.run("project.new", json!({"name": "L"})).unwrap();
+            made.run("pcb.board.add", json!({"name": "Board"})).unwrap();
+            made.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["60mm", "40mm"]})).unwrap();
+        }
+        made.run("pcb.place.via", json!({"board": 0, "at": [x, "30mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        made.run("export.altium", json!({"dir": root.join(dir)})).unwrap();
+    }
+    let ctx = fake::context();
+    let mut s = Shell::new(&ctx, None);
+    s.session.altium_originals = Some(root.join("store"));
+    s.engine("project.import_altium", json!({"path": root.join("altium/L.PrjPcb")})).unwrap();
+    s.engine_now("project.save", json!({"path": root.join("cc/L.ccprj")})).unwrap();
+    assert!(!s.altium_differs());
+    std::fs::rename(root.join("cc"), root.join("new")).unwrap();
+    std::fs::copy(root.join("edited/Board.PcbDoc"), root.join("altium/Board.PcbDoc")).unwrap();
+    s.engine("project.open", json!({"path": root.join("new/L.ccprj")})).unwrap();
+    assert!(s.altium_differs());
+
+    let frame = |s: &mut Shell| fake::pass(&ctx, vec![], |ui| s.altium_window(ui.ctx())).0;
+    let until = |s: &mut Shell, text: &str| {
+        let start = Instant::now();
+        while !frame(s).iter().any(|t| t.0.contains(text)) {
+            assert!(start.elapsed() < Duration::from_secs(60), "waited too long for {text}: {:?}", s.altium.ask);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    frame(&mut s);
+    s.altium_ask();
+    until(&mut s, "CopperCraft can't find L.PrjPcb on this computer.");
+    until(&mut s, "Find Originals...");
+    s.altium_found_at(&root.join("none/L.PrjPcb"));
+    until(&mut s, "is not the Altium original");
+    until(&mut s, "Find Originals...");
+    s.altium_found_at(&root.join("altium/L.PrjPcb"));
+    until(&mut s, "Board.PcbDoc was changed in Altium");
+    // The files are followed from now on, and the first look at them leaves the message.
+    let start = Instant::now();
+    while s.pn.marks.outside().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(60), "waited too long for the mark");
+        frame(&mut s);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    until(&mut s, "Board.PcbDoc was changed in Altium");
+    assert!(!s.session.dirty);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A change in Altium while the design is open is marked, asked about, and loaded with the changes
 /// made here; closing the message leaves the mark.
 #[test]

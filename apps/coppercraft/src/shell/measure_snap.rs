@@ -191,14 +191,14 @@ impl Search {
 
 /// What `raw` snaps to on `b`: a centre, end or corner within the snap distance (or the pick
 /// tolerance), else the nearest edge within it, else the pad or via the cursor is inside. Nothing
-/// with Snap To Objects off; layers that are not `seen` are left out.
-pub fn find(b: &pcb::Board, raw: Point, tol: Coord, o: &Snap, seen: &dyn Fn(pcb::Layer) -> bool) -> Option<Hit> {
+/// with Snap To Objects off; layers that are not `seen` are left out. A pad is as the `active` layer has it.
+pub fn find(b: &pcb::Board, raw: Point, tol: Coord, o: &Snap, active: Option<pcb::Layer>, seen: &dyn Fn(pcb::Layer) -> bool) -> Option<Hit> {
     if !o.objects {
         return None;
     }
     let wants = |name: &str| SNAP_KINDS.iter().position(|k| *k == name).is_some_and(|i| on(o.kinds, i));
     let mut s = Search { raw, reach: tol.max(o.distance) as f64, point: None, edge: None, body: None };
-    let flip = b.flip();
+    let (flip, side) = (b.flip(), view::PadSide::of(b, active));
     for c in &b.components {
         // A placement only moves, turns and mirrors, so distances from the footprint's origin hold.
         let radius = c.footprint.items.iter().filter_map(|i| extent(&i.kind)).map(|(at, r)| pt(0, 0).distance(at) + r).fold(0.0, f64::max);
@@ -209,14 +209,14 @@ pub fn find(b: &pcb::Board, raw: Point, tol: Coord, o: &Snap, seen: &dyn Fn(pcb:
         let mut there = false;
         for kind in coppercraft_render::placed(c, flip) {
             there |= seen(view::layer_of(&kind));
-            s.item(&kind, &name, o.kinds, seen);
+            s.item(&side.see(&kind), &name, o.kinds, seen);
         }
         if there && wants("Components") {
             s.point(c.placement.at, &c.designator, "origin");
         }
     }
     for i in &b.items {
-        s.item(&i.kind, &|p| format!("Pad {}", p.name), o.kinds, seen);
+        s.item(&side.see(&i.kind), &|p| format!("Pad {}", p.name), o.kinds, seen);
     }
     if wants("Board Outline") {
         for edge in b.outline.iter().chain(b.cutouts.iter().flatten()) {
@@ -259,7 +259,7 @@ mod tests {
     }
 
     fn hit(b: &pcb::Board, x: Coord, y: Coord, o: &Snap) -> Option<(Point, String)> {
-        find(b, pt(x, y), 0, o, &|_| true).map(|h| (h.at, h.what))
+        find(b, pt(x, y), 0, o, None, &|_| true).map(|h| (h.at, h.what))
     }
 
     #[test]
@@ -277,7 +277,7 @@ mod tests {
         let pad = coppercraft_render::placed(&b.components[0], 2usize).into_iter().find_map(|k| if let pcb::Kind::Pad(p) = k { Some(p) } else { None }).unwrap();
         let name = format!("R1.{}", pad.name);
         is(pad.at.x + 30_000, pad.at.y, pad.at, &format!("{name} centre"));
-        let h = find(&b, pt(pad.at.x, pad.at.y + pad.size.y / 2 + 40_000), 0, &o, &|_| true).unwrap();
+        let h = find(&b, pt(pad.at.x, pad.at.y + pad.size.y / 2 + 40_000), 0, &o, None, &|_| true).unwrap();
         assert_eq!((h.at.y, h.what), (pad.at.y + pad.size.y / 2, format!("{name} edge")));
         assert_eq!(hit(&b, 15 * MM, 15 * MM, &o), None, "bare board");
     }
@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(hit(&b, near.0, near.1, &without("Vias")), None);
         assert_eq!(hit(&b, near.0, near.1, &Snap { objects: false, ..options() }), None);
         assert_eq!(hit(&b, 50_000, 0, &without("Board Outline")), None);
-        let hidden = find(&b, pt(8 * MM, 2 * MM), 0, &options(), &|l| l != pcb::Layer::Copper(0));
+        let hidden = find(&b, pt(8 * MM, 2 * MM), 0, &options(), None, &|l| l != pcb::Layer::Copper(0));
         assert_eq!(hidden, None, "a hidden layer is not snapped to");
         // The placement tools read the same choice.
         assert!(options().object(&b, pt(near.0, near.1), 0, &|_| true).is_some());

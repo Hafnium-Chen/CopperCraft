@@ -106,6 +106,11 @@ fn keepouts(board: &Board, layers: &[Layer]) -> Vec<KeepOut> {
     out
 }
 
+/// Whether `o` is of one of the free items `ids`.
+fn of(o: &Copper, ids: &HashSet<Id>) -> bool {
+    matches!(&o.key, ItemRef::Item(id) if ids.contains(id))
+}
+
 impl World {
     pub fn new(board: &Board) -> World {
         let cx = Ctx::flatten(board, &[]);
@@ -124,21 +129,36 @@ impl World {
     /// How many separate pieces of copper the pads of `net` are on once the free items `without` are
     /// gone. DRC reports one unrouted connection less than that.
     pub fn pad_pieces(&self, net: NetId, without: &HashSet<Id>) -> usize {
-        self.pieces(net, without).0
+        self.pieces(net, &|o| !of(&self.objs[o], without)).1
     }
 
-    /// Whether pads of `net` that are joined would no longer be once the free items `without` are gone,
-    /// or a via, track or area that stays would no longer be joined to a pad. DRC does not tell of those.
+    /// Whether copper of `net` that stays (pads, vias, tracks, areas) and is joined would no longer be
+    /// once the free items `without` are gone. DRC tells only of pads.
     pub fn cuts_off(&self, net: NetId, without: &HashSet<Id>) -> bool {
-        let ((was, held), (now, still)) = (self.pieces(net, &HashSet::new()), self.pieces(net, without));
-        let gone = |i: usize| matches!(&self.objs[i].key, ItemRef::Item(id) if without.contains(id));
-        now > was || held.iter().any(|i| !still.contains(i) && !gone(*i))
+        self.parts(net, &|_| true, &|o| !of(&self.objs[o], without))
     }
 
-    /// How many pieces of copper the pads of `net` are on without `without`, and the copper of those
-    /// pieces by its place in `objs`.
-    fn pieces(&self, net: NetId, without: &HashSet<Id>) -> (usize, HashSet<usize>) {
-        let (at, objs): (Vec<usize>, Vec<&Copper>) = self.objs.iter().enumerate().filter(|(_, o)| o.net == Some(net) && !matches!(&o.key, ItemRef::Item(id) if without.contains(id))).unzip();
+    /// [`cuts_off`](World::cuts_off), but the pours `old` are out of date, so what their fills join
+    /// may not be joined. Those that touch what goes may have joined it to all they touch, and join
+    /// nothing afterwards. The pours `lost` join what they touch, and may not once `without` is gone.
+    pub fn may_cut_off(&self, net: NetId, without: &HashSet<Id>, old: &HashSet<Id>, lost: &HashSet<Id>) -> bool {
+        let (piece, _) = self.pieces(net, &|o| of(&self.objs[o], without) || of(&self.objs[o], old));
+        let met: HashSet<usize> = piece.iter().filter(|(o, _)| of(&self.objs[**o], without)).map(|(_, p)| *p).collect();
+        let known = |o: usize| !of(&self.objs[o], old);
+        self.parts(net, &|o| known(o) || piece.get(&o).is_some_and(|p| met.contains(p)), &|o| known(o) && !of(&self.objs[o], lost) && !of(&self.objs[o], without))
+    }
+
+    /// Whether copper of `net` that is joined with the objects `before` is not with those `after`.
+    fn parts(&self, net: NetId, before: &dyn Fn(usize) -> bool, after: &dyn Fn(usize) -> bool) -> bool {
+        let ((was, pads), (now, left)) = (self.pieces(net, before), self.pieces(net, after));
+        let mut part = HashMap::new();
+        left > pads || now.iter().any(|(i, piece)| part.insert(was[i], piece).is_some_and(|p| p != piece))
+    }
+
+    /// The piece of copper each object of `net` is on, by its place in `objs`, with only the objects
+    /// `there`, and how many of the pieces have pads.
+    fn pieces(&self, net: NetId, there: &dyn Fn(usize) -> bool) -> (HashMap<usize, usize>, usize) {
+        let (at, objs): (Vec<usize>, Vec<&Copper>) = self.objs.iter().enumerate().filter(|(i, o)| o.net == Some(net) && there(*i)).unzip();
         let mut uf = Uf::new(objs.len());
         let pads: Vec<_> = objs.iter().enumerate().filter(|(_, o)| o.is_pad).map(|(i, o)| (o.info, i)).collect();
         // The copies of one via or plated pad on several layers are one.
@@ -157,8 +177,7 @@ impl World {
             }
         }
         let roots: HashSet<usize> = pad_islands(&pads, &self.unplated, &mut uf).into_iter().map(|p| p.0).collect();
-        let held = (0..objs.len()).filter(|&i| roots.contains(&uf.find(i))).map(|i| at[i]).collect();
-        (roots.len(), held)
+        ((0..objs.len()).map(|i| (at[i], uf.find(i))).collect(), roots.len())
     }
 
     /// Position of a copper layer in the stack (top is 0).

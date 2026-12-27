@@ -4,8 +4,8 @@
 use super::{Ui, len_number, view};
 use crate::shell::Shell;
 use crate::shell::dialog::Kept;
-use crate::shell::panel_parts::{CONTROL, Col, Editing, Table, button, SOON, empty, height_left};
-use crate::shell::panel_rows::TEXT;
+use crate::shell::panel_parts::{CONTROL, Col, Editing, Table, button, empty, height_left, soon_room};
+use crate::shell::panel_rows::NOTE;
 use crate::shell::prop_rows;
 use crate::shell::props::{kind_words, plural};
 use coppercraft_engine::Sel;
@@ -334,7 +334,7 @@ impl List {
                 }
             });
             prop_rows::entry(ui, vec2(190.0, CONTROL), &mut self.search, "Search this list", false);
-            let label = RichText::new(count).size(TEXT).color(solidcraft_theme::Tokens::get().form_dim);
+            let label = RichText::new(count).size(NOTE).color(solidcraft_theme::Tokens::get().form_dim);
             let mut end = |ui: &mut Ui| copy = button(ui, "Copy as table", "Copy these rows with their headings, to paste into a spreadsheet").clicked();
             if ui.available_width() > 280.0 {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -414,7 +414,7 @@ impl Shell {
         }
         let can = |row: usize, col: usize| on.editable(rows[row], fields[col].0);
         let table = Table { id: ["pcb_list", "sch_list"][side], cols: &cols, rows: rows.len(), tip: "", selected: |i: usize| selection.contains(&rows[i].sel), cell: |row: usize, col: usize| on.cell(rows[row], fields[col].0, mm) };
-        let done = table.show_in(ui, height_left(ui, 160.0) + SOON, edit.then_some((&mut list.editing, &can)));
+        let done = table.show_in(ui, height_left(ui, 160.0) + soon_room(), edit.then_some((&mut list.editing, &can)));
         if rows.is_empty() {
             crate::shell::panel_parts::dim(ui, if list.selected { "Nothing that is selected is of this kind" } else { "Nothing here matches" });
         }

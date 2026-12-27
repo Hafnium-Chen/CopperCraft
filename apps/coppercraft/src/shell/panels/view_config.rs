@@ -163,7 +163,9 @@ impl Shell {
         if let Some(i) = make_current {
             self.active_layer = i;
         }
-        section(ui, "System Colors", None, None);
+        if crate::shell::soon::shown() {
+            section(ui, "System Colors", None, None);
+        }
         ["Connection Lines", "Selections", "Default Grid Color", "Board Line Color", "Board Area Color", "Workspace Color"].iter().for_each(|name| field_row(ui, name));
     }
 

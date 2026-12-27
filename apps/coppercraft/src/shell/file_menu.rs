@@ -19,7 +19,8 @@ pub struct State {
     /// The control channel agents attach to (shell/control.rs).
     pub control: super::control::State,
     /// The recent list the Recent Projects menus were last built from.
-    menu_built_from: Option<Vec<PathBuf>>,
+    /// None makes the next frame fill Recent Projects again.
+    pub(super) menu_built_from: Option<Vec<PathBuf>>,
 }
 
 const RECENT: &str = "app.recent_projects.open.";
@@ -88,8 +89,11 @@ pub(super) fn confirmed(path: &std::path::Path) -> bool {
 
 impl Shell {
     /// Save the schematic and PCB project off the window's thread, asking for a path on its first
-    /// save. `then` hears whether it was saved.
+    /// save. `then` hears whether it was saved, and nothing when another task is still running.
     pub(super) fn save_design(&mut self, ask: bool, then: impl FnOnce(&mut Shell, bool) + 'static) {
+        if self.job_refuses("Save Project") {
+            return self.not_saved();
+        }
         let path = if ask || self.session.path.is_none() {
             super::dialog::FileDialog::new()
                 .add_filter("CopperCraft project", &["ccprj"])
@@ -195,7 +199,10 @@ impl Shell {
         true
     }
 
-    fn save_as(&mut self, path: PathBuf) {
+    pub(super) fn save_as(&mut self, path: PathBuf) {
+        if self.job_refuses("Save Project As") {
+            return;
+        }
         self.engine_job("project.save_as", json!({"path": path, "overwrite": confirmed(&path)}), move |shell, saved| {
             if let Some(v) = saved {
                 shell.home.remember(&v["path"].as_str().map(PathBuf::from).unwrap_or(path));
@@ -221,14 +228,6 @@ impl Shell {
         self.help_window(ctx);
         if self.fm.history {
             self.undo_history(ctx);
-        }
-        // Dev: COPPERCRAFT_MENU="File/Recent Projects" pins that submenu open for screenshots.
-        if std::env::var("COPPERCRAFT_MENU").is_ok_and(|m| m == "File/Recent Projects") {
-            let items = self.ui.pcb_menus.iter().flat_map(|m| &m.children).find(|n| n.label == "Recent Projects").map(|n| n.children.clone()).unwrap_or_default();
-            let mut chosen = None;
-            egui::Area::new(egui::Id::unique("dev_recent_menu")).fixed_pos(egui::pos2(220.0, 60.0)).fade_in(false).order(egui::Order::Foreground).show(ctx, |ui| {
-                egui::Frame::menu(ui.style()).show(ui, |ui| super::show_entries(ui, &items, &mut chosen, &self.keys, self.context()));
-            });
         }
     }
 

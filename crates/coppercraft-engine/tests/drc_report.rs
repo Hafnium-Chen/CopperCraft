@@ -122,3 +122,19 @@ fn a_waived_violation_is_set_apart_with_its_reason_until_it_changes() {
     let e = s.run("pcb.drc.waive", json!({"violation": {"kind": "pour_out_of_date", "message": "x"}, "reason": "r"})).unwrap_err().to_string();
     assert!(e.contains("repour it"), "{e}");
 }
+
+/// Copper on no net counts under the rule the app names for it, in one row with unrouted nets.
+#[test]
+fn copper_on_no_net_is_under_the_un_routed_net_rule() {
+    let mut s = session();
+    s.run("pcb.place.drawing_line", json!({"board": 0, "layer": "bottom", "points": [["10mm", "10mm"], ["15mm", "10mm"]]})).unwrap();
+    let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+    let of = |k: &str| drc["kinds"][k].as_u64().unwrap_or(0);
+    assert_eq!(of("no_net"), 1, "{drc}");
+    let dir = tempfile::tempdir().unwrap();
+    let r = s.run("pcb.drc.report", json!({"board": 0, "path": dir.path()})).unwrap();
+    let rows: Vec<_> = r["rules"].as_array().unwrap().iter().filter(|x| x["rule"] == "Un-Routed Net Constraint").collect();
+    assert_eq!(rows.len(), 1, "{r}");
+    assert_eq!(rows[0]["count"].as_u64().unwrap(), 1 + of("unrouted"));
+    assert!(!std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap().contains("No Net Constraint"));
+}

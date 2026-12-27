@@ -188,6 +188,9 @@ impl Shell {
     fn draw_view(&mut self, ui: &mut Ui, v: &mut View) -> Vec<(Option<usize>, Set)> {
         let count: usize = v.groups.iter().map(|g| g.items.len()).sum();
         self.view_header(ui, v, count);
+        if count == 1 && matches!(v.extra, Extra::Part { .. } | Extra::Placed { .. }) {
+            self.show_other_button(ui);
+        }
         if let Some(w) = &v.blocked {
             self.blocked_band(ui, w);
         } else if let [Group { run: Run::Pours(board), items, .. }] = &v.groups[..]

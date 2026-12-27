@@ -142,9 +142,12 @@ impl Shell {
     }
 
     fn fit_all(&mut self) {
-        for d in &mut self.docs {
-            d.fit = Some(if d.kind == DocKind::Pcb { Fit::Board } else { Fit::Objects });
-        }
+        (0..self.docs.len()).for_each(|i| self.refit(i));
+    }
+
+    /// Whether document `i` has a tile of its own.
+    pub(super) fn is_tiled(&self, i: usize) -> bool {
+        self.tiles.layout != Layout::One && self.tiled().contains(&i)
     }
 
     /// The documents that get a tile: all, or the run of [`MOST`] that holds the active one.
@@ -210,6 +213,7 @@ impl Shell {
         if let Some(how) = doc.fit.filter(|_| design) {
             fit(doc, project, rect, rect, how);
         }
+        doc.drawn = Some((rect, docking::uncovered().map_or(rect, |f| f.intersect(rect))));
         let (xf, kind, index) = (doc.xf(rect), doc.kind, doc.index);
         let pane = self.tiles.panes.entry(doc.key.clone()).or_default();
         match kind {
@@ -278,7 +282,7 @@ impl Shell {
     /// selected in the other kind of document.
     pub(super) fn marked_on(&self, i: usize) -> Vec<Sel> {
         let crossed: &[Sel] = if super::prefs::get().cross_select { &self.cross.sel } else { &[] };
-        self.session.selection.iter().chain(crossed).filter(|s| self.on_doc(i, s)).copied().collect()
+        self.session.selection.iter().chain(&self.cross.whole).chain(crossed).filter(|s| self.on_doc(i, s)).copied().collect()
     }
 
     /// Swap the editor's board cache and layers with those of the active document's own window or

@@ -1,7 +1,7 @@
 //! What is under a point of the board, in the order clicks take it: [`under`] is the one list
 //! that hover, clicks, double-clicks and drags read.
 
-use super::{bottom_side, layer_of, placed_kind, seg_dist, shape, show_special, text_ring};
+use super::{PadSide, board_side, layer_of, placed_kind, seen_kind, seg_dist, shape, show_special, text_ring};
 use coppercraft_model::geom::{Coord, Point, Rect, ring_area};
 use coppercraft_model::Id;
 use coppercraft_model::flip::Flip;
@@ -63,7 +63,11 @@ impl BoardPickCache {
         self.parts = b.components.iter().map(|c| {
             let texts = c.footprint.items.iter().filter(|i| matches!(i.kind, Kind::Text(_)));
             let texts = texts.filter_map(|i| if let Kind::Text(t) = placed_kind(c, &i.kind, flip, key.2) { (!t.text.trim().is_empty()).then(|| (i.id.0, Outline::new(text_ring(&t)))) } else { None });
-            (c.id.0, Part { body: Outline::new(shape::hull(&shape::component_rings(c, 0))), texts: texts.collect() })
+            // A pad larger inside or at the bottom than on top is part of the body too.
+            let deep = c.footprint.items.iter().filter(|i| matches!(&i.kind, Kind::Pad(p) if p.bottom.is_some() || p.mid.is_some()));
+            let deep = deep.flat_map(|i| [PadSide::Mid, PadSide::Bottom].map(|s| s.see(&i.kind).into_owned())).filter_map(|k| shape::item_rings(&placed_kind(c, &k, flip, false), 0)).flatten();
+            let rings: Vec<_> = shape::component_rings(c, 0).into_iter().chain(deep).collect();
+            (c.id.0, Part { body: Outline::new(shape::hull(&rings)), texts: texts.collect() })
         }).collect();
     }
 
@@ -163,17 +167,19 @@ impl BoardPickCache {
     /// number is not there, and the least comes first. Asked on every frame, so only what is close
     /// by is looked at in full.
     pub fn copper_at(&self, b: &Board, q: Point, tol: Coord, rank: &dyn Fn(Layer) -> Option<u8>) -> Option<Option<NetId>> {
-        self.under(b, q, tol).filter_map(|(l, net, _)| Some((rank(l)?, net))).min_by_key(|x| x.0).map(|x| x.1)
+        self.under(b, q, tol).filter_map(|(l, net, ..)| Some((rank(l)?, net))).min_by_key(|x| x.0).map(|x| x.1)
     }
 
     /// The middle of the pad or via of `net` under `q`, whatever its shape and angle, the nearest of
     /// several, on the layers `on` lets through.
     pub fn land_on(&self, b: &Board, q: Point, tol: Coord, net: NetId, on: &dyn Fn(Layer) -> bool) -> Option<Point> {
-        self.under(b, q, tol).filter(|(l, n, _)| *n == Some(net) && on(*l)).filter_map(|x| x.2).min_by_key(|at| q.distance(*at) as i64)
+        self.under(b, q, tol).filter(|(l, n, ..)| *n == Some(net) && on(*l)).filter_map(|x| x.2).min_by_key(|at| q.distance(*at) as i64)
     }
 
-    /// Each pad, via, track and arc within `tol` of `q`: its layer, its net, and the middle of a pad or via.
-    fn under(&self, b: &Board, q: Point, tol: Coord) -> impl Iterator<Item = (Layer, Option<NetId>, Option<Point>)> {
+    /// Each pad, via, track and arc within `tol` of `q`: its layer, its net, the middle of a pad or
+    /// via, and the two layers a via goes between.
+    pub fn under(&self, b: &Board, q: Point, tol: Coord) -> impl Iterator<Item = (Layer, Option<NetId>, Option<Point>, Option<[Layer; 2]>)> {
+        let ends = |k: &Kind| if let Kind::Via(v) = k { Some([v.from, v.to]) } else { None };
         let middle = |k: &Kind| match k {
             Kind::Pad(p) => Some(p.at),
             Kind::Via(v) => Some(v.at),
@@ -186,12 +192,12 @@ impl BoardPickCache {
             c.footprint.items.iter().rev().filter(move |i| on_copper(&i.kind, own, tol + 10)).filter_map(move |i| {
                 let k = placed_kind(c, &i.kind, flip, false);
                 let net = if let Kind::Pad(pad) = &k { pad.net.or(i.net) } else { i.net };
-                on_copper(&k, q, tol).then(|| (layer_of(&k), net, middle(&k)))
+                on_copper(&k, q, tol).then(|| (layer_of(&k), net, middle(&k), ends(&k)))
             })
         });
         // A turned round pad counts as its whole box here, which reaches past its outline.
         let near = move |r: &Rect| r.inflate(tol + (r.max.x - r.min.x).min(r.max.y - r.min.y) / 2).contains(q);
-        let loose = b.items.iter().zip(&self.boxes).rev().filter(move |(i, r)| near(r) && on_copper(&i.kind, q, tol)).map(move |(i, _)| (layer_of(&i.kind), i.net, middle(&i.kind)));
+        let loose = b.items.iter().zip(&self.boxes).rev().filter(move |(i, r)| near(r) && on_copper(&i.kind, q, tol)).map(move |(i, _)| (layer_of(&i.kind), i.net, middle(&i.kind), ends(&i.kind)));
         placed.chain(loose)
     }
 }
@@ -276,6 +282,8 @@ fn reach(k: &Kind) -> Rect {
         Kind::Pour(p) => p.outline.iter().copied().collect(),
         Kind::Arc { arc, width, .. } => Rect::new(arc.centre, arc.centre).inflate(arc.radius + width / 2 + 2),
         Kind::Text(t) => text_ring(t).into_iter().collect(),
+        // The largest of its copper, whichever side is worked on.
+        Kind::Pad(_) => [PadSide::Top, PadSide::Mid, PadSide::Bottom].iter().flat_map(|s| shape::item_rings(&s.see(k), 0).unwrap_or_default()).flatten().collect(),
         k => shape::item_rings(k, 0).unwrap_or_default().into_iter().flatten().collect(),
     }
 }
@@ -299,6 +307,7 @@ struct Scan<'a> {
     flip: Flip,
     /// The side of the board the active layer is on: true for the bottom.
     side: Option<bool>,
+    pads: PadSide,
 }
 
 impl Scan<'_> {
@@ -320,6 +329,7 @@ impl Scan<'_> {
 
     /// `k` as a candidate, when it is shown, let through and under the point.
     fn see(&self, id: u64, item: Option<u64>, k: &Kind, text: Option<&Outline>) -> Option<Under> {
+        let k = &*self.pads.see(k);
         let seen = (self.look.on)(Some(k)) && (self.look.shown)(layer_of(k)) && hit(k, text, self.q, self.tol);
         seen.then(|| Under { id, item, rank: self.rank(k), miss: !hit(k, text, self.q, 0), size: size(k) })
     }
@@ -333,9 +343,9 @@ impl Scan<'_> {
             return;
         }
         let whole = Under { id: c.id.0, item: None, rank: self.near_side(c.bottom()), miss: !body(0), size: ring_area(&part.body.ring).abs() };
-        let placed: Vec<(u64, Kind)> = c.footprint.items.iter().map(|i| (i.id.0, placed_kind(c, &i.kind, self.flip, show_special()))).collect();
+        let placed: Vec<(u64, Kind)> = c.footprint.items.iter().map(|i| (i.id.0, seen_kind(c, &i.kind, self.flip, show_special()))).collect();
         let text = |id: u64| part.texts.iter().find(|t| t.0 == id).map(|t| &t.1);
-        let shows = |(id, k): &(u64, Kind)| (self.look.shown)(layer_of(k)) && (!self.look.single || hit(k, text(*id), self.q, self.tol));
+        let shows = |(id, k): &(u64, Kind)| (self.look.shown)(layer_of(k)) && (!self.look.single || hit(&self.pads.see(k), text(*id), self.q, self.tol));
         if on && (self.look.on)(None) && (placed.iter().any(shows) || (placed.is_empty() && !self.look.single)) {
             out.push(whole);
         }
@@ -360,13 +370,7 @@ impl Scan<'_> {
 /// active layer's and keep-outs first); among those the smallest first, and of equals the newest. A part's own
 /// lines come straight after the part. Nothing on a hidden layer is listed.
 pub fn under(b: &Board, q: Point, tol: Coord, look: &Look) -> Vec<Under> {
-    let last = b.stack.copper_count().max(2) as u8 - 1;
-    let side = look.active.and_then(|l| match l {
-        Layer::Copper(0) | Layer::TopOverlay | Layer::TopPaste | Layer::TopSolder => Some(false),
-        Layer::Copper(n) if n >= last => Some(true),
-        l => bottom_side(l).then_some(true),
-    });
-    let scan = Scan { q, tol, look, flip: b.flip(), side };
+    let scan = Scan { q, tol, look, flip: b.flip(), side: board_side(b, look.active), pads: PadSide::of(b, look.active) };
     let (mut out, mut lines, mut via) = (vec![], vec![], 0.0_f64);
     let near = |n: usize| look.cache.boxes.get(n).is_none_or(|r| !r.is_empty() && r.inflate(tol).contains(q));
     for (_, i) in b.items.iter().enumerate().rev().filter(|(n, _)| near(*n)) {
@@ -416,6 +420,32 @@ mod tests {
         let outline = vec![pt(-9 * MM, -9 * MM), pt(9 * MM, -9 * MM), pt(9 * MM, 9 * MM), pt(-9 * MM, 9 * MM)];
         let pour = Kind::Pour(Pour { name: "P".into(), layer: Layer::Copper(0), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 });
         Board { items: [track(20, Layer::Copper(0), 8 * MM), track(21, Layer::Copper(1), 6 * MM), item(22, pour)].map(Into::into).into(), components: vec![part.into()], ..Default::default() }
+    }
+
+    /// A through pad 1 mm on top, 2 mm inside and 4 mm at the bottom is picked as the active layer has it,
+    /// loose, in a part, and the other way up in a flipped part.
+    #[test]
+    fn a_pad_is_picked_by_the_size_it_has_on_the_active_layer() {
+        let size = |mm: i64| (PadShape::Rect, pt(mm * MM, mm * MM));
+        let hole = Some(coppercraft_model::pcb::Hole { diameter: MM / 2, slot: None, plated: true });
+        let pad = Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Rect, size: size(1).1, bottom: Some(size(4)), mid: Some(size(2)), expansion: Default::default(), hole, net: None });
+        let mut b = board();
+        b.items = [item(30, pad.clone())].map(Into::into).into();
+        let mut part = (*b.components[0]).clone();
+        part.footprint.items = vec![item(1, pad)];
+        let (loose, mut flipped) = (Board { components: vec![], ..b.clone() }, part.clone());
+        flipped.placement.mirror = true;
+        let with = |c: Component| Board { items: vec![], components: vec![c.into()], ..b.clone() };
+        let layers = [Layer::Copper(0), Layer::Plane(0), Layer::Copper(1)];
+        for (b, want) in [(loose, [1, 2, 4]), (with(part), [1, 2, 4]), (with(flipped), [4, 2, 1])] {
+            let mut cache = BoardPickCache::default();
+            cache.update(0, 0, &b);
+            let half = |l| (1..=5).rev().find(|n| {
+                let look = Look { cache: &cache, active: Some(l), shown: &|_| true, single: false, on: &|k| k.is_some() };
+                !under(&b, pt(n * MM / 2 - MM / 10, 0), 0, &look).is_empty()
+            });
+            assert_eq!(layers.map(half), want.map(Some));
+        }
     }
 
     /// A crowded board: turned and flipped parts with pads, lines and arcs over loose copper.

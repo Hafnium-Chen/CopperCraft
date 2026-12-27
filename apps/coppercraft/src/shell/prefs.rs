@@ -53,7 +53,7 @@ pub struct Prefs {
     pub output_dir: String,
     /// Board layer colours changed from the defaults, by layer name ("Top Layer"), as 0xRRGGBB.
     pub layer_colors: BTreeMap<String, u32>,
-    /// Cross Select Mode: parts selected in one editor are selected in the other when you switch.
+    /// Cross probing: parts selected in one editor are selected in the other, which shows them.
     pub cross_select: bool,
     /// A net highlighted with Ctrl+click lights up on the sheets and the board alike.
     pub cross_net: bool,
@@ -78,6 +78,11 @@ pub struct Prefs {
     pub agent_setting: String,
     /// The builds this copy updates to; None follows the channel it was built for.
     pub update_channel: Option<coppercraft_update::Channel>,
+    /// The newest release whose notes were shown, or were there on the first start.
+    pub notes_seen: String,
+    /// The version that ran before the last update, empty when it is not known; None on a new install.
+    /// What there is to check is that of every release since.
+    pub notes_from: Option<String>,
     /// Schematic editing: Reset Parts Designators On Paste and the Break Wire page.
     pub sch: schematic::SchEdit,
 }
@@ -105,7 +110,7 @@ impl Default for Prefs {
             cross_net: true,
             key_feedback: true,
             pair_remember: true,
-            remove_loops: false,
+            remove_loops: true,
             auto_primary: 1,
             auto_secondary: 1,
             page: Default::default(),
@@ -113,6 +118,8 @@ impl Default for Prefs {
             favorites: Default::default(),
             agent_setting: "ask".into(),
             update_channel: None,
+            notes_seen: String::new(),
+            notes_from: None,
             sch: Default::default(),
         }
     }
@@ -307,6 +314,20 @@ pub fn set_grid(sheet: bool, nm: Coord) -> Result<(), String> {
     store(&p)
 }
 
+/// Keep that the notes of release `version` were shown.
+pub fn set_notes_seen(version: &str) -> Result<(), String> {
+    let mut p = get();
+    p.notes_seen = version.into();
+    store(&p)
+}
+
+/// Keep that this copy was updated from `version`.
+pub fn set_notes_from(version: &str) -> Result<(), String> {
+    let mut p = get();
+    p.notes_from = Some(version.into());
+    store(&p)
+}
+
 /// Keep `queries` as the favorites of the PCB Filter (`side` 0) or the SCH Filter (1).
 pub fn set_favorites(side: usize, queries: Vec<String>) -> Result<(), String> {
     let mut p = get();
@@ -369,14 +390,16 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         cross_net: flag("cross_highlight_nets", d.cross_net),
         key_feedback: flag("shortcut_feedback", d.key_feedback),
         pair_remember: flag("remember_pair_route_choice", d.pair_remember),
-        // Not the old key `remove_loops`: that saved `true` for everyone while it was the default.
-        remove_loops: flag("auto_remove_loops", d.remove_loops),
+        // Not the old keys `remove_loops` and `auto_remove_loops`: those saved the default of the time for everyone.
+        remove_loops: flag("new_route_replaces_old", d.remove_loops),
         auto_primary: v["auto_increment_primary"].as_i64().unwrap_or(d.auto_primary),
         auto_secondary: v["auto_increment_secondary"].as_i64().unwrap_or(d.auto_secondary),
         page: serde_json::from_value(v["page_setup"].clone()).unwrap_or_default(),
         favorites: ["pcb_favorite_queries", "sch_favorite_queries"].map(|k| v[k].as_array().map(|a| a.iter().filter_map(|q| q.as_str()).map(str::to_string).collect()).unwrap_or_default()),
         device_sheets: v["device_sheet_folders"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         agent_setting: text("agent_setting", d.agent_setting),
+        notes_seen: text("release_notes_seen", d.notes_seen),
+        notes_from: v["release_notes_from"].as_str().map(str::to_string),
         update_channel: v["update_channel"].as_str().and_then(coppercraft_update::Channel::from_id),
         sch: schematic::read(v),
     }
@@ -387,6 +410,8 @@ fn to_json(p: &Prefs) -> serde_json::Value {
     let mut out = json!({
         "units": if p.units_mm { "mm" } else { "mil" },
         "agent_setting": p.agent_setting,
+        "release_notes_seen": p.notes_seen,
+        "release_notes_from": p.notes_from,
         "update_channel": p.update_channel.map(coppercraft_update::Channel::id),
         "sheet_grid_nm": p.sheet_grid,
         "board_grid_nm": p.board_grid,
@@ -404,7 +429,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "output_dir": p.output_dir,
         "layer_colors": colors,
         "cross_select": p.cross_select,
-        "auto_remove_loops": p.remove_loops,
+        "new_route_replaces_old": p.remove_loops,
         "cross_highlight_nets": p.cross_net,
         "shortcut_feedback": p.key_feedback,
         "remember_pair_route_choice": p.pair_remember,
@@ -424,7 +449,7 @@ fn save_to(f: &std::path::Path, p: &Prefs) -> Result<(), String> {
 }
 
 /// Use `p` from now on and write it to app data.
-fn store(p: &Prefs) -> Result<(), String> {
+pub(super) fn store(p: &Prefs) -> Result<(), String> {
     #[cfg(test)]
     TEST_PREFS.with(|t| *t.borrow_mut() = Some(p.clone()));
     if let Ok(mut g) = PREFS.write() {
@@ -510,6 +535,12 @@ const SCH_TREE: [(Page, &str); 8] = {
     out
 };
 
+/// Whether the tree lists `page`: a release leaves out a page with nothing built on it.
+fn listed(page: Page) -> bool {
+    let Page::Sch(s) = page else { return true };
+    SCH_PAGES.iter().find(|p| p.0 == s).and_then(|p| super::panel_fields::kind(&format!("prefs.schematic.{}", p.1))).is_some_and(|k| !k.sections.is_empty())
+}
+
 const TREE: [(&str, &[(Page, &str)]); 4] = [
     ("System", &[(Page::General, "General"), (Page::Autosave, "Autosave"), (Page::Keys, "Keyboard Shortcuts"), (Page::Navigation, "Cross Probing"), (Page::Outputs, "Outputs")]),
     ("Data Management", &[(Page::DeviceSheets, "Device Sheets")]),
@@ -550,17 +581,6 @@ impl Shell {
     pub(super) fn prefs_show_page(&mut self, page: &str) {
         self.prefs_show();
         self.prefs_ui.page = Page::named(page);
-    }
-
-    /// Tools > Cross Select Mode: flip it and keep the choice.
-    pub(super) fn prefs_toggle_cross_select(&mut self) {
-        let mut p = get();
-        p.cross_select = !p.cross_select;
-        let on = p.cross_select;
-        if let Err(e) = store(&p) {
-            self.messages.push(e);
-        }
-        self.messages.push(format!("Cross Select Mode {}", if on { "on: selecting parts selects them in the other editor too" } else { "off" }));
     }
 
     /// True while the rebinding box waits for keys, so they do not also run commands.
@@ -620,7 +640,7 @@ impl Shell {
                             .show(ui, |ui| ui.vertical(|ui| {
                                 for (group, pages) in TREE {
                                     egui::CollapsingHeader::new(RichText::new(group).strong()).default_open(true).show(ui, |ui| {
-                                        for (page, label) in pages {
+                                        for (page, label) in pages.iter().filter(|p| listed(p.0)) {
                                             if ui.selectable_label(self.prefs_ui.page == *page, *label).clicked() {
                                                 self.prefs_ui.page = *page;
                                             }
@@ -771,7 +791,7 @@ impl Shell {
                 });
                 ui.add_space(12.0);
                 title(ui, "Interactive Routing", "What finishing a route does to the net's older tracks.");
-                ui.checkbox(&mut p.remove_loops, "Automatically Remove Loops").on_hover_text("Off by default. A new route between two places an older one already joined replaces it. Rings, meshes and stubs that hang off the net at one place stay, and a net that would lose a connection keeps all its routing. Off keeps both routes.");
+                ui.checkbox(&mut p.remove_loops, "Automatically Remove Loops").on_hover_text("On by default. A new route between two places an older one already joined replaces it. Branches, connections by way of another pad, rings, meshes, stubs and vias in a pour or plane of the net stay, and a net that would lose a connection keeps all its routing. Off keeps both routes.");
                 ui.add_space(12.0);
                 title(ui, "Differential Pairs", "Interactive Routing (P,T) started on a net of a pair offers Route as pair (P,I) or Single track.");
                 ui.checkbox(&mut p.pair_remember, "Remember the choice until CopperCraft closes");
@@ -780,8 +800,8 @@ impl Shell {
             Page::Keys => self.keys_page(ui, p),
             Page::Navigation => {
                 title(ui, "Cross Probing", "How the schematic and the board follow each other.");
-                ui.checkbox(&mut p.cross_select, "Cross Select Mode: select the same parts in the other editor");
-                ui.label(RichText::new("Select R1 on a sheet, switch to the board, and R1 is selected there too (and the other way). Tools > Cross Select Mode toggles it.").color(t.form_dim).small());
+                ui.checkbox(&mut p.cross_select, "Cross probe: a selected part is selected and shown in the other editor");
+                ui.label(RichText::new("Click R1 on a sheet and R1 is selected on the board too (and the other way). A board that is on screen, in its own window or tiled beside the sheet, moves so you see R1.").color(t.form_dim).small());
                 ui.add_space(8.0);
                 ui.checkbox(&mut p.cross_net, "Highlight nets in both editors");
                 ui.label(RichText::new("A net you Ctrl+click on a sheet lights up on the board, and a net Ctrl+clicked on the board lights up on the sheets.").color(t.form_dim).small());
@@ -950,6 +970,7 @@ impl Shell {
             .bindings
             .iter()
             .enumerate()
+            .filter(|(_, b)| !self.ui.leaves_out(&b.command, b.context))
             .map(|(i, b)| Row { index: Some(i), command: b.command.clone(), title: self.label_of(&b.command).unwrap_or_else(|| super::keys::humanize(&b.command)), keys: coppercraft_keymap::chord_text(&b.keys).replace(',', ", "), ctx: b.context })
             .collect();
         if self.prefs_ui.show_unbound {
@@ -1023,8 +1044,7 @@ impl Shell {
                 ui.label(RichText::new(format!("Rebinding {title}:")).strong());
                 ui.monospace(if typed.is_empty() { "press the keys now (several keys make a chord)".to_string() } else { typed.clone() });
             });
-            for &i in &conflicts {
-                let b = &map.bindings[i];
+            for b in conflicts.iter().map(|&i| &map.bindings[i]).filter(|b| !self.ui.leaves_out(&b.command, b.context)) {
                 let what = self.label_of(&b.command).unwrap_or_else(|| super::keys::humanize(&b.command));
                 ui.label(RichText::new(format!("{} clashes with {what} ({}). Set will unbind it.", coppercraft_keymap::chord_text(&b.keys).replace(',', ", "), match b.context { Context::Any => "all editors", Context::Schematic => "Schematic", Context::Pcb => "PCB" })).color(solidcraft_theme::Tokens::get().warning));
             }
@@ -1094,6 +1114,27 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_shortcuts_of_a_release_name_no_unbuilt_command() {
+        use super::super::{popout::fake, soon::release_view};
+        let listed = |what: &str| {
+            let ctx = fake::context();
+            let mut s = Shell::new(&ctx, None);
+            s.prefs_show_page("keys");
+            (s.prefs_ui.show_unbound, s.prefs_ui.filter) = (true, what.into());
+            fake::pass(&ctx, vec![], |ui| s.prefs_dialog(ui.ctx()));
+            let shown = fake::pass(&ctx, vec![], |ui| s.prefs_dialog(ui.ctx())).0;
+            assert!(s.prefs_ui.map.as_ref().unwrap().1.bindings.iter().any(|b| b.command == "edit.select.board"), "the keymap itself keeps its line");
+            shown.iter().filter(|t| t.0 == what).count()
+        };
+        // One with a shortcut, one with none, and a built one. The search box shows the text once.
+        let of = || ["edit.select.board", "pcb.design.xsignals.create_xsignals", "edit.properties"].map(&listed);
+        let dev = of();
+        assert!(dev.iter().all(|n| *n > 1), "{dev:?}");
+        let _view = release_view::set();
+        assert_eq!(of(), [1, 1, dev[2]]);
+    }
+
+    #[test]
     fn long_preferences_pages_fit_after_the_viewport_shrinks() {
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
@@ -1121,6 +1162,8 @@ mod tests {
         let p = Prefs {
             agent_setting: "allow".into(),
             update_channel: Some(coppercraft_update::Channel::Main),
+            notes_seen: "0.2.0".into(),
+            notes_from: Some("0.1.3".into()),
             units_mm: false,
             sheet_grid: 1_270_000,
             board_grid: 127_000,
@@ -1140,7 +1183,7 @@ mod tests {
             cross_select: false,
             cross_net: false,
             key_feedback: false,
-            remove_loops: true,
+            remove_loops: false,
             pair_remember: false,
             auto_primary: -2,
             auto_secondary: 5,
@@ -1174,10 +1217,10 @@ mod tests {
     }
 
     #[test]
-    fn loop_removal_is_off_until_turned_on() {
-        assert!(!Prefs::default().remove_loops);
-        assert!(!from_json(&json!({"remove_loops": true})).remove_loops, "saved while on was the default, not chosen");
-        assert!(from_json(&json!({"auto_remove_loops": true})).remove_loops, "turning it on is remembered");
+    fn loop_removal_is_on_until_turned_off() {
+        assert!(Prefs::default().remove_loops);
+        assert!(from_json(&json!({"auto_remove_loops": false})).remove_loops, "saved while off was the default, not chosen");
+        assert!(!from_json(&json!({"new_route_replaces_old": false})).remove_loops, "turning it off is remembered");
     }
 
     #[test]

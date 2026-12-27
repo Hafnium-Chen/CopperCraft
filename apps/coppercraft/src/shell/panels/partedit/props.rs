@@ -123,6 +123,7 @@ impl Shell {
                 MORE => ("More details", coppercraft_model::param(&part.params, "Value").unwrap_or_default().to_string(), dim),
                 USED => ("Where it is used", String::new(), dim),
                 GRID => ("Grid", grid_text(symbol).into(), dim),
+                _ if soon_count(kind) == 0 => continue,
                 _ => ("Coming soon", soon_count(kind).to_string(), dim),
             };
             if rows::fold_in(ui, title, (if open[i] { "" } else { &summary }, colour), open[i]).clicked() {
@@ -263,7 +264,7 @@ impl Shell {
         let press = |ui: &mut Ui| rows::button(ui, "Check the part", 13.0).clicked();
         let mut check = ui.horizontal(|ui| {
             ui.set_min_height(32.0);
-            ui.label(egui::RichText::new(name).size(14.0).strong().color(colour));
+            ui.label(egui::RichText::new(name).size(rows::text_size(ui)).strong().color(colour));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| open && beside && press(ui)).inner
         }).inner;
         rows::note(ui, &match &part.verified {

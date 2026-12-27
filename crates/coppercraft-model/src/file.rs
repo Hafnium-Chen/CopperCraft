@@ -29,8 +29,9 @@
 //! object changes one line.
 //!
 //! Saving writes every file to a temporary name and renames it into place, the `.ccprj` last,
-//! then removes the documents and models the previous `.ccprj` listed that the project no longer
-//! has. Files it never listed are never touched. A lone `.ccsch` or `.ccpcb` opens as a project of that one document and saves back to it.
+//! then removes the models and pictures the previous `.ccprj` listed that the project no longer
+//! has. A sheet or board that was taken out keeps its file, unless its deletion was asked for: see
+//! [`removed`]. Files it never listed are never touched. A lone `.ccsch` or `.ccpcb` opens as a project of that one document and saves back to it.
 
 use crate::variant::key_names;
 use crate::{Id, LibraryPin, Model, Param, Project, StepHash, StoredVariant, change_order, pcb, sch};
@@ -38,10 +39,19 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
+use whole::Change;
 
 mod format;
+mod kept;
+mod missing;
+mod removed;
 mod seen;
-pub use seen::Seen;
+mod whole;
+pub use kept::{Entry, Keeps, guess_known, kept_files, keeps};
+pub use removed::{DocFile, Doomed, Left, Saved, Trash, doc_file, load_pictures, other_project, place, unlisted_by_save};
+pub use missing::missing_pictures;
+pub use seen::{Known, Seen};
+pub use whole::is_leftover;
 
 pub const PROJECT_EXT: &str = "ccprj";
 pub const SHEET_EXT: &str = "ccsch";
@@ -50,7 +60,7 @@ pub const PROJECT_FORMAT: &str = "ccprj 1";
 /// The newest formats of a sheet and a board. A file has the lowest number that keeps all it
 /// holds: see [`format`].
 pub const SHEET_FORMAT: &str = "ccsch 2";
-pub const BOARD_FORMAT: &str = "ccpcb 2";
+pub const BOARD_FORMAT: &str = "ccpcb 3";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -60,6 +70,9 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
+    /// A save stopped halfway, and `files` could not be put back as they were.
+    #[error("{said}")]
+    Partly { said: String, files: Vec<PathBuf> },
 }
 
 pub(crate) fn format_err(msg: impl Into<String>) -> Error {
@@ -84,7 +97,7 @@ struct DocRef {
     path: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct ModelRef {
     id: Id,
     name: String,
@@ -406,23 +419,46 @@ struct Previous {
     boards: BTreeMap<Id, String>,
     /// Every document and model it listed, for removing what the project no longer has.
     files: Vec<String>,
+    /// Every sheet and board, in its order.
+    order: Vec<Entry>,
+    models: Vec<ModelRef>,
+    next_id: u64,
+    /// The documents the project being saved never had: see [`Previous::set_apart`].
+    kept: Vec<Entry>,
+}
+
+fn read_previous(header: &Path) -> Previous {
+    std::fs::read(header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default()
+}
+
+/// What the `.ccprj` at `header` lists, as a save of `project` over it takes it.
+fn listed_in(project: &Project, header: &Path) -> Previous {
+    let mut prev = read_previous(header);
+    prev.set_apart(&project.left, &dir_of(header));
+    prev
 }
 
 fn previous(header: &str) -> Previous {
     let mut out = Previous::default();
     let parsed: Result<(ProjectHeader, Vec<ProjectLine>), Error> = parse_doc(header, PROJECT_FORMAT, "");
-    let Ok((_, lines)) = parsed else { return out };
+    let Ok((head, lines)) = parsed else { return out };
+    out.next_id = head.next_id;
     for l in lines {
         match l {
             ProjectLine::Sheet(r) if relative(&r.path).is_ok() => {
                 out.files.push(r.path.clone());
+                out.order.push(Entry { id: r.id, sheet: true, rel: r.path.clone() });
                 out.sheets.entry(r.id).or_insert(r.path);
             }
             ProjectLine::Board(r) if relative(&r.path).is_ok() => {
                 out.files.push(r.path.clone());
+                out.order.push(Entry { id: r.id, sheet: false, rel: r.path.clone() });
                 out.boards.entry(r.id).or_insert(r.path);
             }
-            ProjectLine::Model(m) if relative(&m.path).is_ok() => out.files.push(m.path),
+            ProjectLine::Model(m) if relative(&m.path).is_ok() => {
+                out.files.push(m.path.clone());
+                out.models.push(m);
+            }
             ProjectLine::Logo(l) | ProjectLine::Image(l) if relative(&l.path).is_ok() => out.files.push(l.path),
             _ => {}
         }
@@ -431,8 +467,8 @@ fn previous(header: &str) -> Previous {
 }
 
 /// The path, relative to the `.ccprj`, that each sheet and board is saved at: the one the
-/// previous `.ccprj` gave it, or a new one from its name that no file in `dir` has: a file the
-/// project never listed is not its to replace.
+/// previous `.ccprj` gave it, or a new one from its name that no file in `dir` has but the
+/// `listed` ones: any other is not its to replace.
 fn doc_paths(project: &Project, prev: &Previous, listed: &[String], dir: Option<&Path>) -> (Vec<String>, Vec<String>) {
     // Kept paths first, so a new document never takes a name an existing one keeps.
     let mut taken: BTreeSet<String> = project
@@ -440,6 +476,8 @@ fn doc_paths(project: &Project, prev: &Previous, listed: &[String], dir: Option<
         .iter()
         .filter_map(|s| prev.sheets.get(&s.id))
         .chain(project.boards.iter().filter_map(|b| prev.boards.get(&b.id)))
+        // Another document's, also where only upper and lower case differ: that is one file on some disks.
+        .chain(prev.kept.iter().map(|e| &e.rel))
         .map(|p| p.to_lowercase())
         .collect();
     let listed: BTreeSet<String> = listed.iter().map(|p| p.to_lowercase()).collect();
@@ -484,8 +522,9 @@ pub fn doc_names(project: &Project, saved: Option<&Path>) -> DocNames {
             DocNames { project: name.clone(), sheets: one(project.sheets.len()), boards: one(project.boards.len()) }
         }
         Some(Target::Project(header)) => {
-            let prev = std::fs::read(&header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
-            let (sheets, boards) = doc_paths(project, &prev, &prev.files, Some(&dir_of(&header)));
+            let mut prev = listed_in(project, &header);
+            prev.recall(project, &dir_of(&header));
+            let (sheets, boards) = doc_paths(project, &prev, &[], Some(&dir_of(&header)));
             DocNames { project: file_name(&header), sheets, boards }
         }
         None => {
@@ -503,9 +542,10 @@ struct Rendered {
     missing: BTreeSet<String>,
 }
 
-fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path) -> Result<Rendered, Error> {
+/// `local`: the files stay on this computer, so they may name its folders.
+fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, local: bool) -> Result<Rendered, Error> {
     let mut head = Doc::default();
-    head.header(&ProjectHeader { format: PROJECT_FORMAT.into(), name: project.name.clone(), next_id: project.next_id, altium: project.altium.as_ref().map(|l| l.seen_from(dir)) })?;
+    head.header(&ProjectHeader { format: PROJECT_FORMAT.into(), name: project.name.clone(), next_id: project.next_id, altium: project.altium.as_ref().map(|l| if local { l.local_from(dir) } else { l.shared_from(dir) }) })?;
     for p in &project.params {
         head.line("param", p)?;
     }
@@ -520,13 +560,22 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path) -> 
     }
     let (mut files, mut missing) = (BTreeMap::new(), BTreeSet::new());
     let (sheet_paths, board_paths) = doc_paths(project, prev, listed, Some(dir));
+    let keeps = prev.keeps(dir);
+    let mut listed = vec![];
     for (sheet, path) in project.sheets.iter().zip(sheet_paths) {
-        head.line("sheet", &DocRef { id: sheet.id, path: path.clone() })?;
+        listed.push(DocRef { id: sheet.id, path: path.clone() });
         files.insert(path, sheet_text(sheet)?.into_bytes());
     }
+    for r in prev.in_place(listed, true) {
+        head.line("sheet", &r)?;
+    }
+    let mut listed = vec![];
     for (board, path) in project.boards.iter().zip(board_paths) {
-        head.line("board", &DocRef { id: board.id, path: path.clone() })?;
+        listed.push(DocRef { id: board.id, path: path.clone() });
         files.insert(path, board_text(board)?.into_bytes());
+    }
+    for r in prev.in_place(listed, false) {
+        head.line("board", &r)?;
     }
     for m in &project.models {
         let path = format!("models/{}.step", m.sha256());
@@ -537,20 +586,32 @@ fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path) -> 
             files.insert(path, m.step.clone());
         }
     }
+    for m in &keeps.model_refs {
+        if !project.models.iter().any(|o| o.id == m.id) {
+            head.line("model", m)?;
+        }
+        missing.insert(m.path.clone());
+    }
     if !project.logo.is_empty() {
         head.line("logo", &LogoRef { path: LOGO_FILE.into() })?;
         files.insert(LOGO_FILE.into(), project.logo.to_vec());
     }
+    let lost = missing_pictures(project);
+    if lost.contains_key(LOGO_FILE) {
+        head.line("logo", &LogoRef { path: LOGO_FILE.into() })?;
+    }
     // Only pictures a sheet still uses are saved.
     let used: std::collections::BTreeSet<&str> = project.sheets.iter().flat_map(|s| s.items.iter()).filter_map(|i| if let sch::Kind::Image(m) = &i.kind { Some(m.hash.as_str()) } else { None }).collect();
     for (hash, png) in project.images.iter() {
-        if !used.contains(hash.as_str()) {
-            continue;
+        if used.contains(hash.as_str()) {
+            files.insert(format!("{IMAGE_DIR}/{hash}.png"), png.clone());
         }
-        let path = format!("{IMAGE_DIR}/{hash}.png");
-        head.line("image", &LogoRef { path: path.clone() })?;
-        files.insert(path, png.clone());
     }
+    for l in keeps.images_with(files.keys().filter(|f| f.starts_with("images/") && f.ends_with(".png")).chain(lost.keys().filter(|f| *f != LOGO_FILE)).cloned()) {
+        head.line("image", &l)?;
+    }
+    missing.extend(keeps.images);
+    missing.extend(lost.into_keys());
     Ok(Rendered { header: head.0, files, missing })
 }
 
@@ -718,15 +779,20 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
                 let hash = m.path.strip_prefix("models/").and_then(|f| f.strip_suffix(".step")).filter(|h| step.is_empty() || h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
                 p.models.push(Model { hash: hash.map(|h| StepHash::known(h.into())).unwrap_or_default(), ..Model::new(m.id, m.name, step) });
             }
-            ProjectLine::Logo(l) => p.logo = read_bytes(read, dir, &l.path)?.into(),
+            ProjectLine::Logo(l) => match missing::read_picture(read, dir, &l.path)? {
+                Some(png) => p.logo = png.into(),
+                None => p.logo_missing = true,
+            },
             ProjectLine::Image(l) => {
-                let png = read_bytes(read, dir, &l.path)?;
-                p.images.insert(sha256_hex(&png), png);
+                if let Some(png) = missing::read_picture(read, dir, &l.path)? {
+                    p.images.insert(sha256_hex(&png), png);
+                }
             }
         }
     }
-    own_ids(&mut p, &listed)?;
+    own_ids(&mut p, &listed, dir, header_name)?;
     own_item_ids(&mut p, &were);
+    p.plain_documents();
     // A merge of two branches can bring in ids past the header's count: never reuse them.
     p.next_id = p.next_id.max(max_id(&p) + 1);
     Ok(p)
@@ -747,13 +813,13 @@ struct Listed {
 /// merging the `.ccprj` gives the second a new one there, which its own file cannot know yet, and
 /// a merge by hand may leave both with the same. Any other difference between a document and the
 /// project is a file that is not the one the project means, and is refused.
-fn own_ids(p: &mut Project, listed: &[Listed]) -> Result<(), Error> {
+fn own_ids(p: &mut Project, listed: &[Listed], dir: &Path, header: &str) -> Result<(), Error> {
     let mut seen = BTreeSet::new();
     let mut next = p.next_id.max(max_id(p) + 1).max(listed.iter().map(|l| l.id.0 + 1).max().unwrap_or(0));
     for l in listed {
         let twin = || listed.iter().any(|o| o.path != l.path && o.own == l.own && o.id == l.own);
         if l.own != l.id && !twin() {
-            return Err(format_err(format!("{}: {} id {} but the project lists {}", l.path, l.what, l.own.0, l.id.0)));
+            return Err(format_err(format!("{path} holds {what} id {own}, but {header} lists it as {what} id {id}: it may be the file of another {what}. Put the right {path} back, from git or a backup; or, if this is the right one, change the id in its line of {header} to {own}", path = l.path, what = l.what, own = l.own.0, id = l.id.0)));
         }
         let id = if seen.insert(l.id) { l.id } else { next += 1; Id(next - 1) };
         if id != l.own {
@@ -761,6 +827,10 @@ fn own_ids(p: &mut Project, listed: &[Listed]) -> Result<(), Error> {
                 "sheet" => p.sheets[l.at].id = id,
                 _ => p.boards[l.at].id = id,
             }
+        }
+        if id != l.id {
+            // The `.ccprj` does not know the new Id yet, and it is saved to its own file.
+            p.left.note(dir, id, &l.path);
         }
     }
     Ok(())
@@ -884,30 +954,10 @@ fn target(project: &Project, path: &Path) -> Result<Target, Error> {
 
 // ---- disk
 
-/// Write `bytes` to `path` through a temporary file and a rename. Unchanged files are left
-/// alone, so their modification times stay put.
+/// Write `bytes` to `path` through a temporary file and a rename. An unchanged file is left
+/// alone, so its modification time stays put.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    if std::fs::read(path).is_ok_and(|old| old == bytes) {
-        return Ok(());
-    }
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)?;
-    }
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.tmp{}", std::process::id()));
-    std::fs::write(&tmp, bytes)?;
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e.into());
-    }
-    Ok(())
-}
-
-fn remove_if_present(path: &Path) -> Result<(), Error> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
-    }
+    whole::write_all(&[whole::Change::write(path.to_path_buf(), bytes)]).map(drop)
 }
 
 fn dir_of(path: &Path) -> PathBuf {
@@ -923,64 +973,113 @@ pub fn destination(project: &Project, path: &Path) -> Result<PathBuf, Error> {
 
 /// Save the project. `path` is the `.ccprj` to write, a folder to write `<name>.ccprj` in, or a
 /// lone `.ccsch`/`.ccpcb` when the project is
-/// just that one document. Returns the file written, which is the path to open it again.
+/// just that one document. Returns the file written, which is the path to open it again. The files
+/// of sheets and boards it no longer has stay: [`save_own`] sees to those that are to be deleted.
 pub fn save(project: &Project, path: &Path) -> Result<PathBuf, Error> {
-    write_project(project, path, true)
+    save_own(project, path, &|_| Err("only a save of the open project deletes files".into())).map(|s| s.file)
 }
 
-/// [`save`] over a project that is not this one: its documents are removed as `save` removes
-/// them, and none of its file names are taken over (sheets are matched by id, which two
+/// [`save`], and move the files of the documents in [`Project::doomed`] to the Trash with `trash`.
+pub fn save_own(project: &Project, path: &Path, trash: Trash) -> Result<Saved, Error> {
+    save_own_with(project, path, trash, None)
+}
+
+/// The project's own part library, written with it: its path and what it is to hold.
+pub type Library<'a> = Option<(&'a Path, &'a str)>;
+
+/// [`save_own`], with the project's `library`: all of the files are written, or none.
+pub fn save_own_with(project: &Project, path: &Path, trash: Trash, library: Library) -> Result<Saved, Error> {
+    write_project(project, path, Over::Own(trash), library)
+}
+
+/// [`save`] into a folder that only holds a copy of `project`, as an autosave is: what the project
+/// no longer has is removed from it for good.
+pub fn save_mirror(project: &Project, path: &Path) -> Result<PathBuf, Error> {
+    write_project(project, path, Over::Mirror, None).map(|s| s.file)
+}
+
+/// [`save`] over a project that is not this one: its documents are removed, and none of its file names are taken over (sheets are matched by id, which two
 /// unrelated projects share).
 pub fn save_replacing(project: &Project, path: &Path) -> Result<PathBuf, Error> {
-    write_project(project, path, false)
+    save_replacing_with(project, path, None).map(|s| s.file)
 }
 
-fn write_project(project: &Project, path: &Path, keep_names: bool) -> Result<PathBuf, Error> {
+/// [`save_replacing`], with the project's `library`: all of the files are written, or none.
+pub fn save_replacing_with(project: &Project, path: &Path, library: Library) -> Result<Saved, Error> {
+    write_project(project, path, Over::Other, library)
+}
+
+/// What a save writes over.
+enum Over<'a> {
+    /// The project's own files, if any.
+    Own(Trash<'a>),
+    Mirror,
+    /// Another project.
+    Other,
+}
+
+fn write_project(project: &Project, path: &Path, over: Over, library: Library) -> Result<Saved, Error> {
+    let library = library.map(|(path, text)| Change::write(path.to_path_buf(), text.as_bytes()));
     let header = match target(project, path)? {
-        Target::Lone(doc) => return save_lone(project, &doc),
+        Target::Lone(doc) => return Ok(Saved { file: save_lone(project, &doc, library)?, left: project.left.clone(), warnings: vec![] }),
         Target::Project(h) => h,
     };
     let dir = dir_of(&header);
-    let prev = std::fs::read(&header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
+    let mut prev = read_previous(&header);
+    let (own, keep_names) = (matches!(over, Over::Own(_)), !matches!(over, Over::Other));
+    if own {
+        prev.set_apart(&project.left, &dir);
+        prev.recall(project, &dir);
+    }
     let fresh = Previous::default();
-    let rendered = render(project, if keep_names { &prev } else { &fresh }, &prev.files, &dir)?;
+    let rendered = render(project, if keep_names { &prev } else { &fresh }, if own { &[] } else { &prev.files }, &dir, matches!(over, Over::Mirror))?;
     let orders = change_order::to_save(&header, &project.change_orders, keep_names)?;
-    // Where names ignore case (macOS, Windows), `Main` and `main` are one file: rename it to the
-    // new spelling first.
-    for old in &prev.files {
-        if let Some(new) = rendered.files.keys().find(|k| *k != old && k.to_lowercase() == old.to_lowercase()) {
-            // Nothing there to rename is fine: the file is written below.
-            let _ = std::fs::rename(dir.join(relative(old)?), dir.join(relative(new)?));
-        }
-    }
+    // Where names ignore case (macOS, Windows), `Main` and `main` are one file, which gets the
+    // new spelling. Over its own files a save takes no name that another file has.
+    let was = |new: &str| {
+        let old = prev.files.iter().filter(|_| !own).find(|k| *k != new && k.to_lowercase() == new.to_lowercase())?;
+        let (old, new) = (dir.join(old), dir.join(new));
+        old.canonicalize().is_ok_and(|o| new.canonicalize().is_ok_and(|n| n == o)).then_some(old)
+    };
+    let mut changes = vec![];
     for (rel, bytes) in &rendered.files {
-        write_atomic(&dir.join(relative(rel)?), bytes)?;
+        changes.push(Change { was: was(rel), ..Change::write(dir.join(relative(rel)?), bytes) });
     }
-    write_atomic(&header, rendered.header.as_bytes())?;
-    match orders {
-        Some(text) => change_order::write(&header, &text)?,
-        None if !keep_names => remove_if_present(&change_order::path_of(&header))?,
-        None => {}
+    if orders.is_some() || !keep_names {
+        changes.push(Change { path: change_order::path_of(&header), bytes: orders.as_ref().map(|t| t.as_bytes()), was: None });
     }
+    changes.extend(library);
+    // Last: until it is there, the project is the old one.
+    changes.push(Change::write(header.clone(), rendered.header.as_bytes()));
+    let stale = whole::write_all(&changes)?;
     // Only our own kinds of file in the project's own folder: a hand-edited `.ccprj`, or one from
     // somebody else, cannot make a save delete anything else.
     let ours = |p: &str| in_folder(p) && (has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png")));
-    let gone: Vec<String> = prev.files.into_iter().filter(|old| ours(old) && !rendered.files.contains_key(old) && !rendered.missing.contains(old)).collect();
-    if !gone.is_empty() {
-        // An old name can still be a file just written, on a disk that ignores case or how
-        // Unicode spells a letter: compare the files themselves, not their names.
-        let written: BTreeSet<PathBuf> = rendered.files.keys().filter_map(|k| dir.join(relative(k).ok()?).canonicalize().ok()).collect();
-        for old in gone {
-            let path = dir.join(relative(&old)?);
-            if !path.canonicalize().is_ok_and(|p| written.contains(&p)) {
-                remove_if_present(&path)?;
-            }
+    let is_doc = |p: &str| has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT);
+    let mut gone: Vec<&String> = prev.files.iter().filter(|old| ours(old) && !(own && is_doc(old))).filter(|old| !rendered.files.contains_key(*old) && !rendered.missing.contains(*old)).collect();
+    // An old name can still be a file just written, on a disk that ignores case or how
+    // Unicode spells a letter: compare the files themselves, not their names.
+    let written: BTreeSet<PathBuf> = rendered.files.keys().filter_map(|k| dir.join(relative(k).ok()?).canonicalize().ok()).collect();
+    let (left, mut warnings) = match over {
+        Over::Own(trash) => removed::settle(project, &header, &prev, &written, trash),
+        _ => Default::default(),
+    };
+    if own {
+        let pictures: Vec<&String> = gone.iter().copied().filter(|p| p.starts_with("images/")).collect();
+        let shown = removed::still_shown(&dir, &prev, &pictures);
+        gone.retain(|p| !shown.contains(*p));
+    }
+    for old in gone {
+        let path = dir.join(old);
+        if !path.canonicalize().is_ok_and(|p| written.contains(&p)) && let Err(e) = std::fs::remove_file(&path) && e.kind() != std::io::ErrorKind::NotFound {
+            warnings.push(format!("the project no longer uses {}, which could not be deleted: {e}. Delete it yourself", path.display()));
         }
     }
-    Ok(header)
+    warnings.extend(stale.iter().map(|f| format!("{} is what a file was before this save and could not be deleted. Delete it yourself", f.display())));
+    Ok(Saved { file: header, left, warnings })
 }
 
-fn save_lone(project: &Project, path: &Path) -> Result<PathBuf, Error> {
+fn save_lone(project: &Project, path: &Path, library: Option<Change>) -> Result<PathBuf, Error> {
     let lone = |what: &str| format_err(format!("{} holds one {what}; this project has {} sheets, {} boards and {} models, so save it as a .{PROJECT_EXT}", path.display(), project.sheets.len(), project.boards.len(), project.models.len()));
     // What a lone document has no place for. The library a save writes beside the file is kept there.
     let lost: Vec<&str> = [
@@ -988,7 +1087,7 @@ fn save_lone(project: &Project, path: &Path) -> Result<PathBuf, Error> {
         ("variants", !project.variants.is_empty()),
         ("harness types", !project.harness_types.is_empty()),
         ("libraries", project.libraries.iter().any(|l| !(l.name == "project" && l.url.is_empty()))),
-        ("a logo", !project.logo.is_empty()),
+        ("a logo", !project.logo.is_empty() || project.logo_missing),
         ("images", !project.images.is_empty()),
         ("change orders", !project.change_orders.is_empty()),
     ].into_iter().filter_map(|(what, there)| there.then_some(what)).collect();
@@ -1006,7 +1105,8 @@ fn save_lone(project: &Project, path: &Path) -> Result<PathBuf, Error> {
             _ => return Err(lone("board")),
         }
     };
-    write_atomic(path, text.as_bytes())?;
+    let doc = Change::write(path.to_path_buf(), text.as_bytes());
+    whole::write_all(&library.into_iter().chain([doc]).collect::<Vec<_>>())?;
     Ok(path.to_path_buf())
 }
 
@@ -1023,7 +1123,7 @@ pub fn open(path: &Path) -> Result<Project, Error> {
 pub fn own_files(path: &Path) -> Vec<PathBuf> {
     let Ok(file) = locate(path) else { return vec![] };
     let dir = dir_of(&file);
-    let prev = std::fs::read(&file).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
+    let prev = read_previous(&file);
     let docs: Vec<PathBuf> = prev.sheets.values().chain(prev.boards.values()).filter_map(|rel| Some(dir.join(relative(rel).ok()?))).collect();
     std::iter::once(file).chain(docs).collect()
 }
@@ -1031,17 +1131,6 @@ pub fn own_files(path: &Path) -> Vec<PathBuf> {
 /// Whether a path a project gives stays in the project's own folder.
 fn in_folder(rel: &str) -> bool {
     Path::new(rel).components().all(|c| matches!(c, Component::Normal(_)))
-}
-
-/// The sheets and boards that [`save`] of `project` to `path`, its own file, would remove: the
-/// `.ccprj` there lists them and `project` has them no more.
-pub fn removed_by_save(project: &Project, path: &Path) -> Vec<PathBuf> {
-    let names = doc_names(project, Some(path));
-    let kept: BTreeSet<String> = names.sheets.iter().chain(&names.boards).map(|n| n.to_lowercase()).collect();
-    let Ok(file) = locate(path) else { return vec![] };
-    let dir = dir_of(&file);
-    let prev = std::fs::read(&file).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
-    prev.sheets.values().chain(prev.boards.values()).filter(|rel| in_folder(rel) && !kept.contains(&rel.to_lowercase())).map(|rel| dir.join(rel)).filter(|f| f.is_file()).collect()
 }
 
 /// The file `open` reads for `path`: `path` itself, or a folder's single .ccprj.

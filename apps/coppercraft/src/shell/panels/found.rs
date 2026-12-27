@@ -151,6 +151,7 @@ impl Rules {
     fn class(&self, kind: &str) -> String {
         match (kind, self.class.get(kind)) {
             ("pour_out_of_date", _) => class_name(&RuleKind::ModifiedPolygon).into(),
+            ("no_net", _) => class_name(&RuleKind::UnRoutedNet).into(),
             (_, Some(name)) => (*name).into(),
             _ => humanize(kind),
         }

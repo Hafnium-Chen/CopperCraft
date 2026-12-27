@@ -13,6 +13,7 @@ mod holes;
 mod length;
 mod material;
 mod mfg;
+mod no_net;
 pub mod names;
 mod cut_off;
 mod rats;
@@ -58,7 +59,7 @@ pub const SLACK: f64 = 1000.0;
 const ROUNDING: Coord = 10;
 
 /// How far a flattened arc may stray from the true one, in nanometres.
-const ARC_TOLERANCE: Coord = 400;
+pub const ARC_TOLERANCE: Coord = 400;
 
 /// Fallback limits, used for any rule kind a board has no rule of at all (so a board with only
 /// some rules, or none, is still checked for everything).
@@ -173,7 +174,12 @@ const MFG_DEFAULTS: &[(RuleKind, &str, Coord)] = &[
 /// The rules a run checks: [`effective_rules`] that are enabled and that the checker reads, as
 /// (rule kind, rule name). Empty only when the board turned every one of them off.
 pub fn evaluated_rules(board: &Board) -> Vec<(RuleKind, String)> {
-    effective_rules(board).iter().filter(|r| r.enabled() && r.get("DRCCHECK") != Some("FALSE") && checks(&r.kind())).map(|r| (r.kind(), r.name().to_string())).collect()
+    effective_rules(board).iter().filter(|r| r.enabled() && !silent(r) && !vias::by_template(r) && checks(&r.kind())).map(|r| (r.kind(), r.name().to_string())).collect()
+}
+
+/// The rule guides routing, but DRC reports nothing under it.
+fn silent(r: &Rule) -> bool {
+    r.get("DRCCHECK") == Some("FALSE")
 }
 
 /// The violation kind a rule of `kind` reports, when it has one.
@@ -237,6 +243,8 @@ pub enum Kind {
     ViaSize,
     EdgeClearance,
     Unrouted,
+    /// Copper drawn on the board that is on no net. A warning, one for each connected piece.
+    NoNet,
     /// Copper inside a keepout region.
     KeepOut,
     /// Overlapping component courtyards.
@@ -302,7 +310,7 @@ pub enum Kind {
 impl Kind {
     /// "error", or "warning" for findings that do not stop a board being made.
     pub fn severity(self) -> &'static str {
-        if matches!(self, Kind::ComponentOffBoard | Kind::AcuteAngle | Kind::UncheckedScope | Kind::UncheckedPart) { "warning" } else { "error" }
+        if matches!(self, Kind::ComponentOffBoard | Kind::AcuteAngle | Kind::UncheckedScope | Kind::UncheckedPart | Kind::NoNet) { "warning" } else { "error" }
     }
 }
 
@@ -395,10 +403,11 @@ struct Ctx<'a> {
 
 /// Run every check on a board, driven by its rules (see [`effective_rules`]). A rule with
 /// `DRCCHECK=FALSE` still guides routing but is checked as if disabled (an Altium design whose
-/// batch DRC leaves that rule kind out imports this way).
+/// batch DRC leaves that rule kind out imports this way). Only a differential pair rule stays on:
+/// it still takes its tracks from the Width rule.
 pub fn check(board: &Board) -> Vec<Violation> {
     let mut rules = effective_rules(board);
-    for r in rules.iter_mut().filter(|r| r.get("DRCCHECK") == Some("FALSE")) {
+    for r in rules.iter_mut().filter(|r| silent(r) && r.kind() != RuleKind::DiffPairsRouting) {
         r.set_enabled(false);
     }
     let mut out = check_rules(board, &rules);
@@ -638,9 +647,9 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// RoutingVias: the via's diameter and hole within the rule's min..max.
+    /// RoutingVias: the via's diameter and hole within the rule's min..max, unless it goes by template.
     fn via_size(&mut self, owner: usize, v: &Via, key: &ItemRef, at: Point) {
-        let Some(r) = applicable(self.rules, &RuleKind::RoutingVias, &self.infos[owner], None) else { return };
+        let Some(r) = applicable(self.rules, &RuleKind::RoutingVias, &self.infos[owner], None).filter(|r| !vias::by_template(r)) else { return };
         let RuleValues::RoutingVias(rv) = r.values() else { return };
         let checks = [("diameter", v.diameter, rv.min_width.map(|l| l.0), rv.max_width.map(|l| l.0)), ("hole", v.hole, rv.min_hole.map(|l| l.0), rv.max_hole.map(|l| l.0))];
         for (what, size, min, max) in checks {
@@ -761,7 +770,8 @@ impl<'a> Ctx<'a> {
     /// Clearance, shorts and connectivity, from one sweep over each layer.
     fn pairs(&mut self, board: &Board) {
         let clearances = Clearances::of(self.rules);
-        let margin = clearances.reach();
+        // At least TOUCH, so copper that near is joined on a board without a clearance too.
+        let margin = clearances.reach().max(TOUCH as Coord);
         let mut uf = self.copper_islands();
         let tie_nets = self.tie_nets();
         let tie_joins = |copper: usize, net: Option<NetId>| net.is_some_and(|n| tie_nets.get(&copper).is_some_and(|nets| nets.contains(&n)));
@@ -793,7 +803,7 @@ impl<'a> Ctx<'a> {
                         continue;
                     }
                     // Nothing at `margin` or beyond can short or break a clearance.
-                    let Some((d, at)) = distance_within(&oi.geo, &oj.geo, (margin as f64).max(TOUCH) + 1.0) else { continue };
+                    let Some((d, at)) = distance_within(&oi.geo, &oj.geo, margin as f64 + 1.0) else { continue };
                     if same {
                         if d <= TOUCH {
                             uf.union(i, j);
@@ -839,6 +849,7 @@ impl<'a> Ctx<'a> {
         }
         self.out.extend(found);
         self.unrouted(board, &mut uf);
+        self.no_net(board);
     }
 
     fn unrouted(&mut self, board: &Board, uf: &mut Uf) {

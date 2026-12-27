@@ -4,6 +4,7 @@
 //! the files the design was imported from, as an import reads them, with their ids here.
 
 use crate::altium_merge::{board_pairs, renumber, sheet_pairs};
+use crate::altium_names::{Names, as_exported, rename};
 use crate::altium_twins::find;
 use crate::commands::add_existing::each_id;
 use coppercraft_altium_import::import;
@@ -46,7 +47,7 @@ fn save(link: &AltiumLink, store: &Path, all: &[Export]) -> Result<(), String> {
 /// where Altium's are is marked: what Altium saves there later comes from it.
 pub fn exports(link: &AltiumLink, store: &Path) -> Vec<Export> {
     let mut all: Vec<Export> = std::fs::read(file(link, store)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
-    let there = |e: &Export| AltiumLink { path: link.path.clone(), files: e.files.clone() }.differs(&link.path).is_empty();
+    let there = |e: &Export| AltiumLink { files: e.files.clone(), ..link.clone() }.differs(&link.path).is_empty();
     if let Some(e) = all.iter_mut().rev().find(|e| there(e)).filter(|e| !e.taken) {
         e.taken = true;
         // Not written, the question of `asks` comes up once more.
@@ -70,6 +71,9 @@ pub fn remember(p: &Project, link: &AltiumLink, store: &Path, main: &Path) -> Re
         return Ok(());
     }
     let mut there = import(main).map_err(|e| e.to_string())?.project;
+    let mut p = p.clone();
+    as_exported(&mut p, &there, None)?;
+    let p = &p;
     let mut ids: HashMap<u64, u64> = HashMap::new();
     ids.extend(sheet_pairs(&known, &there).into_iter().map(|(i, j)| (there.sheets[j].id.0, known.sheets[i].id.0)));
     ids.extend(board_pairs(&known, &there).into_iter().map(|(i, j)| (there.boards[j].id.0, known.boards[i].id.0)));
@@ -110,6 +114,27 @@ fn only(p: &mut Project, keep: impl Fn(Id) -> bool) {
 }
 
 impl Export {
+    /// The documents it wrote, with only what was new in them, and whether they were seen where
+    /// Altium's are.
+    pub(crate) fn wrote(&self) -> Option<(Project, bool)> {
+        let sheets = self.sheets.iter().map(|s| Some(read_sheet(s).ok()?.into())).collect::<Option<_>>()?;
+        let boards = self.boards.iter().map(|b| Some(read_board(b).ok()?.into())).collect::<Option<_>>()?;
+        Some((Project { sheets, boards, altium: Some(AltiumLink { files: self.files.clone(), ..Default::default() }), ..Default::default() }, self.taken))
+    }
+
+    /// With its documents under other names.
+    pub(crate) fn renamed(&self, to: &Names) -> Export {
+        let mut out = self.clone();
+        // One that cannot be read is left as it is, for `project` to say so.
+        if let Some((mut p, _)) = self.wrote().filter(|_| !to.is_empty()) {
+            rename(&mut p, to);
+            if let (Ok(sheets), Ok(boards)) = (p.sheets.iter().map(|s| write_sheet(s)).collect(), p.boards.iter().map(|b| write_board(b)).collect()) {
+                (out.sheets, out.boards) = (sheets, boards);
+            }
+        }
+        out
+    }
+
     /// What was new, as a design. Its other ids are new ones from `next`.
     fn project(&self, next: &mut u64) -> Option<Project> {
         let mut p = Project::default();

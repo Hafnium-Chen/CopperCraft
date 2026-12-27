@@ -2,6 +2,7 @@
 //! courtyards (Altium's ComponentClearance) and parts off the board.
 
 use super::*;
+use std::collections::hash_map::Entry;
 
 impl Ctx<'_> {
     pub(crate) fn fab(&mut self, board: &Board) {
@@ -43,18 +44,32 @@ impl Ctx<'_> {
         of.peek().is_some() && of.all(|r| !r.enabled())
     }
 
-    /// Copper of any kind inside a keepout region of its layer (or of the all-layer KeepOut layer).
-    /// Copper that only meets the edge is outside it: Altium pours right up to a keepout. A
-    /// keepout on a net (Altium files have them) lets that net's own copper in. A pad no bigger
-    /// than its hole has no copper to keep out.
+    /// Copper of any kind inside a keepout region of its layer (or of the all-layer KeepOut layer),
+    /// or closer to a track, arc or fill drawn on the KeepOut layer than the Clearance rule asks.
+    /// Copper that only meets a region's edge is outside it: Altium pours right up to a keepout. A
+    /// keepout on a net (Altium files have them) lets that net's own copper in, and one for some
+    /// kinds of object only ([`Board::keepout_kinds`]) lets the others in. A pad no bigger than its
+    /// hole has no copper to keep out.
     fn keepouts(&mut self, board: &Board) {
+        let some: HashMap<Id, &[KeptOut]> = board.keepout_kinds.iter().map(|k| (k.id, &k.kinds[..])).collect();
         let mut zones: Vec<Zone> = vec![];
         let mut add = |cx: &Self, item: &Item, xf: Place, comp: Option<&Component>| {
-            let pcb::Kind::Region { layer, polygon, kind: RegionKind::KeepOut } = &item.kind else { return };
-            let layers = if *layer == Layer::KeepOut { (0..cx.copper.count()).collect() } else { cx.copper.targets(*layer, xf.mirror()) };
-            let ring: Vec<Point> = polygon.outline.iter().map(|p| xf.p(*p)).collect();
+            let (layers, geos, line) = match &item.kind {
+                pcb::Kind::Region { layer, polygon, kind: RegionKind::KeepOut } => {
+                    let layers = if *layer == Layer::KeepOut { (0..cx.copper.count()).collect() } else { cx.copper.targets(*layer, xf.mirror()) };
+                    let ring: Vec<Point> = polygon.outline.iter().map(|p| xf.p(*p)).collect();
+                    (layers, vec![Geo::polygon(vec![inset(&ring)])], None)
+                }
+                pcb::Kind::Track { layer: Layer::KeepOut, .. } | pcb::Kind::Arc { layer: Layer::KeepOut, .. } | pcb::Kind::Fill { layer: Layer::KeepOut, .. } => {
+                    let Some((_, shape)) = shapes::Shape::of(&item.kind, xf) else { return };
+                    // Altium's internal planes run on under such a line.
+                    let layers = (0..cx.copper.count()).filter(|&p| !matches!(cx.copper.0[p], Layer::Plane(_))).collect();
+                    (layers, geos(shape, ARC_TOLERANCE), Some(cx.info(item, comp)))
+                }
+                _ => return,
+            };
             let key = comp.map_or(ItemRef::Item(item.id), |c| ItemRef::Part { designator: c.designator.clone(), id: item.id });
-            zones.push(Zone { layers, geo: Geo::polygon(vec![inset(&ring)]), key, part: comp.map(|c| c.designator.clone()), net: item.net.and_then(|n| board.net_name(n)) });
+            zones.push(Zone { layers, geos, line, key, part: comp.map(|c| c.designator.clone()), net: item.net.and_then(|n| board.net_name(n)), only: some.get(&item.id).copied() });
         };
         for item in &board.items {
             add(self, item, Place::FREE, None);
@@ -64,20 +79,46 @@ impl Ctx<'_> {
                 add(self, item, Place::of(comp), Some(comp));
             }
         }
-        let mut seen: HashSet<(ItemRef, ItemRef)> = HashSet::new();
-        for Zone { layers, geo, key, part, net } in &zones {
+        let clearances = Clearances::of(self.rules);
+        // One violation per keepout and object, at their closest pieces.
+        let mut seen: HashMap<(ItemRef, ItemRef), (usize, f64)> = HashMap::new();
+        for Zone { layers, geos, line, key, part, net, only } in &zones {
+            let reach = if line.is_some() { clearances.reach() } else { 0 };
             for o in self.objs.iter().filter(|o| layers.contains(&o.layer)) {
+                let info = &self.infos[o.info];
                 // A footprint's own keepout does not apply to its own copper.
                 let own = matches!((&o.key, part), (ItemRef::Pad { designator: d, .. } | ItemRef::Part { designator: d, .. }, Some(k)) if d == k);
-                if own || self.ringless.contains(&o.owner) || net.is_some() && *net == self.infos[o.info].net.as_deref() || !o.geo.bbox.intersects(&geo.bbox) {
+                if own || only.is_some_and(|kinds| !kinds.contains(&kept_out(info))) || self.ringless.contains(&o.owner) || net.is_some() && *net == info.net.as_deref() {
                     continue;
                 }
-                let (d, at) = distance(geo, &o.geo);
-                if d > TOUCH || !seen.insert((key.clone(), o.key.clone())) {
+                let near = o.geo.bbox.inflate(reach);
+                let pieces = geos.iter().filter(|g| near.intersects(&g.bbox));
+                let Some((d, at)) = pieces.filter_map(|g| distance_within(g, &o.geo, reach as f64 + TOUCH + 1.0)).min_by(|a, b| a.0.total_cmp(&b.0)) else { continue };
+                // A Clearance rule with no gap, such as one for `IsKeepOut`, lets copper cross the line.
+                // Altium does not hold text to one either.
+                let asked = line.as_ref().filter(|_| info.kind != ObjectKind::Text).and_then(|l| clearances.between(l, info)).filter(|(_, gap)| *gap > 0 && d + SLACK < *gap as f64);
+                if line.is_some() && asked.is_none() {
                     continue;
                 }
-                let message = format!("{} is inside keepout {key} on {}: move it out of the keepout or delete the keepout", o.key, self.layer_label(o.layer));
-                self.out.push(Violation { kind: Kind::KeepOut, message, at, items: vec![key.clone(), o.key.clone()] });
+                let on = self.layer_label(o.layer);
+                let message = if let (true, Some((rule, gap))) = (d > TOUCH, asked) {
+                    let fix = if info.kind == ObjectKind::Polygon { "repour it (pcb.pour.repour)" } else { "move it further away" };
+                    format!("{}: {} is {:.3} mm from keepout {key} on {on}: {fix}, or delete the keepout", label(rule, &mm_str(gap)), o.key, to_mm(d.round() as Coord))
+                } else {
+                    format!("{} is inside keepout {key} on {on}: move it out of the keepout or delete the keepout", o.key)
+                };
+                let v = Violation { kind: Kind::KeepOut, message, at, items: vec![key.clone(), o.key.clone()] };
+                match seen.entry((key.clone(), o.key.clone())) {
+                    Entry::Occupied(mut e) if d < e.get().1 => {
+                        self.out[e.get().0] = v;
+                        e.get_mut().1 = d;
+                    }
+                    Entry::Occupied(_) => {}
+                    Entry::Vacant(e) => {
+                        e.insert((self.out.len(), d));
+                        self.out.push(v);
+                    }
+                }
             }
         }
     }
@@ -190,13 +231,30 @@ pub(crate) fn courtyard(c: &Component) -> Option<Vec<Point>> {
     Some([r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)].into_iter().map(|p| c.placement.apply(p)).collect())
 }
 
-/// A keepout: the copper layers it covers, the footprint it belongs to and the net it is on.
+/// What a keepout for some kinds of object only takes this one for. An arc is track, and all other
+/// copper that is no via or pad is copper.
+fn kept_out(info: &Info) -> KeptOut {
+    match info.kind {
+        ObjectKind::Via => KeptOut::Via,
+        ObjectKind::Track | ObjectKind::Arc => KeptOut::Track,
+        ObjectKind::Pad if info.hole.is_some() => KeptOut::ThroughPad,
+        ObjectKind::Pad => KeptOut::SmdPad,
+        _ => KeptOut::Copper,
+    }
+}
+
+/// A keepout: the copper layers it covers, the footprint it belongs to, the net it is on and the
+/// kinds of object it keeps out, when not all.
 struct Zone<'a> {
     layers: Vec<usize>,
-    geo: Geo,
+    geos: Vec<Geo>,
+    /// What the Clearance rules see of a line on the KeepOut layer, which copper keeps its
+    /// distance from. A region has none: copper may meet its edge.
+    line: Option<Info>,
     key: ItemRef,
     part: Option<String>,
     net: Option<&'a str>,
+    only: Option<&'a [KeptOut]>,
 }
 
 /// `ring` with every edge moved in by the 1 um that still counts as meeting it.
@@ -272,7 +330,100 @@ mod tests {
         assert!(kinds(&b).is_empty(), "{:?}", check(&b));
         b.items.pop();
         b.items[1].net = None;
-        assert_eq!(kinds(&b), vec![Kind::KeepOut]);
+        assert_eq!(kinds(&b), vec![Kind::NoNet, Kind::KeepOut]);
+    }
+
+    #[test]
+    fn copper_keeps_its_clearance_from_lines_on_the_keepout_layer() {
+        let mut b = Board::default();
+        b.nets = ["A", "GND"].map(|n| pcb::Net { name: n.into() }).into();
+        let mut r = Rule::new(RuleKind::Clearance, "Gap", 1);
+        r.set("GAP", "0.2mm");
+        b.rules.push(r);
+        let at = |x: f64, y: f64| pt(mm(x), mm(y));
+        let mut add = |id, net, kind| b.items.push(Item { id: Id(id), origin: None, net, kind }.into());
+        // Its edge is at y = 0.5.
+        add(1, None, pcb::Kind::Track { layer: Layer::KeepOut, a: at(-9.0, 0.0), b: at(9.0, 0.0), width: mm(1.0) });
+        // Copper edges 0.1 and 0.2 mm away, on two layers, and one across the line.
+        add(2, Some(NetId(0)), pcb::Kind::Track { layer: Layer::Copper(0), a: at(-8.0, 0.7), b: at(-6.0, 0.7), width: mm(0.2) });
+        add(3, Some(NetId(0)), pcb::Kind::Track { layer: Layer::Copper(1), a: at(-8.0, 0.8), b: at(-6.0, 0.8), width: mm(0.2) });
+        add(4, Some(NetId(0)), pcb::Kind::Track { layer: Layer::Copper(1), a: at(5.0, -2.0), b: at(5.0, 2.0), width: mm(0.2) });
+        let area = |x: f64, y: f64| coppercraft_geom::Polygon::new(vec![at(x, y), at(x + 2.0, y), at(x + 2.0, y + 1.0), at(x, y + 1.0)]);
+        // A pour is as near as its nearest piece.
+        let pour = pcb::Pour { name: "GND".into(), layer: Layer::Copper(0), net: Some(NetId(1)), outline: area(-3.0, 0.55).outline, order: 0, remove_islands: true, settings: Default::default(), fill: vec![area(-3.0, 0.65), area(0.0, 0.55)].into(), poured: 0 };
+        add(5, None, pcb::Kind::Pour(pour));
+        let found = |b: &Board| check(b).into_iter().filter(|v| v.kind == Kind::KeepOut).map(|v| (v.items[1].clone(), v.message)).collect::<Vec<_>>();
+        let ids = |b: &Board| {
+            let mut ids: Vec<u64> = found(b).iter().map(|(i, _)| if let ItemRef::Item(id) = i { id.0 } else { 0 }).collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(ids(&b), [2, 4, 5], "{:?}", found(&b));
+        let said = |id: u64| found(&b).into_iter().find(|(i, _)| *i == ItemRef::Item(Id(id))).unwrap().1;
+        assert!(said(2).contains("is 0.100 mm from keepout") && said(2).contains("Gap"), "{}", said(2));
+        assert!(said(4).contains("is inside keepout"), "{}", said(4));
+        assert!(said(5).contains("is 0.050 mm from keepout") && said(5).contains("pcb.pour.repour"), "{}", said(5));
+        // The line may cross an internal plane, and copper that a rule gives no gap to it.
+        let mut other = b.clone();
+        let row = |layer| pcb::StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind: if matches!(layer, Layer::Plane(_)) { pcb::StackKind::Plane } else { pcb::StackKind::Signal }, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None };
+        other.stack.layers = [Layer::Copper(0), Layer::Plane(0), Layer::Copper(2)].map(row).into();
+        let pcb::Kind::Pour(p) = &mut other.items[4].kind else { unreachable!() };
+        p.layer = Layer::Plane(0);
+        assert!(!ids(&other).contains(&5), "{:?}", found(&other));
+        let mut other = b.clone();
+        let mut r = Rule::new(RuleKind::Clearance, "Over keepouts", 0);
+        r.set_scope1("IsKeepOut");
+        r.set("GAP", "0mm");
+        other.rules.push(r);
+        assert!(ids(&other).is_empty(), "{:?}", found(&other));
+        // A keepout for vias, or on the copper's own net, lets these in.
+        b.keepout_kinds = vec![KeepOutKinds { id: Id(1), kinds: vec![KeptOut::Via] }];
+        assert!(ids(&b).is_empty());
+        b.keepout_kinds.clear();
+        b.items[0].net = Some(NetId(0));
+        assert_eq!(ids(&b), [5]);
+        // The line may belong to a part, whose own pads may touch it, and may be an arc or a fill.
+        let arc = coppercraft_geom::Arc { centre: at(0.0, 0.0), radius: mm(2.0), start: 0.0, sweep: 360.0 };
+        for kind in [pcb::Kind::Arc { layer: Layer::KeepOut, arc, width: mm(0.1) }, pcb::Kind::Fill { layer: Layer::KeepOut, a: at(1.8, -0.5), b: at(2.2, 0.5), angle: 0.0 }] {
+            let mut b = Board::default();
+            let line = Item { id: Id(9), origin: None, net: None, kind };
+            b.components.push(part("J1", pt(0, 0), vec![line, pad("1", at(2.0, 0.0))]).into());
+            assert!(found(&b).is_empty(), "{:?}", found(&b));
+            b.components.push(part("R1", at(2.6, 0.0), vec![pad("1", pt(0, 0))]).into());
+            assert_eq!(found(&b).len(), 1, "{:?}", found(&b));
+        }
+    }
+
+    #[test]
+    fn a_keepout_for_some_kinds_of_object_lets_the_others_in() {
+        let mut b = Board::default();
+        let polygon = coppercraft_geom::Polygon { outline: square(pt(0, 0), mm(9.0)), holes: vec![] };
+        let mut add = |id, kind| b.items.push(Item { id: Id(id), origin: None, net: None, kind }.into());
+        add(5, pcb::Kind::Region { layer: Layer::Copper(0), polygon, kind: RegionKind::KeepOut });
+        let (top, at) = (Layer::Copper(0), |x: f64| pt(mm(x), 0));
+        add(1, pcb::Kind::Via(Via { at: at(-6.0), diameter: mm(0.6), hole: mm(0.3), from: top, to: Layer::Copper(1), mask: Default::default() }));
+        add(2, pcb::Kind::Track { layer: top, a: at(-4.0), b: at(-3.0), width: mm(0.2) });
+        add(3, pcb::Kind::Arc { layer: top, arc: coppercraft_geom::Arc { centre: at(-1.5), radius: mm(0.5), start: 0.0, sweep: 90.0 }, width: mm(0.2) });
+        add(4, pcb::Kind::Fill { layer: top, a: at(0.0), b: pt(mm(1.0), mm(1.0)), angle: 0.0 });
+        let (smd, mut through) = (pad("1", at(3.0)), pad("2", at(6.0)));
+        let pcb::Kind::Pad(p) = &mut through.kind else { unreachable!() };
+        (p.layer, p.hole) = (Layer::MultiLayer, Some(pcb::Hole { diameter: mm(0.5), slot: None, plated: true }));
+        for (id, i) in [(6, smd), (7, through)] {
+            add(id, i.kind);
+        }
+        let inside = |b: &Board| {
+            let mut ids: Vec<u64> = check(b).iter().filter(|v| v.kind == Kind::KeepOut).map(|v| match v.items[1] { ItemRef::Item(id) => id.0, _ => 0 }).collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(inside(&b), [1, 2, 3, 4, 6, 7]);
+        for (kind, ids) in [(KeptOut::Via, &[1][..]), (KeptOut::Track, &[2, 3]), (KeptOut::Copper, &[4]), (KeptOut::SmdPad, &[6]), (KeptOut::ThroughPad, &[7])] {
+            b.keepout_kinds = vec![KeepOutKinds { id: Id(5), kinds: vec![kind] }];
+            assert_eq!(inside(&b), ids, "{kind:?}");
+        }
+        // What another keepout keeps out changes nothing here.
+        b.keepout_kinds[0].id = Id(99);
+        assert_eq!(inside(&b).len(), 6);
     }
 
     #[test]

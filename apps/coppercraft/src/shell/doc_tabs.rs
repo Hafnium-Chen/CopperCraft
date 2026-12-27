@@ -406,6 +406,9 @@ impl Shell {
 
     /// Save what the tabs `keys` show, then `then`: what could not be saved is still changed.
     pub(super) fn dt_save_before_close(&mut self, keys: &[DocKey], then: impl FnOnce(&mut Shell) + 'static) {
+        if self.job_refuses("Save") {
+            return self.not_saved();
+        }
         self.update_document_changes();
         let mut save_project = false;
         let mut parts = std::collections::BTreeSet::new();

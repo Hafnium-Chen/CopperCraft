@@ -130,10 +130,14 @@ Edit
     Align Right                                 edit.align.align_right
     Align Horizontal Centers                    edit.align.align_horizontal_centers
     Distribute Horizontally                     edit.align.distribute_horizontally
+    Increase Horizontal Spacing                 edit.align.increase_horizontal_spacing
+    Decrease Horizontal Spacing                 edit.align.decrease_horizontal_spacing
     Align Top                                   edit.align.align_top
     Align Bottom                                edit.align.align_bottom
     Align Vertical Centers                      edit.align.align_vertical_centers
     Distribute Vertically                       edit.align.distribute_vertically
+    Increase Vertical Spacing                   edit.align.increase_vertical_spacing
+    Decrease Vertical Spacing                   edit.align.decrease_vertical_spacing
     Align To Grid                               edit.align.align_to_grid
     Align...                                    edit.align.align
   Break Wire                                    edit.break_wire
@@ -160,20 +164,10 @@ View
   ---
   View Configuration...                         view.view_configuration
   Full Screen                                   view.full_screen
-  Panels
-    Projects                                    view.panel.projects
-    Properties                                  view.panel.properties
-    Messages                                    view.panel.messages
-    Agents                                      view.panel.agents
-    Log                                         view.panel.log
-    Components                                  view.panel.components
-    Navigator                                   view.panel.navigator
-    Storage Manager                             view.panel.storage_manager
+  Panels # the panels of ui/panels.txt come first (outline::Ui::load)
     Explorer                                    view.panel.explorer
-    Differences                                 view.panel.differences
-    Snippets                                    view.panel.snippets
-    To-Do                                       view.panel.todo
-    View Configuration                          view.panel.view_configuration
+    ---
+    Reset Panel Layout                          view.workspace_panels.reset_panel_layout
   Toolbars
     Navigation                                  view.toolbars.navigation
     Schematic Standard                          view.toolbars.schematic_standard
@@ -183,8 +177,6 @@ View
     Formatting                                  view.toolbars.formatting
     Mixed Sim                                   view.toolbars.mixed_sim
     Customize...                                view.toolbars.customize
-  Workspace Panels
-    Reset Panel Layout                          view.workspace_panels.reset_panel_layout
   Status Bar                                    view.status_bar
   Command Status                                view.command_status
   ---
@@ -218,6 +210,7 @@ Project
     Draftsman Document                          project.add_new_to_project.draftsman_document
   Add Existing to Project...                    project.add_existing_to_project
   Remove from Project...                        project.remove_from_project
+  Delete File...                                project.delete_file
   Show Differences...                           project.show_differences
   Output Jobs                                   project.output_jobs
   Variants...                                   project.variants
@@ -355,10 +348,7 @@ Tools
     Convert Part To Normal                      sch.tools.convert.convert_part_to_normal
     Convert Part To Instance                    sch.tools.convert.convert_part_to_instance
     Convert Parts to Sheet Symbol               sch.tools.convert.convert_parts_to_sheet_symbol
-  Cross Probe                                   sch.tools.cross_probe
   Select PCB Components                         sch.tools.select_pcb_components
-  Cross Select Mode                             sch.tools.cross_select_mode
-  Cross Probe To PCB                            sch.tools.cross_probe_to_pcb
   Compare Components                            sch.tools.compare_components
   Net Identifier Scope                          sch.tools.net_identifier_scope
   Net Color Override                            sch.tools.net_color_override

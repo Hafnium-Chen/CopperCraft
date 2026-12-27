@@ -1,6 +1,6 @@
 //! Which builds an installed copy updates to, and how: through Sparkle in the packaged Mac app, and
-//! with [`fetch`] on Windows. On Linux the system's own updater installs the package, and [`apt`] reads
-//! what it knows.
+//! with [`fetch`] on Windows. On Linux [`apt`] asks the system's package manager,
+//! which also checks the signatures and installs.
 
 /// An address under the one place updates come from. `packaging/downloads` answers there, and
 /// `DOWNLOADS_ADDRESS` in `.ci/workflows/beta.yml` is the same place for the scripts that publish.
@@ -70,6 +70,12 @@ pub enum State {
     Ready(String),
     /// This version is out, but not here yet.
     Offered(String),
+    /// Linux: this version is being installed, after the password.
+    Installing(String),
+    /// Linux: this version is installed, and runs from the next start.
+    Installed(String),
+    /// Linux: this version is out and could not be installed.
+    NotInstalled { version: String, why: String },
     /// Why the last check failed.
     Failed(String),
 }

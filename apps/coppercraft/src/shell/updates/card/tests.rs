@@ -126,7 +126,7 @@ fn a_download_says_what_is_known_of_its_size() {
     assert_eq!(amount(0, None), None);
     // A total that is already passed was wrong.
     assert_eq!(amount(80 * mb, Some(74 * mb)).as_deref(), Some("80 MB so far"));
-    let text = |received, total| body(&Card::Downloading { version: "2".into(), received, total }, "1");
+    let text = |received, total| body(&Card::Downloading { version: "2".into(), received, total }, "1", false);
     assert_eq!(text(31 * mb, Some(74 * mb)), "31 of 74 MB. You can keep working.");
     assert_eq!(text(0, None), "You can keep working.");
 }
@@ -216,7 +216,11 @@ fn each_card_says_and_offers_what_the_approved_picture_does() {
         ("itself,ready,staging,beta", &["2026.12.24.3412 is ready", "It installs when you quit. You are asked about unsaved work first.", "Restart to Update", "Later"]),
         ("itself,updated,staging,beta", &["Updated to 2026.12.24.3410", "What's New"]),
         ("itself,failed,staging,beta", &["Could not check for updates", "No connection.", "Try Again"]),
-        ("system,offered,staging,beta", &["2026.12.24.3412 is available", "Your software updater installs it, or run:", UPGRADE, "Copy Command"]),
+        ("system,offered,staging,beta", &["2026.12.24.3412 is available", "It asks for your password. You can keep working.", "Update", "Later"]),
+        ("system,installing,staging,beta", &["Installing 2026.12.24.3412", "You can keep working."]),
+        ("system,installed,staging,beta", &["2026.12.24.3412 is installed", "Restart to use it.", "Restart", "Later"]),
+        ("system,not-installed,staging,beta", &["Could not install 2026.12.24.3412", "Another program is installing software, so try again when it has finished. You can also run:", UPGRADE, "Copy Command"]),
+        ("system-manual,offered,staging,beta", &["2026.12.24.3412 is available", "Your software updater installs it, or run:", UPGRADE, "Copy Command"]),
         ("system-no-source,current,main,release", &["Could not check for updates", "The CopperCraft software source is not on this computer. Preferences > General shows how to add it.", "Try Again"]),
         ("never,ready,main,release", &[]),
         ("itself,unchecked,main,release", &[]),
@@ -265,12 +269,15 @@ fn the_buttons_do_what_they_say() {
     let (ctx, mut shell) = open("itself,ready,staging,beta");
     assert!(click(&ctx, &mut shell, "Restart to Update").told.contains(&ViewportCommand::Close));
 
-    let (ctx, mut shell) = open("system,offered,staging,beta");
+    let (ctx, mut shell) = open("system,installed,staging,beta");
+    assert!(click(&ctx, &mut shell, "Restart").told.contains(&ViewportCommand::Close));
+
+    let (ctx, mut shell) = open("system-manual,offered,staging,beta");
     assert_eq!(click(&ctx, &mut shell, "Copy Command").copied.as_deref(), Some(UPGRADE));
 
     let (ctx, mut shell) = open("itself,updated,staging,beta");
     assert!(words(&click(&ctx, &mut shell, "What's New")).is_empty());
-    assert!(shell.home_shows_notes());
+    assert!(shell.whats_new.open.is_some());
 
     // Trying again checks again.
     let (ctx, mut shell) = open("itself,failed,staging,beta");

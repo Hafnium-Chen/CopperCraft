@@ -53,11 +53,21 @@ impl Shell {
     ///
     /// Cancel is offered unless the command writes files or opens another project.
     pub(super) fn engine_job(&mut self, id: &str, params: Value, then: impl FnOnce(&mut Shell, Option<Value>) + 'static) {
+        self.engine_job_known(id, params, vec![], then);
+    }
+
+    /// [`Shell::engine_job`] once the person has seen what is wrong and wants it all the same: the
+    /// warnings in `known` are not said again.
+    pub(super) fn engine_job_known(&mut self, id: &str, params: Value, known: Vec<String>, then: impl FnOnce(&mut Shell, Option<Value>) + 'static) {
         let Some(command) = self.session.command(id) else {
             let result = self.engine(id, params);
             return then(self, result);
         };
         let writes = matches!(command.effect(), Effect::Files | Effect::Replaces);
+        if writes {
+            // The copy may save them while undo takes them out here.
+            self.session.keep_ids();
+        }
         let (seen, mut copy) = (Seen::of(&self.session), self.session.clone());
         // Later frames have a source and document of their own; this result goes under today's.
         let (source, doc) = (self.messages.source.clone(), self.messages.doc.clone());
@@ -84,9 +94,9 @@ impl Shell {
                         here.take_save(session);
                     } else if same
                         && let (Some(now), Some(found)) = (&mut here.project.altium, session.project.altium)
-                        && now.files == found.files && now.path != found.path
+                        && now.files == found.files && *now != found
                     {
-                        now.path = found.path;
+                        *now = found;
                         here.dirty = true;
                     }
                     result
@@ -95,7 +105,10 @@ impl Shell {
             let before = (seen.generation, seen.replacement);
             match result {
                 Err(e) if export_anyway::asks(&e) => shell.stopped = Some(export_anyway::Stopped::new(command, asked, before, e, Box::new(then))),
-                result => {
+                mut result => {
+                    if let Some(warnings) = result.as_mut().ok().and_then(|v| v.get_mut("warnings")).and_then(Value::as_array_mut) {
+                        warnings.retain(|w| !known.iter().any(|k| w == k));
+                    }
                     if let ("export.altium", Err(e)) = (command.id, &result) {
                         shell.ask_new_altium_files(&e.to_string(), asked);
                     }

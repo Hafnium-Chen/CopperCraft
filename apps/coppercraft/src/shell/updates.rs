@@ -2,8 +2,9 @@
 //! about updates, and per system who looks for them and installs them. An automated or headless run
 //! never looks, nor notes which version ran. Dev: `COPPERCRAFT_UPDATES=<who>,<state>,<channel>,<version>`
 //! shows a state, as if just asked for, without an update to have it: itself, system, system-no-source
-//! or never; unchecked, checking, current, downloading, downloading-unknown, ready, offered, failed or
-//! updated; staging or main; beta or release.
+//! or never; unchecked, checking, current, downloading, downloading-unknown, ready, offered, installing,
+//! installed, not-installed, failed or updated; staging or main; beta or release. `system-manual` is a
+//! Linux copy that cannot install by itself.
 
 use super::Shell;
 use coppercraft_update::{Channel, State};
@@ -23,7 +24,7 @@ pub(super) const UPGRADE: &str = "sudo apt update && sudo apt install coppercraf
 pub struct Updates {
     platform: platform::Platform,
     started: bool,
-    cards: card::Cards,
+    pub(super) cards: card::Cards,
     /// Shown in place of the real state, in tests and pictures.
     pub(super) forced: Option<View>,
 }
@@ -46,6 +47,8 @@ pub struct View {
     pub state: State,
     /// When a check last succeeded, if that is known.
     pub checked: Option<SystemTime>,
+    /// Linux: the Update button can install what is offered.
+    pub installs: bool,
 }
 
 impl View {
@@ -63,6 +66,7 @@ impl Shell {
     /// Once a frame.
     pub(super) fn updates_frame(&mut self, ctx: &egui::Context) {
         if !std::mem::replace(&mut self.updates.started, true) {
+            self.whats_new_after_update();
             if let Ok(names) = std::env::var("COPPERCRAFT_UPDATES") {
                 self.updates.show(&names);
             } else if !quiet() && Channel::built().is_some() {
@@ -89,13 +93,25 @@ impl Shell {
         ctx.request_repaint();
     }
 
+    /// Linux: install what is offered. Elsewhere the updaters see to that without being asked.
+    pub(super) fn install_offered(&mut self, ctx: &egui::Context) {
+        #[cfg(not(any(target_os = "macos", windows)))]
+        self.platform_install(ctx);
+        #[cfg(any(target_os = "macos", windows))]
+        let _ = ctx;
+    }
+
     pub(super) fn update_view(&self) -> View {
         if let Some(view) = &self.updates.forced {
             return view.clone();
         }
         let kind = if Channel::built().is_none() { Kind::Never("This is a development build. It does not update itself.") } else { self.update_kind() };
         let (state, checked) = self.update_state();
-        View { kind, version: crate::version_label(), state, checked }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let installs = self.updates.platform.installs;
+        #[cfg(any(target_os = "macos", windows))]
+        let installs = false;
+        View { kind, version: crate::version_label(), state, checked, installs }
     }
 }
 
@@ -113,12 +129,12 @@ impl Updates {
 }
 
 /// Whether this run leaves updates alone.
-fn quiet() -> bool {
+pub(super) fn quiet() -> bool {
     super::dialog::automated() || crate::splash::headless()
 }
 
 /// Which version ran last, beside the other small notes the app keeps.
-fn version_file() -> Option<PathBuf> {
+pub(super) fn version_file() -> Option<PathBuf> {
     eframe::storage_dir("Coppercraft").map(|d| d.join("version.txt"))
 }
 
@@ -168,16 +184,19 @@ pub(super) fn forced(names: &str) -> Option<View> {
         "downloading-unknown" => (State::Downloading { version: newer.into(), received: 31_400_000, total: None }, Some(0)),
         "ready" => (State::Ready(newer.into()), Some(0)),
         "offered" => (State::Offered(newer.into()), Some(0)),
+        "installing" => (State::Installing(newer.into()), Some(0)),
+        "installed" => (State::Installed(newer.into()), Some(0)),
+        "not-installed" => (State::NotInstalled { version: newer.into(), why: "another program is installing software, so try again when it has finished".into() }, Some(0)),
         "failed" => (State::Failed("no connection".into()), Some(1)),
         _ => return None,
     };
     let kind = match who {
         "itself" => Kind::Itself { built: channel, followed: channel },
-        "system" => Kind::System(Some(channel)),
+        "system" | "system-manual" => Kind::System(Some(channel)),
         "system-no-source" => Kind::System(None),
         "never" => Kind::Never("This is a development build. It does not update itself."),
         _ => return None,
     };
     let checked = days.filter(|_| !who.starts_with("system")).map(|d| SystemTime::now() - Duration::from_secs(d * 86400));
-    Some(View { kind, version: if beta { "2026.12.24.3410" } else { "0.1.2" }.into(), state, checked })
+    Some(View { kind, version: if beta { "2026.12.24.3410" } else { "0.1.2" }.into(), state, checked, installs: who == "system" })
 }

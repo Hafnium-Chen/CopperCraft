@@ -2,7 +2,7 @@
 //! its value at the right.
 
 use super::{Action, RulesEditor, Sel, kinds};
-use crate::shell::prop_rows;
+use crate::shell::{prop_rows, soon};
 use coppercraft_model::pcb::{Rule, RuleKind};
 use egui::{Align2, FontId, Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
@@ -46,13 +46,15 @@ impl RulesEditor {
                 let whole = all || found(label) || found(k.name());
                 let ranked = self.ranked(&k);
                 let shown: Vec<usize> = ranked.iter().copied().filter(|&i| whole || self.matches(&self.draft[i], &found)).collect();
-                if !whole && shown.is_empty() {
+                let soon = !kinds::built(&k);
+                // A release shows such a kind only for the rules a board came with.
+                if !whole && shown.is_empty() || soon && ranked.is_empty() && !soon::shown() {
                     continue;
                 }
-                let (soon, fold) = (!kinds::built(&k), fold_of(&k));
+                let fold = fold_of(&k);
                 let open = self.folds.contains(&fold) || !(want.is_empty() || whole);
                 let value = match ranked.as_slice() {
-                    _ if soon => "Soon".into(),
+                    _ if soon && soon::shown() => "Soon".into(),
                     [] => "None".into(),
                     [one] => kinds::summary(&self.draft[*one], mm),
                     many => many.len().to_string(),
@@ -97,7 +99,7 @@ impl RulesEditor {
         let id = Id::unique("rules_ed_find");
         let focused = ui.memory(|m| m.has_focus(id));
         let size = vec2(ui.available_width(), 34.0);
-        ui.add_sized(size, prop_rows::text_box(&mut self.find, "Search rules", focused, false).id(id).min_size(size).desired_width(size.x - 20.0));
+        ui.add_sized(size, prop_rows::text_box(ui, &mut self.find, "Search rules", focused, false).id(id).min_size(size).desired_width(size.x - 20.0));
         ui.add_space(10.0);
         let lines = self.lines(mm);
         egui::ScrollArea::vertical().id_salt("rules_ed_tree").auto_shrink(false).show(ui, |ui| {
@@ -132,11 +134,11 @@ impl RulesEditor {
                 turned = ui.interact(Rect::from_center_size(at, vec2(20.0, ROW)), r.id.with("fold"), Sense::click()).clicked();
             }
         }
-        let value = ui.painter().layout_no_wrap(line.value, FontId::proportional(13.0), if line.soon { t.accent } else if on { t.text } else { t.text_dim });
+        let value = ui.painter().layout_no_wrap(line.value, FontId::proportional(13.0), if line.soon && soon::shown() { t.accent } else if on { t.text } else { t.text_dim });
         let left = rect.left() + 28.0 + indent;
         prop_rows::write_font(ui, rect, left, &line.text, type_face::medium(14.0), ink, rect.right() - 18.0 - value.size().x - left);
         ui.painter().galley(pos2(rect.right() - 10.0 - value.size().x, rect.center().y - value.size().y / 2.0), value, t.text_dim);
-        let r = if line.soon { r.on_hover_text("Coming soon: these rules are kept and exported, but nothing checks or uses them yet") } else { r };
+        let r = if line.soon { r.on_hover_text(kinds::unused_note()) } else { r };
         let mut act = None;
         match line.sel {
             None if r.clicked() => self.turn(line.fold),

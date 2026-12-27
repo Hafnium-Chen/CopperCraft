@@ -96,6 +96,7 @@ fn not_reached(b: &pcb::Board, what: &str, p: &Proposal) -> Error {
 /// Commit the route onto the board, with `replace` in place of the older routing between the same
 /// places; the result lists the new ids, what was pushed and what was removed.
 fn finish(s: &mut Session, board: usize, r: InteractiveRoute, replace: bool) -> Result<Value> {
+    let net = r.net();
     let ch = r.commit();
     let ids: Vec<Id> = (0..ch.ids_needed()).map(|_| s.project.new_id()).collect();
     let refill = s.refill_pours;
@@ -107,13 +108,16 @@ fn finish(s: &mut Session, board: usize, r: InteractiveRoute, replace: bool) -> 
         area.add(p);
     }
     let new = ch.apply(b, &mut ids.into_iter());
-    let (removed, kept) = if replace { super::routeclean::auto::replaced(s, board, &new)? } else { (vec![], false) };
+    // Without the new pieces of the tracks it pushed.
+    let own: Vec<Id> = b.items.iter().filter(|i| i.net == net && new.contains(&i.id)).map(|i| i.id).collect();
+    let old = if replace { super::routeclean::auto::replaced(s, board, &own)? } else { Default::default() };
     let b = board_mut(s, board)?;
-    let pours = repour_crossed(b, area, refill)?;
-    let net = b.items.iter().find(|i| new.contains(&i.id)).and_then(|i| b.net_name(i.net?));
+    let areas: Vec<_> = std::iter::once(area).chain(old.ran).collect();
+    let pours = repour_crossed(b, &areas, refill)?;
+    let net = net.and_then(|n| b.net_name(n));
     Ok(json!({
-        "replaced": removed,
-        "kept_nets": net.filter(|_| kept).into_iter().collect::<Vec<_>>(),
+        "replaced": old.ids,
+        "kept_nets": net.filter(|_| old.kept).into_iter().collect::<Vec<_>>(),
         "repoured": pours.repoured,
         "stale_pours": pours.stale,
         "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(),
@@ -130,22 +134,27 @@ fn apply_tuned(s: &mut Session, board: usize, t: &coppercraft_route::Tuned) -> R
     let refill = s.refill_pours;
     let b = board_mut(s, board)?;
     let mut area = coppercraft_model::geom::Rect::EMPTY;
-    for p in t.replace.iter().flat_map(|(_, p)| p) {
-        area.add(*p);
+    for p in t.replace.iter().flat_map(|(_, p)| p).flat_map(|p| p.chords(nm_of_mm(0.01))) {
+        area.add(p);
     }
     let new = t.apply(b, &mut ids.into_iter());
-    let pours = repour_crossed(b, area, refill)?;
+    let pours = repour_crossed(b, &[area], refill)?;
     Ok(json!({"net": b.net_name(t.net), "before": t.before, "after": t.after, "target": t.target, "short": (t.target - t.after).max(0), "bumps": t.bumps, "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(), "changed": t.replace.iter().map(|(i, _)| i.0).collect::<Vec<_>>(), "repoured": pours.repoured, "stale_pours": pours.stale}))
 }
 
-/// The out-of-date pours whose outline comes near `area` (new copper cuts through them), repoured
-/// when `refill` says so.
-fn repour_crossed(b: &mut pcb::Board, area: coppercraft_model::geom::Rect, refill: bool) -> Result<super::pour::Touched> {
-    let area = area.inflate(nm_of_mm(1.0));
+/// The out-of-date pours whose outline comes near one of `areas` (new copper cuts through them, or
+/// old copper no longer does), repoured when `refill` says so. Pours that this puts out of date in
+/// turn are named as such.
+fn repour_crossed(b: &mut pcb::Board, areas: &[coppercraft_model::geom::Rect], refill: bool) -> Result<super::pour::Touched> {
+    let near = |o: coppercraft_model::geom::Rect| areas.iter().any(|a| o.intersects(&a.inflate(nm_of_mm(1.0))));
     let stale = coppercraft_pour::stale(b);
     let mut ids = coppercraft_pour::pour_ids(b);
-    ids.retain(|id| stale.contains(id) && b.items.iter().any(|i| i.id == *id && matches!(&i.kind, pcb::Kind::Pour(p) if p.outline.iter().copied().collect::<coppercraft_model::geom::Rect>().intersects(&area))));
-    super::pour::touch(b, ids, refill)
+    ids.retain(|id| stale.contains(id) && b.items.iter().any(|i| i.id == *id && matches!(&i.kind, pcb::Kind::Pour(p) if near(p.outline.iter().copied().collect()))));
+    let mut done = super::pour::touch(b, ids, refill)?;
+    if !done.repoured.is_empty() {
+        done.stale = coppercraft_pour::stale_of(b, &|id| !stale.contains(&id)).iter().map(|i| i.0).collect();
+    }
+    Ok(done)
 }
 
 fn options(mode: Option<Mode>, corner: Option<Corner>, width: Option<Len>) -> Options {
@@ -165,11 +174,11 @@ fn check_pad(b: &pcb::Board, r: &InteractiveRoute, from: &str, to: &str) -> Resu
     Ok(q)
 }
 
-cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\") that are on the same net, through any `through` points. The track goes around other copper at the clearance rules (`mode`: walkaround, or shove to push other nets' tracks and vias aside), with 45 degree corners. Width defaults to the Width rule's preferred width. A `through` entry may also be \"via\" (drop a via and carry on one layer down) or \"via:bottom\"; when the `to` pad is on another layer than the route, a via is put next to it by itself. Older routing of the net stays. `remove_loops` true (off by default) removes what the new route makes redundant (the old way between the same places), or cuts it back to where the new route leaves it, and lists it in `replaced`. Only a second way between two pads goes: a ring, mesh or stub that hangs off the net at one place stays, and a net that would lose a connection keeps all its routing and is named in `kept_nets`.", edits: true,
+cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\") that are on the same net, through any `through` points. The track goes around other copper at the clearance rules (`mode`: walkaround, or shove to push other nets' tracks and vias aside), with 45 degree corners. Width defaults to the Width rule's preferred width. A `through` entry may also be \"via\" (drop a via and carry on one layer down) or \"via:bottom\"; when the `to` pad is on another layer than the route, a via is put next to it by itself. The new route replaces the old way between the same places: its tracks, and vias only it used, go or are cut back to where the new route leaves them, and are listed in `replaced`. Branches, connections by way of another pad, rings, meshes, stubs and vias in a pour or plane of the net stay. A net that would lose a connection, or could because a pour of it is out of date or a pour of another net over it can take its copper at the next repour, keeps all its routing and is named in `kept_nets`; so does one whose old way holds a pour off that could then take copper from a pour of a third net. `remove_loops` false keeps both ways.", edits: true,
     example: json!({"board": 0, "from": "R1.2", "to": "D1.2", "width": "0.25mm", "layer": 0, "mode": "walkaround"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, from: String, to: String, width: Option<Len>, layer: Option<LayerArg>, #[serde(default)] through: Vec<Stop>, mode: Option<Mode>, corner: Option<Corner>, #[serde(default)] remove_loops: bool }
+        struct A { #[serde(default)] board: usize, from: String, to: String, width: Option<Len>, layer: Option<LayerArg>, #[serde(default)] through: Vec<Stop>, mode: Option<Mode>, corner: Option<Corner>, remove_loops: Option<bool> }
         let a: A = params("pcb.route", v)?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let (_, pl, pn) = board_pad(b, &a.from)?;
@@ -259,14 +268,14 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
                 r
             }
         };
-        finish(s, a.board, r, a.remove_loops)
+        finish(s, a.board, r, a.remove_loops.unwrap_or(true))
     });
 
-cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Route the way a person does with the mouse: start at a pad (\"R1.2\") or a point, then go to each of `to_points` in turn (points, pads, or \"via\" to drop a via and carry on on the next signal layer down (never an internal plane), \"via:top\" for a given layer). `mode` is walkaround (go around other copper), shove (push other nets' tracks and vias aside), stop (stop short of the first obstacle) or ignore. `corner` is \"45\", \"arc45\" (45 degrees with arcs), \"90\", \"arc90\" or \"any\"; `arc_radius` sizes the arcs (default four track widths). A \"flip\" stop swaps the two legs of each later corner, so the bend sits at the other end (Space while routing). A \"width:0.3mm\" stop sets the track width from there on and \"via_size:0.6mm/0.3mm\" the diameter and hole of later vias (Shift+W and Shift+V while routing); what came before keeps its size. With `partial` the route is kept up to where it got stuck instead of refused. Older routing of the net stays. `remove_loops` true (off by default) removes or cuts back what the new route makes redundant, as Altium's Automatically Remove Loops does, and lists it in `replaced`. Only a second way between two pads goes: a ring, mesh or stub that hangs off the net at one place stays, and a net that would lose a connection keeps all its routing and is named in `kept_nets`.", edits: true,
+cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Route the way a person does with the mouse: start at a pad (\"R1.2\") or a point, then go to each of `to_points` in turn (points, pads, or \"via\" to drop a via and carry on on the next signal layer down (never an internal plane), \"via:top\" for a given layer). `mode` is walkaround (go around other copper), shove (push other nets' tracks and vias aside), stop (stop short of the first obstacle) or ignore. `corner` is \"45\", \"arc45\" (45 degrees with arcs), \"90\", \"arc90\" or \"any\"; `arc_radius` sizes the arcs (default four track widths). A \"flip\" stop swaps the two legs of each later corner, so the bend sits at the other end (Space while routing). A \"width:0.3mm\" stop sets the track width from there on and \"via_size:0.6mm/0.3mm\" the diameter and hole of later vias (Shift+W and Shift+V while routing); what came before keeps its size. With `partial` the route is kept up to where it got stuck instead of refused. As with `pcb.route`, the new route replaces the old way between the same places (Altium: Automatically Remove Loops) and lists it in `replaced`; `remove_loops` false keeps both.", edits: true,
     example: json!({"board": 0, "from": "R1.2", "to_points": [["12mm", "8mm"], "via", "D1.2"], "mode": "shove", "corner": "45"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, from: Stop, layer: Option<LayerArg>, to_points: Vec<Stop>, mode: Option<Mode>, corner: Option<Corner>, width: Option<Len>, arc_radius: Option<Len>, #[serde(default)] partial: bool, #[serde(default)] remove_loops: bool }
+        struct A { #[serde(default)] board: usize, from: Stop, layer: Option<LayerArg>, to_points: Vec<Stop>, mode: Option<Mode>, corner: Option<Corner>, width: Option<Len>, arc_radius: Option<Len>, #[serde(default)] partial: bool, remove_loops: Option<bool> }
         let a: A = params("pcb.route.interactive", v)?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
@@ -312,7 +321,7 @@ cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Rou
         }
         let blocked = blocked(b, &last);
         let reached = last.reached;
-        let mut out = finish(s, a.board, r, a.remove_loops)?;
+        let mut out = finish(s, a.board, r, a.remove_loops.unwrap_or(true))?;
         out["reached"] = json!(reached);
         out["blocked"] = json!(blocked);
         Ok(out)
@@ -487,7 +496,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
                 _ => {}
             }
         }
-        let pours = repour_crossed(&mut work, area, s.refill_pours)?;
+        let pours = repour_crossed(&mut work, &[area], s.refill_pours)?;
         *board_mut(s, a.board)? = work;
         Ok(json!({"ids": ids, "fanned": fanned, "skipped": skipped, "repoured": pours.repoured, "stale_pours": pours.stale}))
     });
@@ -582,7 +591,7 @@ cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair 
         let refill = s.refill_pours;
         let b = board_mut(s, a.board)?;
         *b = work;
-        let pours = repour_crossed(b, area, refill)?;
+        let pours = repour_crossed(b, &[area], refill)?;
         let (pn, nn) = (b.net_name(r.pair.pos).unwrap_or("?").to_string(), b.net_name(r.pair.neg).unwrap_or("?").to_string());
         let (lp, ln) = (coppercraft_drc::net_length(b, r.pair.pos), coppercraft_drc::net_length(b, r.pair.neg));
         let mismatch = (lp - ln).abs();
@@ -693,16 +702,17 @@ fn pair_skew(b: &pcb::Board, pr: &coppercraft_route::Pair) -> Value {
     out
 }
 
-cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with meanders (bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Bumps stay away from anything that joins a track part-way along (a branch, pad or via) and from the net's other copper; when that leaves too little room the error names the joint. Give a `pair` (\"D\") to bring its shorter net up to the longer one (both up to the longest of a MatchedLengths group over several pairs when there is one), or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). `amplitude` is how far a bump stands out, `spacing` the space between its legs. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give an `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit. An `item` with a `pair` tunes both nets of the pair together on that track and the partner's track beside it, keeping the gap (Interactive Diff Pair Length Tuning); an `item` with `match_to` its partner evens the pair (skew tuning). `style` is \"accordion\" (square bumps), \"trombone\" (one wide U, as high as needed) or \"sawtooth\" (triangles).", edits: true,
-    example: json!({"board": 0, "pair": "D", "amplitude": "0.5mm", "spacing": "0.3mm", "style": "accordion"}),
+cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with meanders (bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Bumps stay away from anything that joins a track part-way along (a branch, pad or via) and from the net's other copper; when that leaves too little room the error names the joint. Give a `pair` (\"D\") to bring its shorter net up to the longer one (both up to the longest of a MatchedLengths group over several pairs when there is one), or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). `amplitude` is how far a bump stands out, `spacing` the space between its legs. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give an `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit. An `item` with a `pair` tunes both nets of the pair together on that track and the partner's track beside it, keeping the gap (Interactive Diff Pair Length Tuning); an `item` with `match_to` its partner evens the pair (skew tuning). `style` is \"accordion\" (bumps side by side), \"trombone\" (one wide U, as high as needed) or \"sawtooth\" (teeth). `corners` is \"rounded\" (the default: arcs, smaller ones where there is little room, then 45 degree lines), \"45\" (45 degree lines) or \"square\".", edits: true,
+    example: json!({"board": 0, "pair": "D", "amplitude": "0.5mm", "spacing": "0.3mm", "style": "accordion", "corners": "rounded"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, net: Option<String>, pair: Option<String>, target: Option<Len>, match_to: Option<String>, amplitude: Option<Len>, spacing: Option<Len>, style: Option<String>, item: Option<u64>, from: Option<P>, to: Option<P>, side: Option<String> }
+        struct A { #[serde(default)] board: usize, net: Option<String>, pair: Option<String>, target: Option<Len>, match_to: Option<String>, amplitude: Option<Len>, spacing: Option<Len>, style: Option<String>, corners: Option<String>, item: Option<u64>, from: Option<P>, to: Option<P>, side: Option<String> }
         let a: A = params("pcb.route.tune_length", v)?;
         let style = match a.style.as_deref() {
             None => coppercraft_route::Style::Accordion,
             Some(st) => coppercraft_route::Style::parse(st).ok_or_else(|| Error::Refused(format!("style {st} is not \"accordion\", \"trombone\" or \"sawtooth\"")))?,
         };
+        let corners = a.corners.as_deref().map_or(Ok(coppercraft_route::Corners::default()), |c| coppercraft_route::Corners::parse(c).ok_or_else(|| Error::Refused(format!("corners {c} is not \"rounded\", \"45\" or \"square\""))))?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let id = |x: &str| b.net(x).ok_or_else(|| Error::Refused(format!("no net {x} on the board (net names are case sensitive; update the PCB from the schematic)")));
         let len = |n: pcb::NetId| coppercraft_drc::net_length(b, n);
@@ -722,7 +732,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             item_net = Some(n);
             along = Some(coppercraft_route::Along { track: Id(i), from: a.from.map_or(*ta, P::pt), to: a.to.map_or(*tb, P::pt), side });
         }
-        let opts = |target| coppercraft_route::TuneOptions { target, amplitude: a.amplitude.map(|x| x.0), spacing: a.spacing.map(|x| x.0), style, along };
+        let opts = |target| coppercraft_route::TuneOptions { target, amplitude: a.amplitude.map(|x| x.0), spacing: a.spacing.map(|x| x.0), style, corners, along };
         let all = coppercraft_route::pairs(b);
         let groups = coppercraft_drc::length_groups(b);
         let group_target = |n: pcb::NetId| groups.iter().find_map(|g| goal_in(g, n).transpose()).transpose();

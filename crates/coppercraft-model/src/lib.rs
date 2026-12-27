@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-mod altium_link;
+pub mod altium_link;
 pub mod bare;
 pub mod change_order;
 mod classes;
@@ -250,6 +250,9 @@ pub struct Project {
     /// The company logo title blocks show (PNG bytes, empty for none), saved as `logo.png`.
     #[serde(skip)]
     pub logo: Shared<Vec<u8>>,
+    /// It has a logo whose file was not there when it was opened: a save keeps naming it.
+    #[serde(skip)]
+    pub logo_missing: bool,
     /// Pictures placed on sheets (PNG bytes by SHA-256 hex), saved as `images/<hash>.png`.
     #[serde(skip)]
     pub images: Shared<std::collections::BTreeMap<String, Vec<u8>>>,
@@ -259,6 +262,12 @@ pub struct Project {
     /// Sheet templates from the project folder's `templates/`, read on open, never saved.
     #[serde(skip)]
     pub templates: Shared<Vec<frame::Template>>,
+    /// The documents taken out of it whose files the next save moves to the Trash.
+    #[serde(skip)]
+    pub doomed: Vec<file::Doomed>,
+    /// Where documents that were taken out had their files, for when undo brings one back.
+    #[serde(skip)]
+    pub left: file::Left,
     /// Revision and date for title blocks, from version control and the last save.
     #[serde(skip)]
     pub stamp: frame::Stamp,

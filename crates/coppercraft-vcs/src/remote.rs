@@ -266,7 +266,7 @@ impl Repo {
         let mut out = vec![];
         for path in list.lines().filter(|l| !l.is_empty()) {
             let stage = |n: u8| self.git("reading a conflict", &["show", &format!(":{n}:{path}")]).unwrap_or_default();
-            let objects = if [".ccprj", ".ccsch", ".ccpcb", ".cceco"].iter().any(|e| path.ends_with(e)) {
+            let objects = if [".ccprj", ".ccsch", ".ccpcb", ".cceco", ".cclib"].iter().any(|e| path.ends_with(e)) {
                 merge::merge(&stage(1), &stage(2), &stage(3)).conflicts
             } else {
                 vec![]

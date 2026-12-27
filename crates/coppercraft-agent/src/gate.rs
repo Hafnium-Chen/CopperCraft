@@ -73,7 +73,7 @@ const READS: &[&str] = &[
 const OUTSIDE: &[&str] = &[
     "edit.redo", "edit.undo", "export.*", "footprint.delete", "footprint.save", "library.add", "library.commit", "library.contribute", "library.contribute.check", "library.create_part", "library.export.altium", "library.generate.standard", "library.import.*", "library.remove", "library.unverify", "library.update",
     "library.update_from", "outjob.*", "part.create", "part.save", "part.search.supplier", "part.supplier.*", "pcb.drc.report",
-    "preferences.*", "project.add_existing_to_project", "project.add_template", "project.import_altium", "project.logo", "project.new", "project.open", "project.recover", "project.save",
+    "preferences.*", "project.add_existing_to_project", "project.add_template", "project.find_altium", "project.import_altium", "project.logo", "project.new", "project.open", "project.recover", "project.save",
     "project.save_as", "project.save_copy", "reports.export_csv", "reports.export_xlsx", "reports.fab_files", "reports.test_point_report", "rules.export", "rules.import", "rules.replace",
     "sch.design.generate_netlist", "sch.design.make_schematic_library", "sch.design.update_schematics_in_sheet", "sch.place.add_sheet_from_file",
     "sch.place.device_sheet_symbol", "sch.place.drawing_tools.graphic", "template.outjob.custom", "vcs.commit", "vcs.discard", "vcs.init", "vcs.open", "vcs.pull", "vcs.push", "vcs.release",
@@ -103,9 +103,9 @@ fn touches_verified(v: &Value) -> bool {
     }
 }
 
-/// Whether an editing command is given a file, folder or address to work with.
+/// Whether an editing command is given a file, folder or address to work with, or a file to delete.
 fn names_a_file(params: &Value) -> bool {
-    ["path", "file", "folder", "url", "out"].iter().any(|k| params[k].is_string()) || params["from"].as_str().is_some_and(|f| f.to_ascii_lowercase().ends_with(".kicad_mod"))
+    !matches!(params["delete_file"], Value::Null | Value::Bool(false)) || ["path", "file", "folder", "url", "out"].iter().any(|k| params[k].is_string()) || params["from"].as_str().is_some_and(|f| f.to_ascii_lowercase().ends_with(".kicad_mod"))
 }
 
 /// How far command `id` with these params reaches. `edits`: the command's own flag.
@@ -179,6 +179,9 @@ mod tests {
         assert_eq!(reach("part.open", true, &json!({"part": "X", "path": "/tmp/x.cclib"})), Reach::Outside);
         assert_eq!(reach("part.footprint.use", true, &json!({"from": "RES-0805"})), Reach::Design);
         assert_eq!(reach("part.footprint.use", true, &json!({"from": "/x/a.kicad_mod"})), Reach::Outside);
+        for (delete, want) in [(json!(false), Reach::Design), (json!(true), Reach::Outside), (json!("/x/A.ccsch"), Reach::Outside)] {
+            assert_eq!(reach("sch.sheet.remove", true, &json!({"sheet": 0, "delete_file": delete})), want);
+        }
     }
 
     #[test]

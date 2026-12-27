@@ -21,8 +21,9 @@ pub type Dragged = (Id, Option<[Point; 2]>);
 /// the item that is in the way and cannot be pushed (a pad, a part, the board edge, or copper with
 /// no room to go); `None` for the board edge or a keepout. `dir` is the drag (zero: unknown): what
 /// is pushed goes that way, or to the nearer side when there is no room ahead. Only what is too
-/// close to `keep` where it is now is pushed, and what that runs into in turn.
-pub fn push_aside(board: &Board, keep: &[Dragged], dir: Point) -> Result<Vec<Moved>, Option<ItemRef>> {
+/// close to `keep` where it is now is pushed, and what that runs into in turn. With `apart` also
+/// the tracks of `keep` that only stretched and are now too close to others of `keep`.
+pub fn push_aside(board: &Board, keep: &[Dragged], dir: Point, apart: bool) -> Result<Vec<Moved>, Option<ItemRef>> {
     let idx: Vec<(usize, Option<[Point; 2]>)> = keep.iter().filter_map(|(id, was)| board.items.iter().position(|i| i.id == *id && ends(&i.kind).is_some()).map(|i| (i, *was))).collect();
     let Some(&(first, _)) = idx.first() else { return Ok(vec![]) };
     let width = if let pcb::Kind::Track { width, .. } = board.items[first].kind { Some(width) } else { None };
@@ -44,6 +45,8 @@ pub fn push_aside(board: &Board, keep: &[Dragged], dir: Point) -> Result<Vec<Mov
     let none = HashSet::new();
     let behind = swept(&r, &idx);
     let mut victims: Vec<usize> = vec![];
+    // What was dragged stays where it was put; what stretched may take another way round.
+    let stretched: HashSet<usize> = idx.iter().filter(|&&(i, was)| ends(&board.items[i].kind) != was.map(|w| w.map(|p| p + dir))).map(|p| p.0).collect();
     for &(i, _) in &idx {
         let net = board.items[i].net;
         let (Some(info), Some([a, b])) = (r.info_of(i), ends(&board.items[i].kind)) else { continue };
@@ -72,6 +75,13 @@ pub fn push_aside(board: &Board, keep: &[Dragged], dir: Point) -> Result<Vec<Mov
             if let [(_, Some(was))] = idx[..] {
                 let lines = steps(was, [a, b], w, 0.0).flat_map(|q| r.movables_hit(lp, w, &info, net, &q, &none, &walls));
                 hits.extend(lines.filter(|&h| [h, i].iter().all(|&t| matches!(board.items[t].kind, pcb::Kind::Track { .. }))));
+            }
+            if apart {
+                let held = std::mem::take(&mut r.moved);
+                let near = r.movables_hit(lp, w, &info, net, &[a, b], &HashSet::from([i]), &[]);
+                r.moved = held;
+                // Of two that both stretched, the later one gives way.
+                hits.extend(near.into_iter().filter(|h| stretched.contains(h) && (*h > i || !stretched.contains(&i))));
             }
             for h in hits {
                 if !victims.contains(&h) {

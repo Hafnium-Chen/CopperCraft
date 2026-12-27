@@ -3,6 +3,8 @@
 
 use super::Shell;
 use coppercraft_model::geom::Point;
+use super::panel_parts::CONTROL;
+use super::panel_rows::{NOTE, TEXT};
 use egui::{Align2, Color32, FontId, Sense, Stroke, pos2, vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -54,9 +56,9 @@ pub struct Msg {
     pub detail: String,
     /// Seconds since the epoch.
     pub secs: u64,
-    /// Board index and place to cross probe to.
+    /// Board index and place to show.
     pub at: Option<(usize, Point)>,
-    /// Sheet index and place to cross probe to on the schematic (ERC rows).
+    /// Sheet index and place to show on the schematic (ERC rows).
     pub sch: Option<(coppercraft_model::Id, Point)>,
     /// The ERC kind a No ERC marker at `sch` would waive and what the marker would sit on,
     /// when the row is at a pin or an edge.
@@ -430,12 +432,12 @@ impl Shell {
             ui.spacing_mut().item_spacing.x = 3.0;
             ui.spacing_mut().button_padding.x = 3.0;
             for (i, name) in ["Error", "Warning", "Info"].iter().enumerate() {
-                if ui.selectable_label(self.log_view.on[i], egui::RichText::new(format!("{name} {}", counts[i])).size(11.0)).clicked() {
+                if ui.selectable_label(self.log_view.on[i], egui::RichText::new(format!("{name} {}", counts[i])).size(NOTE)).clicked() {
                     self.log_view.on[i] = !self.log_view.on[i];
                 }
             }
             let w = (ui.available_width() - 90.0).max(40.0);
-            ui.add(egui::TextEdit::singleline(&mut self.log_view.filter).hint_text("Filter").desired_width(w));
+            super::prop_rows::entry(ui, vec2(w, CONTROL), &mut self.log_view.filter, "Filter", false);
             copy = ui.small_button("Copy").on_hover_text("Copy the lines shown").clicked();
             if ui.small_button("Clear").clicked() {
                 self.messages.clear(Dest::Log);
@@ -457,9 +459,9 @@ impl Shell {
                 let p = ui.painter().with_clip_rect(r);
                 icon(&p, pos2(r.left() + 11.0, r.center().y), m.sev);
                 let txt = ui.visuals().text_color();
-                p.text(pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, clock(m.secs, off), FontId::monospace(11.0), txt);
+                p.text(pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, clock(m.secs, off), FontId::monospace(NOTE), txt);
                 let text = if m.source.is_empty() { m.text.clone() } else { format!("{}: {}", m.source, m.text) };
-                p.text(pos2(r.left() + 88.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(12.0), txt);
+                p.text(pos2(r.left() + 88.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(TEXT), txt);
                 resp.on_hover_text(&m.text).context_menu(|ui| {
                     if ui.button("Copy").clicked() {
                         ui.ctx().copy_text(line(m));
@@ -481,7 +483,7 @@ pub fn drop_rule_prefix(text: String) -> String {
 
 pub fn rule_class(kind: &str) -> String {
     match kind {
-        "unrouted" => "Un-Routed Net Constraint".into(),
+        "unrouted" | "no_net" => "Un-Routed Net Constraint".into(),
         "short_circuit" | "short" => "Short-Circuit Constraint".into(),
         "net_antenna" => "Net Antennae".into(),
         k => format!("{} Constraint", super::keys::humanize(k)),

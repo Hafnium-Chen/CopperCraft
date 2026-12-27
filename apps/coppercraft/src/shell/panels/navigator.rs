@@ -5,7 +5,7 @@
 use super::{DocKind, Shell, Ui, pcb_panel, query, view};
 use crate::shell::dialog::Kept;
 use crate::shell::panel_parts::{CONTROL, dim, field, fold, height_left, list, section};
-use crate::shell::panel_rows::{Fold, Glyph, ROW, Row};
+use crate::shell::panel_rows::{Fold, Glyph, NOTE, ROW, Row};
 use crate::shell::prop_rows;
 use coppercraft_engine::Sel;
 use coppercraft_model::{pcb, sch};
@@ -601,7 +601,7 @@ impl Shell {
         let dim = solidcraft_theme::Tokens::get().form_dim;
         let end = |ui: &mut Ui| {
             ui.add_space(6.0);
-            ui.label(RichText::new(does).size(12.0).color(dim));
+            ui.label(RichText::new(does).size(NOTE).color(dim));
         };
         ui.add_space(4.0);
         fold(ui, "navigator click", "When I click an item", None, false, end, |ui| {
@@ -789,7 +789,7 @@ mod tests {
         let shown = frame(&mut s, &ctx, 600.0, vec![]);
         let bottom = |t: &str| shown.iter().find(|x| x.0 == t).unwrap_or_else(|| panic!("no {t} in {shown:?}")).1.bottom();
         assert!(bottom("Nets and buses") < bottom("VIN") && bottom("VIN") < bottom("When I click an item"), "{shown:?}");
-        assert!(bottom("When I click an item") < 600.0 - crate::shell::panel_parts::SOON, "{shown:?}");
+        assert!(bottom("When I click an item") < 600.0 - crate::shell::panel_parts::soon_room(), "{shown:?}");
     }
 
     #[test]

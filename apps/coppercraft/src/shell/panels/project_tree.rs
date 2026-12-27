@@ -6,11 +6,12 @@ use super::PART_DOC;
 use super::project_find::Hit;
 use super::project_libs::{self, Lib, LibDo, Made};
 use super::project_nodes::{At, Facts, Folds, Group, Line, Node, What, flatten, fold_all, tree};
-use crate::shell::panel_rows::{Fold, Glyph, ROW, Row, TEXT, heading, tool};
+use crate::shell::panel_rows::{Fold, Glyph, ROW, Row, heading, tool};
+use crate::shell::prop_rows;
 use crate::shell::footprint_tools::{What as FpAsk, parts_text};
 use crate::shell::{DocKind, Shell, gerber_doc, outjob_doc, panel_fields, soon};
 use coppercraft_engine::commands::footprint;
-use egui::{Align2, FontId, Id, Key, Modifiers, Response, Stroke, Ui, vec2};
+use egui::{Id, Key, Modifiers, Response, Stroke, Ui, vec2};
 use serde_json::json;
 use solidcraft_theme::Tokens;
 use std::path::PathBuf;
@@ -22,6 +23,7 @@ enum Do {
     Rename(DocKind, usize, String),
     Close(DocKind, usize),
     Remove(DocKind, usize),
+    DeleteFile(DocKind, usize),
     SaveAll,
     /// What changed in the Altium files.
     Altium,
@@ -260,6 +262,7 @@ impl Shell {
             }
             Do::Remove(DocKind::Schematic, i) => drop(self.engine("sch.sheet.remove", json!({"sheet": i}))),
             Do::Remove(DocKind::Pcb, i) => drop(self.engine("pcb.board.remove", json!({"board": i}))),
+            Do::DeleteFile(kind, i) => self.ask_delete_file(kind, i),
             Do::Altium => self.altium_ask(),
             Do::SaveAll => self.save_all(|_, _| {}),
             Do::OutJob(job) => self.open_outjob(job),
@@ -311,22 +314,14 @@ fn toolbar(ui: &mut Ui, status: &str, can_save: bool, text: &mut String, todo: &
                 *todo = Some(Do::FoldAll);
             }
             ui.add_space(5.0);
-            search(ui, text, &t);
+            search(ui, text);
         });
     });
     ui.painter().hline(bar.response.rect.x_range(), bar.response.rect.bottom() - 0.5, Stroke::new(1.0, t.border));
 }
 
-fn search(ui: &mut Ui, text: &mut String, t: &Tokens) {
-    let look = &mut ui.visuals_mut().widgets;
-    for w in [&mut look.inactive, &mut look.hovered, &mut look.active, &mut look.open] {
-        w.corner_radius = egui::CornerRadius::ZERO;
-    }
-    let edit = egui::TextEdit::singleline(text).hint_text("Search").font(FontId::proportional(TEXT)).align(Align2::LEFT_CENTER).margin(vec2(6.0, 0.0)).min_size(vec2(0.0, ROW)).desired_width(f32::INFINITY);
-    let r = ui.add(edit).on_hover_text("Find files, parts and nets");
-    if !r.has_focus() {
-        ui.painter().rect_stroke(r.rect, 0.0, Stroke::new(1.0, t.control_border), egui::StrokeKind::Inside);
-    }
+fn search(ui: &mut Ui, text: &mut String) {
+    let r = prop_rows::entry(ui, vec2(ui.available_width(), 22.0), text, "Search", false).on_hover_text("Find files, parts and nets");
     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         text.clear();
     }
@@ -362,6 +357,14 @@ fn add_menu(ui: &mut Ui, todo: &mut Option<Do>) {
     entry(ui, "Add Existing to Project...", "A sheet, a board or a .cclib library from disk", "project.add_existing_to_project", todo);
     entry(ui, "Add Existing Library...", "A .cclib file on this computer", "app.library.add_existing", todo);
     entry(ui, "Variant Management...", "", "project.variants", todo);
+}
+
+fn altium_entry(ui: &mut Ui, todo: &mut Option<Do>) {
+    if ui.button("Changes In Altium...").clicked() {
+        *todo = Some(Do::Altium);
+        ui.close();
+    }
+    ui.separator();
 }
 
 /// Altium's right-click menu of a project.
@@ -434,24 +437,15 @@ impl List<'_> {
             *self.todo = self.click(n, line.fold, line.fold != Fold::Leaf && Row::on_fold(&r, n.depth)).or(self.todo.take());
         }
         r.context_menu(|ui| {
-            if line.outside {
-                if ui.button("Changes In Altium...").clicked() {
-                    *self.todo = Some(Do::Altium);
-                    ui.close();
-                }
-                ui.separator();
+            if line.outside && n.what != What::Project {
+                altium_entry(ui, self.todo);
             }
             self.menu(ui, n, open);
         });
     }
 
     fn name(&self, kind: DocKind, i: usize) -> String {
-        let p = &self.shell.session.project;
-        match kind {
-            DocKind::Schematic => p.sheets.get(i).map(|s| s.name.clone()),
-            DocKind::Pcb => p.boards.get(i).map(|b| b.name.clone()),
-        }
-        .unwrap_or_default()
+        self.shell.name_of(kind, i)
     }
 
     fn tip(&self, n: &Node, open: bool) -> String {
@@ -488,7 +482,12 @@ impl List<'_> {
     fn menu(&mut self, ui: &mut Ui, n: &Node, open: bool) {
         let mut ask = None;
         match &n.what {
-            What::Project => project_menu(ui, self.todo),
+            What::Project => {
+                if self.shell.altium_differs() {
+                    altium_entry(ui, self.todo);
+                }
+                project_menu(ui, self.todo);
+            }
             What::Sources => {
                 entry(ui, "Add New Schematic", "", "app.new.schematic", self.todo);
                 entry(ui, "Add New PCB", "", "app.new.pcb", self.todo);
@@ -522,8 +521,15 @@ impl List<'_> {
             ui.close();
         }
         let p = &self.shell.session.project;
-        if ui.add_enabled(p.sheets.len() + p.boards.len() > 1, egui::Button::new("Remove from Project")).on_disabled_hover_text("A project keeps at least one document").clicked() {
+        let others = p.sheets.len() + p.boards.len() > 1;
+        let last = "A project keeps at least one document";
+        if ui.add_enabled(others, egui::Button::new("Remove from Project")).on_hover_text("Its file stays on disk").on_disabled_hover_text(last).clicked() {
             *self.todo = Some(Do::Remove(kind, i));
+            ui.close();
+        }
+        // One that was never saved has no file.
+        if self.shell.doc_file(kind, i).is_some() && ui.add_enabled(others, egui::Button::new("Delete File...")).on_disabled_hover_text(last).clicked() {
+            *self.todo = Some(Do::DeleteFile(kind, i));
             ui.close();
         }
     }
@@ -638,7 +644,7 @@ fn rename_row(ui: &mut Ui, depth: usize, was: &str, renaming: &mut Renaming, tod
     let r = ui
         .horizontal(|ui| {
             ui.add_space(Row::indent(depth));
-            ui.add(egui::TextEdit::singleline(text).font(FontId::proportional(TEXT)).align(Align2::LEFT_CENTER).margin(vec2(4.0, 0.0)).min_size(vec2(0.0, ROW)).desired_width(f32::INFINITY))
+            prop_rows::entry(ui, vec2(ui.available_width(), ROW), text, "", false)
         })
         .inner;
     // Read Enter before asking for focus again: the request would hide that it was lost.

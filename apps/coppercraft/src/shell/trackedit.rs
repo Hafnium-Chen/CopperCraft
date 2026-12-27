@@ -133,13 +133,6 @@ impl Shell {
                 }
                 return true;
             }
-            "pcb.tools.cross_probe" => {
-                if self.board_index().is_none() {
-                    return false;
-                }
-                self.cross_probe_to_sheet();
-                return true;
-            }
             "pcb.design.netlist.edit_nets" | "pcb.design.netlist.netlist_manager" => {
                 if self.board_index().is_none() {
                     return false;
@@ -171,29 +164,6 @@ impl Shell {
         self.tool = Tool::Track { op, from: None };
         self.messages.push(format!("{}: {}", op.name(), op.prompt(false)));
         true
-    }
-
-    /// Tools > Cross Probe on the board: select the schematic parts of the selected footprints and
-    /// show the first on its sheet.
-    fn cross_probe_to_sheet(&mut self) {
-        let parts: Vec<Sel> = super::cross::counterparts(&self.session.project, &self.session.selection).into_iter().filter(|s| matches!(s, Sel::Sheet { .. })).collect();
-        let Some(&Sel::Sheet { sheet, id }) = parts.first() else {
-            self.messages.push("Cross Probe: select footprints on the board first; their parts are found on the schematic by designator".into());
-            return;
-        };
-        self.engine("edit.select", json!({"items": parts}));
-        let Some(d) = self.docs.iter().position(|d| d.kind == super::DocKind::Schematic && d.index == sheet) else {
-            self.messages.push(format!("Cross Probe: {} is closed; open it from the Projects panel", self.session.project.sheets[sheet].name));
-            return;
-        };
-        self.active = d;
-        if let Some(coppercraft_model::sch::Kind::Component(c)) = self.session.project.sheets[sheet].items.iter().find(|i| i.id.0 == id).map(|i| &i.kind) {
-            let at = c.placement.at;
-            let doc = &mut self.docs[d];
-            doc.centre = egui::pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL);
-            doc.fit = None;
-        }
-        self.messages.push(format!("Cross Probe: {} part{} selected on the schematic", parts.len(), if parts.len() == 1 { "" } else { "s" }));
     }
 
     /// The selected part after `after` in board order (the first with None).

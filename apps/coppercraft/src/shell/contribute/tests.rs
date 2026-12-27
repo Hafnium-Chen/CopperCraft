@@ -122,6 +122,14 @@ fn says(texts: &[String], what: &str) {
 }
 
 #[test]
+fn a_release_offers_only_the_places_a_part_can_go() {
+    let _view = soon::release_view::set();
+    let texts = Bench::new("release", true).open(&["AMP"]);
+    says(&texts, "team");
+    assert!(texts.iter().all(|t| t != "Soon" && t != "CopperCraft parts"), "{texts:?}");
+}
+
+#[test]
 fn a_finished_part_is_sent_with_enter() {
     let mut b = Bench::new("send", true);
     let texts = b.open(&["AMP"]);

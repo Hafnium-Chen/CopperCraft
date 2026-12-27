@@ -16,7 +16,7 @@ use coppercraft_model::geom::{Coord, Point, pt};
 use egui::{RichText, Ui, vec2};
 use solidcraft_theme::Tokens;
 use serde_json::json;
-use std::sync::Mutex;
+use std::cell::RefCell;
 
 /// What a save offers to bring up to date.
 #[derive(Clone)]
@@ -59,10 +59,13 @@ struct State {
     focus: bool,
 }
 
-static STATE: Mutex<Option<State>> = Mutex::new(None);
+thread_local! {
+    /// Per thread, as only the window's uses it, and tests that run side by side each have their own.
+    static STATE: RefCell<State> = RefCell::default();
+}
 
 fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    f(STATE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(State::default))
+    STATE.with_borrow_mut(f)
 }
 
 fn mm(c: Coord) -> String {
@@ -278,7 +281,8 @@ impl Shell {
             "pcb.place.arc" | "pcb.place.arc.arc_edge" | "pcb.place.arc.arc_any_angle" | "pcb.place.arc.full_circle" => drop(self.pe_command("part.tool.arc")),
             "pcb.place.string" => drop(self.pe_command("part.tool.text")),
             "pcb.place.fill" => drop(self.pe_command("part.tool.fill")),
-            "pcb.place.solid_region" => drop(self.pe_command("part.tool.region")),
+            // Its P,R chord is Rectangle on a board.
+            "pcb.place.solid_region" | "pcb.place.rectangle" => drop(self.pe_command("part.tool.region")),
             "pcb.place.keepout.region" => drop(self.pe_command("part.tool.keepout")),
             "pcb.place.pad_array" => {
                 self.pe_command("part.tool.pad");
@@ -520,8 +524,9 @@ mod tests {
         s.dispatch("pcb.place.fill");
         s.pe_click(pt(0, 0), true, 10_000);
         s.pe_click(pt(1_000_000, 500_000), true, 10_000);
-        // P,R and Place > Keepout > Region take corners until a right click.
-        for (cmd, x) in [("pcb.place.solid_region", 3_000_000), ("pcb.place.keepout.region", 6_000_000)] {
+        // P,R, Place > Solid Region and Place > Keepout > Region take corners until a right click.
+        let chord = ["P", "R"].iter().filter_map(|k| s.press_text(k)).last().expect("P,R runs a command");
+        for (cmd, x) in [(chord.as_str(), 9_000_000), ("pcb.place.solid_region", 3_000_000), ("pcb.place.keepout.region", 6_000_000)] {
             s.dispatch(cmd);
             for q in [pt(x, 0), pt(x + 1_000_000, 0), pt(x, 1_000_000)] {
                 s.pe_click(q, true, 10_000);
@@ -534,6 +539,7 @@ mod tests {
         assert!(has(&|k| matches!(k, Kind::Fill { layer: Layer::Copper(0), .. })));
         assert!(has(&|k| matches!(k, Kind::Region { kind: RegionKind::Copper, layer: Layer::Copper(0), .. })));
         assert!(has(&|k| matches!(k, Kind::Region { kind: RegionKind::KeepOut, layer: Layer::KeepOut, .. })));
+        assert_eq!(p.footprint.items.iter().filter(|i| matches!(i.kind, Kind::Region { kind: RegionKind::Copper, .. })).count(), 2, "P,R draws a region too");
         // The new keepout is selected, so Delete removes it.
         let n = p.footprint.items.len();
         s.dispatch("edit.delete");

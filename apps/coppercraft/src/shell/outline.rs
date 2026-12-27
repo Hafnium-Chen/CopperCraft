@@ -3,7 +3,11 @@
 //!
 //! Format: two spaces of indent per level; a line is `Label  command.id  key=value...` with
 //! fields split on two or more spaces; a line with children has no command; `---` separates;
-//! `#` starts a comment.
+//! `#` starts a comment. A release leaves out what is not built ([`Ui::leave_out_soon`]).
+
+use super::soon;
+use coppercraft_keymap::Context;
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Node {
@@ -22,7 +26,6 @@ impl Node {
     }
 
     /// Every command under this node, depth first.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn commands<'a>(&'a self, out: &mut Vec<&'a str>) {
         if let Some(c) = &self.command {
             out.push(c);
@@ -106,6 +109,12 @@ fn library_menus(base: &[Node], own: Vec<Node>) -> Vec<Node> {
     out
 }
 
+/// Put the panels that work in `editor` ("sch" or "pcb") at the top of View > Panels.
+fn list_panels(menus: &mut [Node], panels: &[Node], editor: &str) {
+    let list = menus.iter_mut().filter(|m| m.label == "View").flat_map(|m| &mut m.children).find(|n| n.label == "Panels").expect("a View > Panels menu");
+    list.children.splice(0..0, panels.iter().filter(|p| super::docking::panel_works_in(p, editor)).cloned());
+}
+
 pub struct Ui {
     pub sch_menus: Vec<Node>,
     pub pcb_menus: Vec<Node>,
@@ -117,13 +126,38 @@ pub struct Ui {
     /// The Active Bar of Board Planning Mode (shell/planning.rs).
     pub plan_bar: Vec<Node>,
     pub panels: Vec<Node>,
+    /// The commands [`Ui::leave_out_soon`] took out, so their shortcuts can go too.
+    left_out: HashSet<String>,
+}
+
+/// Take what is not built in the editor `ctx` out of `nodes`, then the groups and separators left with nothing to hold.
+fn prune(nodes: &mut Vec<Node>, ctx: Context) {
+    nodes.retain_mut(|n| {
+        let group = !n.children.is_empty();
+        prune(&mut n.children, ctx);
+        if group { !n.children.is_empty() } else { n.command.as_deref().is_none_or(|c| soon::is_built_in(c, ctx)) }
+    });
+    let mut last = true;
+    nodes.retain(|n| {
+        let keep = !(n.separator && last);
+        if keep {
+            last = n.separator;
+        }
+        keep
+    });
+    if nodes.last().is_some_and(|n| n.separator) {
+        nodes.pop();
+    }
 }
 
 impl Ui {
     pub fn load() -> Self {
         let p = |name: &str, src: &str| parse(src).unwrap_or_else(|e| panic!("ui/{name}: {e}"));
-        let sch_menus = p("menus/schematic.txt", include_str!("../../ui/menus/schematic.txt"));
-        let pcb_menus = p("menus/pcb.txt", include_str!("../../ui/menus/pcb.txt"));
+        let panels = p("panels.txt", include_str!("../../ui/panels.txt"));
+        let mut sch_menus = p("menus/schematic.txt", include_str!("../../ui/menus/schematic.txt"));
+        let mut pcb_menus = p("menus/pcb.txt", include_str!("../../ui/menus/pcb.txt"));
+        list_panels(&mut sch_menus, &panels, "sch");
+        list_panels(&mut pcb_menus, &panels, "pcb");
         Self {
             schlib_menus: library_menus(&sch_menus, p("menus/schlib.txt", include_str!("../../ui/menus/schlib.txt"))),
             pcblib_menus: library_menus(&pcb_menus, p("menus/pcblib.txt", include_str!("../../ui/menus/pcblib.txt"))),
@@ -132,15 +166,32 @@ impl Ui {
             sch_bar: p("activebar/schematic.txt", include_str!("../../ui/activebar/schematic.txt")),
             pcb_bar: p("activebar/pcb.txt", include_str!("../../ui/activebar/pcb.txt")),
             plan_bar: p("activebar/planning.txt", include_str!("../../ui/activebar/planning.txt")),
-            panels: p("panels.txt", include_str!("../../ui/panels.txt")),
+            panels,
+            left_out: HashSet::new(),
         }
+    }
+
+    /// The release's view: only what is built.
+    pub fn leave_out_soon(&mut self) {
+        self.left_out = self.commands().into_iter().filter(|c| !soon::is_built(c)).map(str::to_string).collect();
+        for list in [&mut self.sch_menus, &mut self.schlib_menus, &mut self.sch_bar] {
+            prune(list, Context::Schematic);
+        }
+        for list in [&mut self.pcb_menus, &mut self.pcblib_menus, &mut self.pcb_bar, &mut self.plan_bar] {
+            prune(list, Context::Pcb);
+        }
+        prune(&mut self.panels, Context::Any);
+    }
+
+    /// Whether this view leaves out `command` in the editor `ctx` stands for.
+    pub fn leaves_out(&self, command: &str, ctx: Context) -> bool {
+        self.left_out.contains(command) || !self.left_out.is_empty() && soon::is_built(command) && !soon::is_built_in(command, ctx)
     }
 
     pub fn all(&self) -> impl Iterator<Item = &Node> {
         [&self.sch_menus, &self.pcb_menus, &self.schlib_menus, &self.pcblib_menus, &self.sch_bar, &self.pcb_bar, &self.plan_bar, &self.panels].into_iter().flatten()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn commands(&self) -> Vec<&str> {
         let mut out = vec![];
         for n in self.all() {
@@ -174,6 +225,22 @@ mod tests {
 #[cfg(test)]
 mod coverage {
     use super::Ui;
+
+    /// View > Panels in every editor is panels.txt for that editor, then Explorer (a view of
+    /// Projects, not a panel) and Reset Panel Layout, which has no submenu of its own any more.
+    #[test]
+    fn view_panels_lists_every_panel_of_the_editor() {
+        let ui = Ui::load();
+        for (menus, editor) in [(&ui.sch_menus, "sch"), (&ui.pcb_menus, "pcb"), (&ui.schlib_menus, "sch"), (&ui.pcblib_menus, "pcb")] {
+            let view = &menus.iter().find(|m| m.label == "View").unwrap().children;
+            let rows = &view.iter().find(|n| n.label == "Panels").unwrap().children;
+            let mut want: Vec<_> = ui.panels.iter().filter(|p| super::super::docking::panel_works_in(p, editor)).map(|p| p.command.as_deref()).collect();
+            want.extend([Some("view.panel.explorer"), None, Some("view.workspace_panels.reset_panel_layout")]);
+            assert_eq!(rows.iter().map(|n| n.command.as_deref()).collect::<Vec<_>>(), want, "{editor}");
+            assert!(rows[rows.len() - 2].separator);
+            assert!(view.iter().all(|n| n.label != "Workspace Panels"));
+        }
+    }
 
     /// Keys that act on what is being placed or dragged and have no menu item in Altium either
     /// (L flips the part's side while it is on the cursor).

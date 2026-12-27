@@ -3,6 +3,7 @@
 
 use super::{Links, Project, Report, board_doc, file_for, harness, links, sheet_doc};
 use crate::Error;
+use crate::writeback::{board_of, sheet_of};
 use coppercraft_altium::ole::Compound;
 use coppercraft_altium::sch::{Record, SchDoc};
 use coppercraft_connect::harness::{Harnesses, analyse};
@@ -60,6 +61,7 @@ fn own_settings(board: &Board, p: &Pour, net: Option<NetId>) -> Option<String> {
         s.clearance.filter(|c| gap.map_or(*c != rules.clearance, |g| *c > g)).map(|c| mm("clearance", c)),
         s.edge_clearance.filter(|c| *c != rules.edge_clearance).map(|c| mm("clearance to the board edge", c)),
         s.min_width.filter(|w| *w != rules.min_width).map(|w| mm("smallest width", w)),
+        s.min_island.filter(|a| *a > 0).map(|a| format!("smallest island {} mm²", a as f64 / 1e12)),
         differs(s.pads, &[Joins::Pad, Joins::SmdPad]).then(|| "pad connection".into()),
         differs(s.vias, &[Joins::Via]).then(|| "via connection".into()),
     ].into_iter().flatten().collect();
@@ -113,11 +115,32 @@ impl<'a> Added<'a> {
     pub fn new(project: &'a Project, has: &[String]) -> Added<'a> {
         let mut taken: BTreeSet<String> = has.iter().map(|f| f.to_ascii_lowercase()).collect();
         let there = taken.clone();
-        let is_new = |file: &str| !there.contains(&file.to_ascii_lowercase());
-        let sheets: BTreeMap<usize, String> = project.sheets.iter().enumerate().filter(|(_, s)| is_new(&s.file)).map(|(k, s)| (k, file_for(&s.file, &s.name, ".SchDoc", "Sheet", &mut taken))).collect();
-        let boards = project.boards.iter().enumerate().filter(|(_, b)| is_new(&b.file)).map(|(k, b)| (k, file_for(&b.file, &b.name, ".PcbDoc", "Board", &mut taken))).collect();
-        let renamed = sheets.iter().map(|(&k, f)| (project.sheets[k].file.to_ascii_lowercase(), f.clone())).collect();
+        // One made here under the name of a document that is there goes to a file of its own.
+        let is_new = |k: usize, file: &str, held: Option<usize>| held != Some(k) || !there.contains(&file.to_ascii_lowercase());
+        let sheets: BTreeMap<usize, String> = project.sheets.iter().enumerate().filter(|(k, s)| is_new(*k, &s.file, sheet_of(project, &s.file))).map(|(k, s)| (k, file_for(&s.file, &s.name, ".SchDoc", "Sheet", &mut taken))).collect();
+        let boards = project.boards.iter().enumerate().filter(|(k, b)| is_new(*k, &b.file, board_of(project, &b.file))).map(|(k, b)| (k, file_for(&b.file, &b.name, ".PcbDoc", "Board", &mut taken))).collect();
+        // A sheet symbol with a shared name opens the one that is there.
+        let renamed = sheets.iter().map(|(&k, f)| (project.sheets[k].file.to_ascii_lowercase(), f.clone())).filter(|(was, _)| !there.contains(was)).collect();
         Added { project, sheets, boards, renamed, flow: None, links: Links::default(), turned: false }
+    }
+
+    /// Write no new files: only one document is exported.
+    pub fn none(&mut self) {
+        self.sheets.clear();
+        self.boards.clear();
+    }
+
+    /// What to say of the documents that are written under another name than they have here, as
+    /// one of the original project has it.
+    pub fn other_names(&self) -> Vec<String> {
+        let sheets = self.sheets.iter().map(|(&k, to)| ("sheet", &self.project.sheets[k].name, &self.project.sheets[k].file, to));
+        let boards = self.boards.iter().map(|(&k, to)| ("board", &self.project.boards[k].name, &self.project.boards[k].file, to));
+        sheets.chain(boards).filter(|(kind, _, file, to)| {
+            let held = if *kind == "sheet" { self.project.sheets.iter().filter(|s| s.file.eq_ignore_ascii_case(file)).count() } else { self.project.boards.iter().filter(|b| b.file.eq_ignore_ascii_case(file)).count() };
+            held > 1 && !file.eq_ignore_ascii_case(to)
+        }).map(|(kind, name, file, to)| {
+            format!("{to}: this is the {kind} {name} made in CopperCraft, written under another name because another {kind} here is {file} too. A sheet symbol for {file} opens that other one")
+        }).collect()
     }
 
     fn prepare(&mut self) {

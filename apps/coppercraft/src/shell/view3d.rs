@@ -13,12 +13,14 @@ use coppercraft_model::{Project, pcb};
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2};
 
 use super::jobs::{Job, Update};
-use super::{DocKind, Shell, panels::PART_DOC};
+use super::{Doc, DocKind, Shell, panels::PART_DOC};
 use coppercraft_engine::Sel;
 
 mod gpu;
 mod inset;
 mod picture;
+mod place;
+mod roll;
 pub(super) use inset::Inset;
 use picture::{Draw, Picture, mouse, ray};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -92,6 +94,10 @@ fn complete(Source { board, project, bare }: Source, mut cache: BodyCache) -> Sc
 #[derive(Default)]
 struct Board {
     cam: Option<Camera>,
+    /// The camera made for the 2D view and the size of the canvas then: how 3D opened.
+    opened_at: Option<(Camera, egui::Vec2)>,
+    /// Where the view was last drawn.
+    canvas: Option<place::Canvas>,
     /// The scene and the edit count it was built at.
     built: Option<(BuildKey, Arc<Board3d>)>,
     preview: Option<(BuildKey, Arc<Board3d>, Instant)>,
@@ -103,6 +109,8 @@ struct Board {
     /// The bodies of the last build: an edit builds only the parts it changed.
     cache: BodyCache,
     picture: Picture,
+    /// The flip in progress.
+    roll: Option<roll::Roll>,
     /// The orbit pivot of the drag in progress.
     pivot: Option<coppercraft_3d::Vec3>,
     /// Flip or top-view commands that came before the first frame made the camera.
@@ -119,6 +127,13 @@ struct Board {
     told: usize,
 }
 
+impl Board {
+    /// The scene to draw or measure: the preview while the whole one is being made.
+    fn scene(&self) -> Option<&Arc<Board3d>> {
+        self.preview.as_ref().map(|(_, b3, _)| b3).or_else(|| self.built.as_ref().map(|(_, b3)| b3))
+    }
+}
+
 /// STEP models for every 3D view, read in the background and kept simplified.
 fn models() -> &'static coppercraft_models::background::Background {
     static BG: std::sync::OnceLock<coppercraft_models::background::Background> = std::sync::OnceLock::new();
@@ -128,6 +143,11 @@ fn models() -> &'static coppercraft_models::background::Background {
 /// Timing runs wait for the models before counting frames, so the frames timed show them.
 pub(super) fn loading() -> bool {
     timing() && models().pending() > 0
+}
+
+/// A shot waits for the whole scene, as the preview has no copper or parts.
+pub(super) fn building() -> bool {
+    st().pending.as_ref().is_some_and(|job| !job.discard)
 }
 
 #[derive(Default)]
@@ -206,18 +226,23 @@ fn st() -> MutexGuard<'static, State> {
     STATE.with(|s| *s).lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn camera_cmd(command: &str, cam: &mut Camera, b3: &Board3d) {
+/// Flip the board or take the top view; a flip gives the place it turned about ([`place::Canvas::flip`]).
+fn camera_cmd(command: &str, cam: &mut Camera, b3: &Board3d, canvas: place::Canvas) -> Option<[coppercraft_3d::Vec3; 2]> {
     if command == "view.flip_board" {
-        coppercraft_3d::flip_board(cam);
-    } else {
-        coppercraft_3d::top_view(cam, b3, f64::from(cam_aspect()));
+        return canvas.flip(cam, b3);
     }
+    coppercraft_3d::top_view(cam, b3, f64::from(cam_aspect()));
+    None
 }
 
 impl Shell {
     /// The board or footprint the active document can show in 3D.
     pub(super) fn v3_view(&self) -> Option<View> {
-        let index = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb)?.index;
+        self.v3_view_of(self.active)
+    }
+
+    fn v3_view_of(&self, doc: usize) -> Option<View> {
+        let index = self.docs.get(doc).filter(|d| d.kind == DocKind::Pcb)?.index;
         match index.checked_sub(PART_DOC) {
             None => Some(View::Board(index)),
             Some(i) => self.session.editing.get(i).map(|p| View::Footprint(p.id.clone())),
@@ -236,10 +261,31 @@ impl Shell {
         }
     }
 
-    /// Whether the active board or footprint document is in 3D.
+    /// Whether a board or footprint document is in 3D.
+    pub(super) fn v3_shows(&self, doc: usize) -> bool {
+        self.v3_view_of(doc).is_some_and(|b| st().on.contains_key(&b))
+    }
+
     #[cfg(test)]
     pub(super) fn v3_on(&self) -> bool {
-        self.v3_view().is_some_and(|b| st().on.contains_key(&b))
+        self.v3_shows(self.active)
+    }
+
+    /// Takes what the worker has made, as [`Self::v3_frame`] does each frame.
+    #[cfg(test)]
+    pub(super) fn v3_poll(&self) {
+        st().poll_scene(self.v3_key());
+    }
+
+    /// The 2D view that leaving 3D would give after a move of the camera.
+    #[cfg(test)]
+    pub(super) fn v3_middle(&self) -> Option<(egui::Pos2, f32)> {
+        let s = st();
+        let v = s.on.get(&self.v3_view()?)?;
+        let old = &self.docs[self.active];
+        let mut doc = Doc::new(old.key.clone(), String::new(), old.kind, old.index);
+        v.canvas?.hand_back(v.cam.as_ref()?, v.scene()?, &mut doc);
+        Some((doc.centre, doc.zoom))
     }
 
     fn v3_key(&self) -> BuildKey {
@@ -297,7 +343,9 @@ impl Shell {
             "view.2d_layout_mode" => {
                 if let Some(b) = view {
                     let mut s = st();
-                    s.on.remove(&b);
+                    if let Some(v) = s.on.remove(&b) {
+                        v.hand_back(&mut self.docs[self.active]);
+                    }
                     if let Some(job) = &mut s.pending && job.view == b {
                         job.discard = true;
                     }
@@ -306,8 +354,27 @@ impl Shell {
             "view.flip_board" | "view.3d_top_view" => {
                 let mut s = st();
                 match view.and_then(|b| s.on.get_mut(&b)) {
-                    Some(v) => match (v.cam.as_mut(), v.preview.as_ref().map(|(_, b3, _)| b3).or_else(|| v.built.as_ref().map(|(_, b3)| b3))) {
-                        (Some(cam), Some(b3)) => camera_cmd(command, cam, b3),
+                    Some(v) => match (v.scene().cloned(), v.cam.as_mut(), v.canvas) {
+                        (Some(b3), Some(cam), Some(canvas)) => {
+                            let flip = command == "view.flip_board";
+                            match v.roll.take() {
+                                // A second flip turns back from where the first is.
+                                Some(mut roll) if flip => {
+                                    roll.turn_back();
+                                    v.roll = Some(roll);
+                                }
+                                Some(roll) => *cam = roll.end(),
+                                None => {}
+                            }
+                            if v.roll.is_none() {
+                                let before = *cam;
+                                let places = camera_cmd(command, cam, &b3, canvas);
+                                if flip && roll::moves() {
+                                    v.roll = Some(roll::Roll::new(before, std::mem::replace(cam, before), places));
+                                }
+                            }
+                            self.docs[self.active].fit = None;
+                        }
                         _ => v.queued.push(if command == "view.flip_board" { "view.flip_board" } else { "view.3d_top_view" }),
                     },
                     None => {
@@ -442,15 +509,36 @@ impl Shell {
         let free = super::docking::uncovered().map(|f| f.intersect(rect)).filter(|f| f.width() > 80.0 && f.height() > 80.0).unwrap_or(rect);
         set_aspect(free.width() / free.height().max(1.0));
         let h = f64::from(rect.height().max(1.0));
-        let cam = v.cam.get_or_insert_with(|| {
-            let mut c = coppercraft_3d::camera(&b3, &std::env::var("COPPERCRAFT_3D_VIEW").unwrap_or_default(), f64::from(free.width() / free.height().max(1.0))).unwrap_or_default();
-            let off = free.center() - rect.center();
-            c.pan(f64::from(off.x), f64::from(off.y), h);
-            c
-        });
-        for command in std::mem::take(&mut v.queued) {
-            camera_cmd(command, cam, &b3);
+        let canvas = place::Canvas { rect, free };
+        v.canvas = Some(canvas);
+        let doc = &mut self.docs[self.active];
+        if v.cam.is_none() {
+            // Straight on from above, as the 2D view looks: nothing moves but the models appearing.
+            let (spec, aspect) = (std::env::var("COPPERCRAFT_3D_VIEW").unwrap_or_default(), f64::from(free.width() / free.height().max(1.0)));
+            let mut c = coppercraft_3d::camera(&b3, if spec.is_empty() { "top" } else { &spec }, aspect).unwrap_or_default();
+            // A 2D view still to be fitted has no place yet: the whole board, as fitted.
+            if doc.fit.is_none() {
+                canvas.look_as(&mut c, doc, &b3);
+            } else {
+                canvas.centre(&mut c);
+            }
+            v.opened_at = Some((c, rect.size()));
+            v.cam = Some(c);
         }
+        let Some(cam) = v.cam.as_mut() else { return true };
+        let was = *cam;
+        for command in std::mem::take(&mut v.queued) {
+            camera_cmd(command, cam, &b3, canvas);
+        }
+        if let Some(roll) = &mut v.roll {
+            let (now, done) = roll.step(ui.input(|i| i.time));
+            *cam = now;
+            if done {
+                v.roll = None;
+            }
+            ui.ctx().request_repaint();
+        }
+        let rolled = *cam;
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if let Some((axes, seconds)) = motion {
             space_mouse::navigate(cam, axes, seconds, h);
@@ -458,7 +546,17 @@ impl Shell {
         // Some 3DxWare profiles also send wheel events for the same cap motion.
         let wheel = !device_moving && !wheel_over_panel;
         let moving = mouse(ui, &resp, cam, &mut v.pivot, &b3, wheel, false);
+        if moving || *cam != rolled {
+            // The hand takes over from where the roll is.
+            v.roll = None;
+        }
+        if *cam != was {
+            // The camera moved after any fit asked for: 2D follows the camera.
+            doc.fit = None;
+        }
         super::pointer::show(&resp, wheel_over_panel, if moving { super::pointer::Action::Panning } else { super::pointer::Action::Idle });
+        // 3D Bodies in View Configuration: off shows the bare board, from the same scene.
+        let bodies = super::view::SHOW_BODIES.load(std::sync::atomic::Ordering::Relaxed);
         // A click picks the part under the cursor, as in 2D: Shift or Ctrl adds or removes it,
         // a click on nothing clears. The selection is the board's, so 2D and the schematic follow.
         let mut select: Option<Vec<Sel>> = None;
@@ -467,7 +565,7 @@ impl Shell {
         {
             let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
             let (o, d) = ray(cam, rect, at);
-            let hit = coppercraft_3d::pick(&b3, o, d).and_then(|i| match comps.get(i) {
+            let hit = bodies.then(|| coppercraft_3d::pick(&b3, o, d)).flatten().and_then(|i| match comps.get(i) {
                 Some(c) => Some(Sel::Board { board: bi, id: c.id.0 }),
                 None => arrays.iter().find(|(r, _)| r.contains(&i)).map(|(_, s)| *s),
             });
@@ -495,8 +593,8 @@ impl Shell {
         let rs = s.rs.clone();
         let Some(v) = s.on.get_mut(&view) else { return false };
         let Some(cam) = v.cam.as_ref() else { return false };
-        let rough = moving || device_moving || (!wheel_over_panel && ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO));
-        let draw = Draw { b3: &b3, cam, rev: v.rev, lit: &lit, rough, wait: timing, wait_new: timing_enabled && preview_started.is_some(), time: timing, reselect };
+        let rough = moving || v.roll.is_some() || device_moving || (!wheel_over_panel && ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO));
+        let draw = Draw { b3: &b3, cam, rev: v.rev, lit: &lit, bodies, rough, wait: timing, wait_new: timing_enabled && preview_started.is_some(), time: timing, reselect };
         let (path, new_scene) = v.picture.paint(ui, rect, rs, &draw);
         if let Some(started) = preview_started {
             // Detect a disconnected worker even when the preview is idle.

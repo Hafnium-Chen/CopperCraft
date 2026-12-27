@@ -80,7 +80,7 @@ impl Shell {
                         let id = egui::Id::unique(("pe_check", label));
                         let size = vec2(ui.available_width(), 34.0);
                         let focused = ui.memory(|m| m.has_focus(id));
-                        ui.add_sized(size, rows::text_box(now, hint, focused, false).id(id).desired_width(size.x - 20.0));
+                        ui.add_sized(size, rows::text_box(ui, now, hint, focused, false).id(id).desired_width(size.x - 20.0));
                     });
                 }
             }
