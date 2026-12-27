@@ -12,6 +12,83 @@
 # A release without pictures is one plain page, which never opens by itself: leave `headline` out.
 
 [[release]]
+version = "0.2.2"
+date = "2026-12-28"
+title = "KiCad projects and better panels"
+
+[[release.item]]
+title = "Open KiCad projects"
+topic = "Boards you have or import"
+headline = "Bring your KiCad project"
+picture = "kicad-open"
+picture_text = "A board opened from a KiCad project, with its sheets and board in the Projects panel"
+about = "Open a KiCad 8, 9 or 10 project, board or top sheet with File > Open. You get the sheets, the board, the design rules, the variants and the 3D models. The KiCad files are not changed."
+
+[[release.item]]
+title = "New layer stack page"
+topic = "Board and fabrication"
+headline = "See your stack as you edit it"
+picture = "layer-stack"
+picture_text = "The Layer Stack Manager with the table of layers and a drawing of the stack"
+about = "The Layer Stack Manager has a new layout, with a drawing of the stack beside its table."
+
+[[release.item]]
+title = "Interactive Routing has its own panel"
+topic = "Board and fabrication"
+headline = "Routing settings in one place"
+picture = "routing-panel"
+picture_text = "The Properties panel during routing, beside the track being drawn"
+about = "While you route, Properties shows the corner style and what happens at obstacles, and switches Replace old routes on or off."
+
+[[release.item]]
+title = "See the files before an export"
+topic = "Board and fabrication"
+headline = "Know what an export will write"
+picture = "export-window"
+picture_text = "The export window listing Gerber files, with the ones it will overwrite"
+about = "KiCad and Gerber exports list their files before they write them. A file that will be overwritten says so, with the time of the old one."
+
+[[release.item]]
+title = "35 more fonts"
+topic = "The app"
+about = "Board and sheet text has 35 more fonts. A project can have a default font, set in Project Options, and Preferences sets the one new projects start with."
+
+[[release.item]]
+title = "Via protection types"
+topic = "Board and fabrication"
+about = "Set how the fab closes up a via, by the IPC-4761 types, in Properties. Drill files and fab notes carry it."
+
+[[release.item]]
+title = "Closing a tab asks to save"
+topic = "The app"
+about = "When a document has changes, closing its tab asks first. You can save or discard them."
+
+[[release.item]]
+title = "Keys for routing pairs and tracks"
+topic = "The app"
+about = "U, I and P, I route a differential pair. Ctrl+W routes a single track."
+
+[[release.item]]
+title = "Neater labels in KiCad exports"
+topic = "Board and fabrication"
+about = "A net on one sheet gets a plain label, and the board and rules use the net names KiCad gives them."
+
+[[release.item]]
+title = "Faster 3D"
+topic = "Board and fabrication"
+about = "STEP models load faster, and switching between 2D and 3D no longer flashes black."
+
+[[release.item]]
+title = "Faster repours and Gerbers"
+topic = "Board and fabrication"
+about = "Repouring copper and writing Gerber files take much less time, most of all on big boards."
+
+[[release.item]]
+title = "The rule check shows the area at fault"
+topic = "Board and fabrication"
+about = "A violation is marked on the board where the problem is, as a hatched area or a labelled diamond."
+
+[[release]]
 version = "0.2.1"
 date = "2026-12-27"
 title = "Easier routing and safer saving"

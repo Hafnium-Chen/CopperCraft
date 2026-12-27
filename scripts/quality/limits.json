@@ -116,6 +116,7 @@
     "coppercraft-engine -> coppercraft-parts",
     "coppercraft-engine -> coppercraft-pour",
     "coppercraft-engine -> coppercraft-route",
+    "coppercraft-engine -> coppercraft-shapes",
     "coppercraft-engine -> coppercraft-vcs",
     "coppercraft-engine-core -> coppercraft-connect",
     "coppercraft-engine-core -> coppercraft-model",

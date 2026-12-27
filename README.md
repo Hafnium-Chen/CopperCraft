@@ -20,8 +20,8 @@
 </p>
 
 > [!NOTE]
-> **The open alpha is coming soon.** There are no downloads here yet, but the source code is here and you can [build it](#quick-start).
-> Watch this repository to hear about the first release: **Watch > Custom > Releases**.
+> **CopperCraft is an open alpha.** Installers for Windows, Mac and Linux go on the [Releases page](../../releases), or you can [build it](#quick-start).
+> To hear about new versions, watch this repository: **Watch > Custom > Releases**.
 
 ## Built for big boards
 
@@ -80,7 +80,7 @@ Open an example from the Home page, or start a project. Press the keys one after
 | Place parts | Place > Part | `P,P` |
 | Wire them | Place > Wire | `P,W` |
 | Send the design to the board | Design > Update PCB Document | `D,U` |
-| Draw the board shape | Design > Board Shape > Define from Rectangle | `D,B,D` |
+| Draw the board shape | Design > Board Shape > Define from Rectangle | `D,S,F` |
 | Route | Route > Interactive Routing | `P,T` |
 | Pour copper | Place > Polygon Pour | `P,G` |
 | Check | Tools > Design Rule Check | `T,D,R` |
@@ -192,7 +192,6 @@ CopperCraft is inspired by [SolidCraft](https://github.com/tangency-labs/solidcr
 - [Kasli](https://github.com/sinara-hw/Kasli) by the Sinara project. CERN OHL v1.2.
 - [LimeSDR-PCIe](https://github.com/myriadrf/LimeSDR-PCIe) by Lime Microsystems, in the routing clip, with copper pours removed. [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
 - [Pixhawk FMUv3](https://github.com/PX4/Hardware) by the PX4 project, in the 3D clip and the panel. [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/), and so are our pictures of it.
-- The length tuning picture shows a small test board of ours.
 
 </details>
 
