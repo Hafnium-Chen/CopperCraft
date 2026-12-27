@@ -111,7 +111,7 @@ impl Cx<'_> {
             self.locked += 1;
         }
         let diameter = length(n, "size");
-        let via = Via { at, diameter, hole: length(n, "drill"), from: Layer::Copper(from), to: Layer::Copper(to), mask: ViaMask { open, expansion: None } };
+        let via = Via { at, diameter, hole: length(n, "drill"), from: Layer::Copper(from), to: Layer::Copper(to), mask: ViaMask { open, expansion: None, protection: None } };
         let item = self.item(&uuid, Kind::Via(via), net);
         if let Some(mut u) = self.may_be_unused(n, None, at, diameter / 2, net, &who) {
             u.id = item.id;

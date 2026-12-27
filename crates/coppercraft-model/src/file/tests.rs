@@ -407,8 +407,8 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
     type Edit<'a> = &'a dyn Fn(&mut pcb::Board);
     let kept: [Edit; 2] = [&|b| b.items.push(via(Default::default()).into()), &|b| b.components[0].footprint.bodies.push(body("", [1.0; 3]))];
     let lost: [Edit; 14] = [
-        &|b| b.items.push(via(pcb::ViaMask { open: sides, expansion: None }).into()),
-        &|b| b.shelved.push(via(pcb::ViaMask { open: sides, expansion: None }).into()),
+        &|b| b.items.push(via(pcb::ViaMask { open: sides, expansion: None, protection: None }).into()),
+        &|b| b.shelved.push(via(pcb::ViaMask { open: sides, expansion: None, protection: None }).into()),
         &|b| if let pcb::Kind::Pad(p) = &mut b.components[0].footprint.items[0].kind { p.expansion.tented = sides },
         &|b| b.components[0].footprint.bodies.push(body("${LIB}/a.step", [1.0; 3])),
         &|b| b.components[0].footprint.bodies.push(body("", [2.0; 3])),
@@ -422,7 +422,10 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         &|b| b.keepout_kinds.push(pcb::KeepOutKinds { id: Id(900), kinds: vec![] }),
         &|b| b.not_held.push("w".into()),
     ];
-    let newest: [Edit; 1] = [&|b| { b.not_held.push("w".into()); b.own_settings.push(pcb::OwnSettings { id: Id(900) }) }];
+    let newest: [Edit; 2] = [
+        &|b| { b.not_held.push("w".into()); b.own_settings.push(pcb::OwnSettings { id: Id(900) }) },
+        &|b| b.items.push(via(pcb::ViaMask { protection: Some(pcb::ViaProtection::VII), ..Default::default() }).into()),
+    ];
     for (k, (edit, want)) in kept.iter().map(|e| (e, "ccpcb 1")).chain(lost.iter().map(|e| (e, "ccpcb 2"))).chain(newest.iter().map(|e| (e, "ccpcb 4"))).enumerate() {
         let mut b = board.clone();
         edit(&mut b);
@@ -1108,4 +1111,17 @@ fn a_save_to_a_new_folder_avoids_a_file_of_its_name() {
     assert_eq!(std::fs::read_to_string(dir.join("Main.ccsch")).unwrap(), "someone else's");
     assert_eq!(doc_names(&p, Some(&header)).sheets, [format!("Main-{}.ccsch", id.0)]);
     assert_eq!(open(&header).unwrap(), p);
+}
+
+#[test]
+fn via_protection_types_are_read_and_say_what_the_mask_needs() {
+    use pcb::{Sides, ViaProtection as P};
+    for p in P::ALL {
+        assert_eq!((P::parse(p.code()), serde_json::to_value(p).unwrap()), (Some(p), p.code().into()));
+    }
+    assert_eq!(["type VI-b", "IPC-4761 Type VII", "ib", "VIII", "VIIa", ""].map(P::parse), [Some(P::VIb), Some(P::VII), Some(P::Ib), None, None, None]);
+    let both = Sides { top: true, bottom: true };
+    let below = Sides { top: false, bottom: true };
+    assert_eq!([P::IVb, P::Ia, P::V, P::VII].map(|p| p.openings(both)), [Sides::default(), below, both, both]);
+    assert_eq!(P::VIa.openings(Sides { top: true, bottom: false }), Sides { top: true, bottom: false }, "the open side is kept");
 }

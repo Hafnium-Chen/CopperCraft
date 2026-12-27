@@ -807,7 +807,7 @@ impl Shell {
                     ui.end_row();
                     ui.label("Default Font");
                     ui.vertical(|ui| {
-                        if let Some(f) = super::font_pick::picker_as(ui, "prefs-font", &p.font, "Default") {
+                        if let Some(f) = super::font_pick::picker_as(ui, "prefs-font", "", &p.font, "Default") {
                             p.font = f;
                         }
                         ui.label(RichText::new("New projects start with this font. Change an open project's in Project Options.").color(t.form_dim).small());

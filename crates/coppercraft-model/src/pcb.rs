@@ -450,6 +450,71 @@ pub struct ViaMask {
     /// How far the opening reaches past the via's pad; unset follows the board rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expansion: Option<Coord>,
+    /// How the fab closes the via up, by IPC-4761; unset leaves it to the mask alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection: Option<ViaProtection>,
+}
+
+/// The ways of closing a via up in IPC-4761, named as Gerber names them: "a" is done from one side,
+/// "b" from both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ViaProtection { Ia, Ib, IIa, IIb, IIIa, IIIb, IVa, IVb, V, VIa, VIb, VII }
+
+impl ViaProtection {
+    pub const ALL: [ViaProtection; 12] = { use ViaProtection::*; [Ia, Ib, IIa, IIb, IIIa, IIIb, IVa, IVb, V, VIa, VIb, VII] };
+
+    /// As in Gerber and in the file: "Ia", "VII".
+    pub fn code(self) -> &'static str {
+        match self {
+            ViaProtection::Ia => "Ia",
+            ViaProtection::Ib => "Ib",
+            ViaProtection::IIa => "IIa",
+            ViaProtection::IIb => "IIb",
+            ViaProtection::IIIa => "IIIa",
+            ViaProtection::IIIb => "IIIb",
+            ViaProtection::IVa => "IVa",
+            ViaProtection::IVb => "IVb",
+            ViaProtection::V => "V",
+            ViaProtection::VIa => "VIa",
+            ViaProtection::VIb => "VIb",
+            ViaProtection::VII => "VII",
+        }
+    }
+
+    /// What it is in words: "Tented, one side", "Filled and capped".
+    pub fn words(self) -> &'static str {
+        match self {
+            ViaProtection::Ia => "Tented, one side",
+            ViaProtection::Ib => "Tented, both sides",
+            ViaProtection::IIa => "Tented and covered, one side",
+            ViaProtection::IIb => "Tented and covered, both sides",
+            ViaProtection::IIIa => "Plugged, one side",
+            ViaProtection::IIIb => "Plugged, both sides",
+            ViaProtection::IVa => "Plugged and covered, one side",
+            ViaProtection::IVb => "Plugged and covered, both sides",
+            ViaProtection::V => "Filled",
+            ViaProtection::VIa => "Filled and covered, one side",
+            ViaProtection::VIb => "Filled and covered, both sides",
+            ViaProtection::VII => "Filled and capped",
+        }
+    }
+
+    /// Read forgivingly: "VII", "type vii", "IPC-4761 Type VI-b", "ib".
+    pub fn parse(s: &str) -> Option<ViaProtection> {
+        let s = s.trim().to_ascii_lowercase().replace("ipc-4761", "").replace("type", "").replace(['-', ' ', '_'], "");
+        Self::ALL.into_iter().find(|p| p.code().eq_ignore_ascii_case(&s))
+    }
+
+    /// The solder mask openings it needs, nearest to `open`: covered on both sides or on just one.
+    /// The types without a cover leave the mask as it is.
+    pub fn openings(self, open: Sides) -> Sides {
+        use ViaProtection::*;
+        match self {
+            Ib | IIb | IVb | VIb => Sides::default(),
+            Ia | IIa | IVa | VIa if open.top == open.bottom => Sides { top: false, bottom: true },
+            _ => open,
+        }
+    }
 }
 
 impl ViaMask {

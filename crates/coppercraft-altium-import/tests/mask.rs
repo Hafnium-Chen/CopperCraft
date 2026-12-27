@@ -84,7 +84,7 @@ fn via_and_pad_tenting_is_read_and_written_back() {
     }
     let (src, original) = save(&doc, &dir);
     let p = import(&src).unwrap().project;
-    let mask = |open, expansion| ViaMask { open, expansion };
+    let mask = |open, expansion| ViaMask { open, expansion, protection: None };
     // The part's via is seen from the part's side.
     assert_eq!(vias(&p).iter().map(|v| v.mask).collect::<Vec<_>>(), [mask(BOTH, None), mask(BOTTOM, None), mask(NONE, None), mask(BOTH, Some(50_800)), mask(TOP, None)]);
     assert_eq!(pads(&p).iter().map(|p| p.expansion.tented).collect::<Vec<_>>(), [BOTTOM, NONE, TOP]);

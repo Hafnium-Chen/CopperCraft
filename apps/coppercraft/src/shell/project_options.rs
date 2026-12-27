@@ -529,7 +529,7 @@ fn options(ui: &mut Ui, session: &Session, d: &mut Draft) {
     ui.horizontal(|ui| {
         ui.label("Project Font");
         ui.vertical(|ui| {
-            if let Some(f) = font_pick::picker_as(ui, "project_options_font", &d.font, "Default") {
+            if let Some(f) = font_pick::picker_as(ui, "project_options_font", "", &d.font, "Default") {
                 d.font = f;
             }
         });
