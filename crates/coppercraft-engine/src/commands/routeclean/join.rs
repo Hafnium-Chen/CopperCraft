@@ -25,6 +25,7 @@ const EDITS: &[&str] = &[
     "pcb.route.remove_loops",
     "pcb.route.tune_length",
     "pcb.route.unroute",
+    "pcb.tools.equalize_net_lengths",
 ];
 
 /// How far a joint may be off the line, in nanometres: what rounding to whole ones leaves. More
@@ -68,13 +69,13 @@ pub(crate) fn after_edit(before: &Project, s: &mut Session, id: &str, result: &m
     }
 }
 
-/// Name in the `ids` and `changed` of `result` the tracks that others are part of now.
+/// Name in the `ids`, `changed` and `moved` of `result` the tracks that others are part of now.
 fn rename(result: &mut Value, into: &BTreeMap<u64, u64>) {
     match result {
         Value::Array(v) => v.iter_mut().for_each(|x| rename(x, into)),
         Value::Object(m) => for (key, v) in m.iter_mut() {
             match (key.as_str(), v) {
-                ("ids" | "changed", Value::Array(ids)) => {
+                ("ids" | "changed" | "moved", Value::Array(ids)) if ids.iter().all(Value::is_u64) => {
                     let mut seen = HashSet::new();
                     ids.retain_mut(|x| {
                         let Some(id) = x.as_u64() else { return true };
@@ -83,7 +84,7 @@ fn rename(result: &mut Value, into: &BTreeMap<u64, u64>) {
                         seen.insert(id)
                     });
                 }
-                // What was there before: those ids are gone, or were another shape.
+                // What was there before: those ids are gone, or (what a route pushed) were another shape.
                 ("moved" | "removed" | "replaced", _) => {}
                 (_, v) => rename(v, into),
             }
@@ -145,8 +146,8 @@ fn joined(old: &pcb::Board, b: &pcb::Board) -> Option<Joined> {
         return None;
     }
     let vacated = |net: NetId, layer: pcb::Layer, p: Point| [None, Some(layer)].iter().any(|l| spots.get(&(net, *l)).is_some_and(|s| s.over(p).next().is_some()));
-    // What a union holds together keeps its pieces.
-    let held: HashSet<u64> = b.unions.iter().flat_map(|u| &u.members).map(|i| i.0).collect();
+    // What a union holds together keeps its pieces, and a track what its Altium file says of it.
+    let held: HashSet<u64> = b.unions.iter().flat_map(|u| &u.members).chain(b.own_settings.iter().map(|o| &o.id)).map(|i| i.0).collect();
     let tracks: Vec<_> = b.items.iter().filter(|i| i.net.is_some_and(|n| nets.contains(&n)) && !held.contains(&i.id.0)).filter_map(|i| match i.kind {
         Kind::Track { layer: layer @ pcb::Layer::Copper(_), a, b, width } => Some((i.id.0, (i.net?, layer, width), [a, b])),
         _ => None,

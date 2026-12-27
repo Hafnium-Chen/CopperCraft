@@ -11,7 +11,7 @@ use crate::altium_rest::rest;
 use crate::altium_names;
 use crate::altium_twins;
 use crate::commands::add_existing::{each_id, each_reference};
-use coppercraft_altium_import::{ISLANDS_REV, board_read_otherwise, sheet_read_otherwise};
+use coppercraft_altium_import::{ISLANDS_REV, OWN_REV, board_read_otherwise, sheet_read_otherwise};
 use coppercraft_connect::channels::LINK;
 use coppercraft_model::altium_link::base_name;
 use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
@@ -410,6 +410,15 @@ fn give_islands(ours: &mut Project, base: &Project, older: &[Id]) {
     }
 }
 
+/// [`give_islands`] for which tracks have settings of their own in the file.
+fn give_own(ours: &mut Project, base: &Project, older: &[Id]) {
+    for b in ours.boards.iter_mut().filter(|b| older.contains(&b.id)) {
+        if let Some(from) = base.boards.iter().find(|x| x.id == b.id && !x.own_settings.is_empty()) {
+            b.own_settings.clone_from(&from.own_settings);
+        }
+    }
+}
+
 /// Give the boards of `ours` the pad, polygon and differential pair classes their files had, where
 /// it has none of a kind: it was imported before those were read, as no command here deletes one.
 /// Their members follow what was renamed or deleted here since.
@@ -513,7 +522,8 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
         return Err(why);
     }
     let mut ours = ours.clone();
-    let islands: Vec<Id> = boards.iter().filter(|b| b.1 != 0 && b.1 < ISLANDS_REV).map(|b| ours.boards[b.0].id).collect();
+    let older = |rev| boards.iter().filter(|b| b.1 != 0 && b.1 < rev).map(|b| ours.boards[b.0].id).collect::<Vec<Id>>();
+    let (islands, own) = (older(ISLANDS_REV), older(OWN_REV));
     // Before the names: only a document made here has no import of its own.
     sheets.into_iter().for_each(|(i, _, now)| ours.sheets[i].imported = now);
     boards.into_iter().for_each(|(i, _, now)| ours.boards[i].imported = now);
@@ -565,6 +575,7 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     give_heights(&mut ours, &base);
     give_boxes(&mut ours, &base);
     give_islands(&mut ours, &base, &islands);
+    give_own(&mut ours, &base, &own);
     unread_classes(&mut ours, &base);
     altium_twins::find(&ours, &base, &theirs, &mut ids);
     let asks: Vec<Ask> = raw_asks.into_iter().map(|(here, there)| Ask {

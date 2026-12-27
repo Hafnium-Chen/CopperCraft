@@ -58,6 +58,51 @@ fn a_dragged_pair_in_pieces_is_one_track_each() {
 }
 
 #[test]
+fn a_dragged_end_names_the_track_that_is_left() {
+    let mut s = board();
+    let old = line(&mut s, json!([["5mm", "5mm"], ["10mm", "8mm"], ["15mm", "5mm"]]), "A");
+    let r = s.run("edit.move.drag_track_end", json!({"board": 0, "at": ["10mm", "8mm"], "to": ["10mm", "5mm"]})).unwrap();
+    let left = tracks(&s, "A");
+    assert!(left.len() == 1 && runs(left[0].1, (5.0, 5.0), (15.0, 5.0)), "{left:?}");
+    assert_eq!((left[0].0, &r["moved"]), (old[0], &json!([old[0]])), "{r}");
+    // A track squeezed to nothing is not there to name.
+    let mut s = board();
+    let old = line(&mut s, json!([["5mm", "5mm"], ["10mm", "8mm"], ["15mm", "5mm"]]), "A");
+    let r = s.run("edit.move.drag_track_end", json!({"board": 0, "at": ["10mm", "8mm"], "to": ["15mm", "5mm"]})).unwrap();
+    assert_eq!((tracks(&s, "A").len(), &r["moved"]), (1, &json!([old[0]])), "{r}");
+}
+
+#[test]
+fn equalized_nets_are_joined_once_at_the_end() {
+    let start = || {
+        let mut s = board();
+        line(&mut s, json!([["5mm", "33mm"], ["5mm", "40mm"], ["45mm", "40mm"]]), "LONG");
+        line(&mut s, json!([["10mm", "20mm"], ["14mm", "20mm"], ["30mm", "20mm"], ["36mm", "20mm"], ["45mm", "20mm"]]), "SHORT");
+        s
+    };
+    let (mut both, mut one) = (start(), start());
+    let r = both.run("pcb.tools.equalize_net_lengths", json!({"board": 0, "nets": ["LONG", "SHORT"]})).unwrap();
+    assert!(r["tuned"] == json!(["SHORT"]) && r["joined"].as_array().is_some_and(|j| !j.is_empty()), "{r}");
+    // As when the net is tuned by itself.
+    let target = coppercraft_drc::net_length(&one.project.boards[0], one.project.boards[0].net("LONG").unwrap());
+    one.run("pcb.route.tune_length", json!({"board": 0, "net": "SHORT", "target": target})).unwrap();
+    let lines = |s: &Session| tracks(s, "SHORT").into_iter().map(|t| t.1).collect::<Vec<_>>();
+    assert_eq!(lines(&both), lines(&one));
+    both.run("edit.undo", json!({})).unwrap();
+    assert_eq!(lines(&both), lines(&start()));
+}
+
+#[test]
+fn a_track_with_settings_of_its_own_in_altium_stays() {
+    let mut s = board();
+    let old = line(&mut s, json!([["5mm", "5mm"], ["10mm", "5mm"], ["15mm", "5mm"], ["20mm", "5mm"]]), "A");
+    s.project.boards.iter_mut().for_each(|b| b.own_settings.push(pcb::OwnSettings { id: Id(old[0]) }));
+    s.run("pcb.route.glossing.gloss_all", json!({"board": 0})).unwrap();
+    let left = tracks(&s, "A");
+    assert!(left.len() == 2 && left[0].0 == old[0] && runs(left[0].1, (5.0, 5.0), (10.0, 5.0)), "{left:?}");
+}
+
+#[test]
 fn a_route_that_goes_on_from_a_track_is_part_of_it() {
     let mut s = board();
     let old = line(&mut s, json!([["5mm", "5mm"], ["10mm", "5mm"], ["15mm", "5mm"]]), "A");

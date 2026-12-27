@@ -700,7 +700,8 @@ fn gloss(s: &mut Session, name: &str, v: Value, scope: u8) -> Result<Value> {
     let world = World::new(b);
     let pads = Pads::of(&world);
     let ok = |id: u64| only.as_ref().is_none_or(|o| o.contains(&id));
-    let how = Joining { may: &|ids, _, _| ids.into_iter().all(ok), fresh: &|_| false, off: 500.0, empty: &ok };
+    let own: HashSet<u64> = b.own_settings.iter().map(|o| o.id.0).collect();
+    let how = Joining { may: &|ids, _, _| ids.into_iter().all(|id| ok(id) && !own.contains(&id)), fresh: &|_| false, off: 500.0, empty: &ok };
     let (mut merged, mut removed) = (0, vec![]);
     for net in nets {
         loop {
