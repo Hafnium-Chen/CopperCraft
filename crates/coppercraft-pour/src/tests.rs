@@ -1007,3 +1007,25 @@ fn a_partial_refill_keeps_to_the_values_for_vias() {
         }
     }
 }
+
+/// A ring of tiny edges is stroked by a few long bars, which still hold all that is within the gap.
+#[test]
+fn a_ring_of_tiny_edges_is_stroked_whole_and_quickly() {
+    let ring: Vec<geo::Ip> = (0..16_000).map(|i| {
+        let a = f64::from(i) / 16_000.0 * std::f64::consts::TAU;
+        let r = 1_000_000.0 + 300_000.0 * (5.0 * a).sin() + f64::from(i % 3) * 200.0;
+        geo::ipf(r * a.cos(), r * a.sin())
+    }).collect();
+    let mut bars = vec![];
+    assert!(geo::tiny_edges(&ring, 200_000.0));
+    geo::stroke_thinned(&ring, 200_000.0, 5_000.0, &mut bars);
+    assert_eq!(bars.len(), 2, "an outside and a hole");
+    let band = geo::union(&bars);
+    for (i, p) in ring.iter().enumerate().step_by(37) {
+        for k in 0..12 {
+            let a = f64::from(k) * std::f64::consts::TAU / 12.0;
+            let q = geo::ipf(p.x as f64 + 199_990.0 * a.cos(), p.y as f64 + 199_990.0 * a.sin());
+            assert!(band.iter().any(|sh| geo::inside(sh, q)), "point {i}, direction {k}");
+        }
+    }
+}

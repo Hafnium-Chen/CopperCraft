@@ -63,6 +63,27 @@ impl Geo {
         }
     }
 
+    /// The points of its rings of edges tiny beside `g`.
+    pub fn crowd(&self, g: f64) -> Vec<geo::Ip> {
+        match self {
+            Geo::Cap(..) => vec![],
+            Geo::Poly(rings) => geo::polygon(rings).into_iter().filter(|c| geo::tiny_edges(c, g)).flatten().collect(),
+        }
+    }
+
+    /// [`Geo::grown`] with the rings of tiny edges thinned out: quicker, and never smaller.
+    pub fn grown_thinned(&self, g: f64, tol: f64, out: &mut Vec<Contour>) {
+        let Geo::Poly(rings) = self else { return self.grown(g, tol, out) };
+        for c in geo::polygon(rings) {
+            if g > 0.0 && geo::tiny_edges(&c, g) {
+                geo::stroke_thinned(&c, g, tol, out);
+            } else if g > 0.0 {
+                geo::stroke_ring(&c, g, tol, out);
+            }
+            out.push(c);
+        }
+    }
+
     /// [`Geo::grown`], less the contours that stay out of the box `near`: they cannot shape what
     /// is in it, and another plane area's copper has thousands of holes.
     pub fn grown_near(&self, g: f64, tol: f64, near: &geo::Bounds, out: &mut Vec<Contour>) {

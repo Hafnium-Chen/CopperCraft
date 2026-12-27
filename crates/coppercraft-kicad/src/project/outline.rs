@@ -1,7 +1,8 @@
 //! The pieces on Edge.Cuts joined into the board's outline and cutouts.
 
-use coppercraft_model::geom::{Arc, Point, Polygon};
+use coppercraft_model::geom::{Arc, Point, Polygon, Rect};
 use coppercraft_model::pcb::Edge;
+use std::collections::HashSet;
 
 /// Ends this near meet, as KiCad takes them to.
 const JOIN: i64 = 10_000;
@@ -76,7 +77,7 @@ pub(super) struct Shape {
     pub inner: Vec<(usize, Vec<Edge>)>,
     /// Edges that close no loop.
     pub open: usize,
-    /// Loops that are apart from the outline: other boards of a panel.
+    /// More loops with board in them, beside the biggest or in an opening of it: the boards of a panel.
     pub apart: usize,
 }
 
@@ -96,20 +97,27 @@ pub(super) fn shape(board: Vec<Edge>, parts: Vec<(usize, Vec<Edge>)>) -> Shape {
         (p, l, Polygon::new(r))
     }).collect();
     let mut out = Shape { open: open.iter().map(Vec::len).sum(), ..Default::default() };
-    let Some(big) = (0..loops.len()).max_by(|a, b| loops[*a].2.area().abs().total_cmp(&loops[*b].2.area().abs())) else { return out };
-    let (_, edges, outer) = loops.swap_remove(big);
-    out.outline = edges;
-    let mut apart = vec![];
-    for (part, edges, ring) in loops {
-        let inside = ring.outline.iter().filter(|p| outer.contains(**p)).count() * 2 > ring.outline.len();
+    loops.sort_by(|a, b| b.2.area().abs().total_cmp(&a.2.area().abs()));
+    // The loops each is inside of. In an odd number of them it is an opening, and in an even number
+    // board again, as KiCad reads it: a panel has its boards in an opening of its frame.
+    let boxes: Vec<Rect> = loops.iter().map(|l| l.2.outline.iter().copied().collect()).collect();
+    let around: Vec<Vec<usize>> = loops.iter().enumerate().map(|(i, (_, _, ring))| {
+        let holds = |o: &usize| boxes[*o].intersects(&boxes[i]) && ring.outline.iter().filter(|p| loops[*o].2.contains(**p)).count() * 2 > ring.outline.len();
+        (0..i).filter(holds).collect()
+    }).collect();
+    let hold_boards: HashSet<usize> = around.iter().filter(|a| a.len().is_multiple_of(2)).flatten().copied().collect();
+    for (i, (part, edges, _)) in loops.into_iter().enumerate() {
+        let opening = !around[i].len().is_multiple_of(2);
         match part {
-            _ if !inside => apart.push(edges),
-            Some(p) => out.inner.push((p, edges)),
-            None => out.cutouts.push(edges),
+            Some(p) if opening && !hold_boards.contains(&i) => out.inner.push((p, edges)),
+            None if opening && !hold_boards.contains(&i) => out.cutouts.push(edges),
+            // An opening with boards in it stays in the outline, whose loops count odd and even.
+            _ => {
+                out.apart += usize::from(i > 0 && !opening);
+                out.outline.extend(edges);
+            }
         }
     }
-    out.apart = apart.len();
-    out.outline.extend(apart.into_iter().flatten());
     out
 }
 
@@ -136,5 +144,14 @@ mod tests {
         assert_eq!((s.outline.len(), s.inner[0].0), (8, 3));
         let o = &s.outline[..4];
         assert!((0..4).all(|i| ends(&o[i]).1 == ends(&o[(i + 1) % 4]).0));
+    }
+
+    #[test]
+    fn boards_in_the_frame_of_a_panel_are_board() {
+        // A frame, its opening, two boards in that, a hole in one of them and one in the frame.
+        let mm = 1_000_000;
+        let edges = [(0, 100), (10, 80), (20, 20), (50, 20), (25, 5), (2, 3)].iter().flat_map(|(at, side)| square(at * mm, side * mm)).collect();
+        let s = shape(edges, vec![]);
+        assert_eq!((s.outline.len(), s.cutouts.len(), s.apart, s.open), (16, 2, 2, 0));
     }
 }

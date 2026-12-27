@@ -172,7 +172,7 @@ impl Shell {
                 let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", short(&v));
                 m.source = title.to_string();
                 self.rebuild_docs();
-                if save {
+                if save || id == "pcb.pour.repour" {
                     for w in v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                         self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
                     }
