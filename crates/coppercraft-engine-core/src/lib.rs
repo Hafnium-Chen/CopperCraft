@@ -64,6 +64,21 @@ impl Command {
     pub fn effect(&self) -> Effect {
         self.stated.unwrap_or(if self.edits { Effect::Edits } else { Effect::Files })
     }
+
+    /// Whether the command throws away the design that is open, so that unsaved work goes with it.
+    /// A front end with a window asks first, and an agent answers it with `discard_unsaved`.
+    pub fn drops_unsaved(&self) -> bool {
+        self.effect() == Effect::Replaces || self.id == "vcs.discard"
+    }
+
+    /// `params` without `discard_unsaved`, where the command [`drops_unsaved`](Self::drops_unsaved):
+    /// it is for the front end, and with no window there is nothing for it to do.
+    fn own_params(&self, mut params: Value) -> Value {
+        if self.drops_unsaved() && let Some(p) = params.as_object_mut() {
+            p.remove("discard_unsaved");
+        }
+        params
+    }
 }
 
 /// Define a command as a static: `cmd!(NAME, "id", "Title", "help", edits: bool, example: json, run: |s, v| ...)`.
@@ -604,7 +619,7 @@ impl Session {
     pub fn run_within(&mut self, id: &str, params: Value) -> Result<Value> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
         by_name(cmd, &params)?;
-        (cmd.run)(self, params)
+        (cmd.run)(self, cmd.own_params(params))
     }
 
     /// Run one command. On error the project is left as it was. An editing command that another
@@ -612,6 +627,7 @@ impl Session {
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
         by_name(cmd, &params)?;
+        let params = cmd.own_params(params);
         // Each result gets a `message` sentence for the Messages panel (messages.rs).
         let said = if messages::wants_params(id) { params.clone() } else { Value::Null };
         let picked = params.get("items").and_then(Value::as_array).map_or(self.selection.len(), Vec::len);

@@ -31,6 +31,9 @@ pub(super) fn forget() {
 }
 
 const REPORTS: &[&str] = &["board_information", "net_status_list", "routing_status", "measure_selected_objects", "report_single_pin_nets", "report_duplicate_net_names", "net_connectivity", "report_project_statistics"];
+/// The reports, `pcb.tools.net_length_report` among them, that are of one board and are told which.
+/// The others are of the whole design and refuse the option.
+const OF_A_BOARD: &[&str] = &["board_information", "net_status_list", "routing_status", "measure_selected_objects", "net_length_report"];
 
 /// A result as readable lines: scalars `key: value`, arrays of objects one line per entry.
 fn lines(v: &Value, indent: usize, out: &mut Vec<String>) {
@@ -71,8 +74,8 @@ impl Shell {
     /// Commands this file owns; false for anything else.
     pub(super) fn jump_command(&mut self, command: &str) -> bool {
         if let Some(r) = command.strip_prefix("reports.").filter(|r| REPORTS.contains(r)).or((command == "pcb.tools.net_length_report").then_some("net_length_report")) {
-            let board = self.board_index().unwrap_or(0);
-            match self.session.run(command, json!({"board": board})) {
+            let params = if OF_A_BOARD.contains(&r) { json!({"board": self.board_index().unwrap_or(0)}) } else { json!({}) };
+            match self.session.run(command, params) {
                 Ok(v) => {
                     self.messages.push(format!("{}:", self.session.command(command).map_or(r, |c| c.title)));
                     let mut out = vec![];
@@ -225,6 +228,20 @@ impl Shell {
 mod tests {
     use super::*;
     use super::super::{DocKind, planning, tools::Tool};
+
+    #[test]
+    fn every_report_in_the_menu_is_asked_only_for_what_it_reads() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("a board tab");
+        let commands = REPORTS.iter().map(|r| format!("reports.{r}")).chain(["pcb.tools.net_length_report".to_string()]);
+        let mut refused = vec![];
+        for command in commands {
+            let before = s.messages.len();
+            assert!(s.jump_command(&command), "{command}");
+            refused.extend(s.messages.items[before..].iter().filter(|m| m.text.contains("no option")).map(|m| m.text.clone()));
+        }
+        assert_eq!(refused, Vec::<String>::new());
+    }
 
     #[test]
     fn another_project_forgets_planning_the_highlight_and_the_jump_history() {

@@ -53,3 +53,30 @@ fn the_refusal_names_the_option_meant() {
     assert!(e.contains(r#"no option "verbose" for project.summary"#), "{e}");
     assert!(s.project == before, "a refused command changes nothing");
 }
+
+/// The guides tell agents to add `discard_unsaved` to these, to lose unsaved work in an open
+/// window. In the headless CLI and MCP server there is no window, so it does nothing there.
+#[test]
+fn an_agents_discard_unsaved_is_accepted_where_there_is_no_window() {
+    let missing = std::env::temp_dir().join("cc-no-such-project");
+    let asks = [
+        ("project.new", json!({"name": "Next"})),
+        ("project.open", json!({"path": missing})),
+        ("project.import_altium", json!({"path": missing})),
+        ("project.import_kicad", json!({"path": missing})),
+        ("project.recover", json!({"path": missing})),
+        ("vcs.open", json!({"rev": "HEAD"})),
+        ("vcs.discard", json!({})),
+    ];
+    let all = coppercraft_engine::session().commands().iter().filter(|c| c.drops_unsaved()).map(|c| c.id).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(all, asks.iter().map(|a| a.0).collect());
+    for (command, mut params) in asks {
+        params["discard_unsaved"] = json!(true);
+        let said = board().run(command, params).map_or_else(|e| e.to_string(), |_| String::new());
+        assert!(!said.contains("discard_unsaved"), "{command}: {said}");
+    }
+    for command in ["project.save", "sch.erc", "edit.delete"] {
+        let said = board().run(command, json!({"discard_unsaved": true, "items": []})).map_or_else(|e| e.to_string(), |_| String::new());
+        assert!(said.contains("discard_unsaved"), "{command}: {said}");
+    }
+}
