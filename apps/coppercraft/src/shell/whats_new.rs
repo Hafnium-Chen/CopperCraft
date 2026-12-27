@@ -70,7 +70,7 @@ fn this_version() -> Option<(News, bool)> {
 /// Which version was used before this start: the one whose notes were seen, else the one an update
 /// started from whose window never opened, else the one that `ran`. Versions before 0.2.0 noted none
 /// of these but left recent projects or settings (`used`): those are an empty one. None on a new install.
-fn last_ran(p: &prefs::Prefs, ran: Option<&str>, used: bool) -> Option<String> {
+pub(super) fn last_ran(p: &prefs::Prefs, ran: Option<&str>, used: bool) -> Option<String> {
     let seen = Some(p.notes_seen.clone()).filter(|v| !v.is_empty());
     seen.or_else(|| p.notes_from.clone()).or_else(|| ran.map(|v| v.trim().to_string())).or_else(|| used.then(String::new))
 }
@@ -84,6 +84,7 @@ impl Shell {
         }
         let ran = updates::version_file().and_then(|f| std::fs::read_to_string(f).ok());
         let last = last_ran(&prefs::get(), ran.as_deref(), self.home.used);
+        self.set_up_after_start(last.is_none());
         self.whats_new_due(release_notes::all(), last.as_deref(), &crate::version_label());
     }
 
@@ -119,7 +120,7 @@ impl Shell {
 
     /// Each frame, before the keys go to the document.
     pub(super) fn whats_new_window(&mut self, ctx: &egui::Context) {
-        if self.rec.waits() || self.altium.asks() {
+        if self.rec.waits() || self.altium.asks() || self.set_up.open.is_some() {
             return;
         }
         if self.whats_new.due.is_some() && self.rec.started && !self.job_running() {
