@@ -30,6 +30,7 @@ mod zone;
 use crate::sexpr::{Doc, Node};
 use crate::util::read_text;
 use coppercraft_model::geom::Point;
+use coppercraft_model::progress::go_on;
 use coppercraft_model::{Origin, Project};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -264,6 +265,7 @@ pub fn import_project(path: &Path) -> Result<Imported, String> {
     }
     let file = pcb.file_name().unwrap_or_default().to_string_lossy().into_owned();
     if pcb.exists() {
+        go_on(&format!("Reading {file}"), 0, 0)?;
         let (root, age) = tree(&read_text(&pcb)?, &file, &BOARD)?;
         match age {
             Age::Of(10) => {}
@@ -282,9 +284,11 @@ pub fn import_project(path: &Path) -> Result<Imported, String> {
             out.warnings.push(format!("there is no schematic {name}.kicad_sch, so only the board was read"));
         }
     } else {
+        go_on("Reading the schematic", 0, 0)?;
         schematic::import(&dir, &name, &sheets, &settings, &mut out)?;
     }
     drawing_sheet(&dir, &settings, &mut out);
+    go_on("Reading the 3D models", 0, 0)?;
     out.dir = dir;
     Ok(out)
 }

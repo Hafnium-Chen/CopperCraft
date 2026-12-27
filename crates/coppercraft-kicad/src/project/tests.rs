@@ -454,3 +454,26 @@ fn damaged_custom_rules_files_are_told() {
     let r = open(&[("b.kicad_pcb", &good), ("b.kicad_dru", huge)]).unwrap();
     assert!(warned(&r, "b.kicad_dru") && warned(&r, "100001mm") && warned(&r, "Custom Rules"), "{:?}", r.warnings);
 }
+
+/// Whoever waits hears each step, and Cancel at any of them ends the import.
+#[test]
+fn an_import_says_its_steps_and_stops_when_cancelled() {
+    use coppercraft_model::progress;
+    use std::sync::{Arc, Mutex};
+    let run = |stop_at: Option<usize>| {
+        let steps = Arc::new(Mutex::new(vec![]));
+        let heard = steps.clone();
+        let to: progress::Sink = Arc::new(move |step: &str, _, _| {
+            let mut all = heard.lock().unwrap();
+            all.push(step.to_string());
+            stop_at.is_none_or(|n| all.len() <= n)
+        });
+        let got = progress::watch(to, || open(&[("b.kicad_pcb", &board(20_260_206, ""))]));
+        (got, steps.lock().unwrap().clone())
+    };
+    let (got, steps) = run(None);
+    assert_eq!((got.is_ok(), steps), (true, ["Reading b.kicad_pcb", "Placing the board's objects", "Reading the 3D models"].map(String::from).to_vec()));
+    for n in 0..3 {
+        assert_eq!(run(Some(n)).0.err().as_deref(), Some("cancelled"), "stopped after {n}");
+    }
+}

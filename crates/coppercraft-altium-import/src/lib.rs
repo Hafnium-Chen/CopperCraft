@@ -275,7 +275,9 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     let mut special = vec![];
     let mut symbols = std::collections::HashMap::new();
     let names = document_names(path.parent().unwrap_or(Path::new("")), &docs);
-    for (d, name) in docs.into_iter().zip(names) {
+    let total = docs.len();
+    for (i, (d, name)) in docs.into_iter().zip(names).enumerate() {
+        coppercraft_model::progress::go_on(&format!("Reading {name}"), i, total).map_err(|msg| Error::Read { path: name.clone(), msg })?;
         let read_err = |e: coppercraft_altium::Error| Error::Read { path: name.clone(), msg: e.to_string() };
         let t = std::time::Instant::now();
         if ext(&d) == "schdoc" {

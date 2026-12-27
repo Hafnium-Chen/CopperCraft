@@ -131,7 +131,11 @@ impl Cx<'_> {
         let frame = Frame { place: Default::default(), flip: self.flip, part: false };
         let Node::List(children) = root else { return out };
         let mut uuids: HashSet<&str> = HashSet::new();
-        for n in children {
+        for (i, n) in children.iter().enumerate() {
+            // Who cancels gets no project, so what is left out here is not seen: `import_project` ends.
+            if i % 500 == 0 && !coppercraft_model::progress::report("Placing the board's objects", i, children.len()) {
+                break;
+            }
             let Some(head) = n.head() else { continue };
             let uuid = child_text(n, "uuid").unwrap_or("");
             if !uuid.is_empty() && !uuids.insert(uuid) {
