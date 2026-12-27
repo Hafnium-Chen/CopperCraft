@@ -133,28 +133,17 @@ fn apply_tuned(s: &mut Session, board: usize, t: &coppercraft_route::Tuned) -> R
     Ok(json!({"net": b.net_name(t.net), "before": t.before, "after": t.after, "target": t.target, "short": (t.target - t.after).max(0), "bumps": t.bumps, "ids": new.iter().map(|i| i.0).collect::<Vec<_>>(), "changed": t.replace.iter().map(|(i, _)| i.0).collect::<Vec<_>>(), "repoured": pours.repoured, "stale_pours": pours.stale}))
 }
 
-/// The pours put out of date since the board was as in `was`, repoured when `refill` says so, else
-/// named in `stale`. Those already out of date then stay out of both lists.
+/// The out-of-date pours that what was done since `was` changed the surroundings of, repoured when
+/// `refill` says so, else named in `stale`. One out of date for its own reasons is in neither list.
 fn repour_crossed(b: &mut pcb::Board, was: &pcb::Board, refill: bool) -> Result<super::pour::Touched> {
-    let new = newly_stale(b, was);
+    let new = coppercraft_pour::stale_since(b, was);
     let mut ids = coppercraft_pour::pour_ids(b);
     ids.retain(|id| new.contains(id));
     let mut done = super::pour::touch(b, ids, refill)?;
     if !done.repoured.is_empty() {
-        done.stale = newly_stale(b, was).iter().map(|i| i.0).collect();
+        done.stale = coppercraft_pour::stale_since(b, was).iter().map(|i| i.0).collect();
     }
     Ok(done)
-}
-
-/// The pours of `b` that are out of date and were not in `was`. Looks at the board before only when
-/// there are any, as a look takes seconds on a large board.
-pub(super) fn newly_stale(b: &pcb::Board, was: &pcb::Board) -> Vec<Id> {
-    let mut new = coppercraft_pour::stale(b);
-    if !new.is_empty() {
-        let old = coppercraft_pour::stale_of(was, &|id| new.contains(&id));
-        new.retain(|id| !old.contains(id));
-    }
-    new
 }
 
 fn options(mode: Option<Mode>, corner: Option<Corner>, width: Option<Len>) -> Options {
