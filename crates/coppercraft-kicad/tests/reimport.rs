@@ -12,7 +12,7 @@ use coppercraft_model::pcb::{Board, Edge, Kind, NetId};
 use coppercraft_model::rules::RuleKind;
 use coppercraft_shapes::Place;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 const EXAMPLES: [(&str, &str); 5] = [
     ("led-board", include_str!("../../../examples/led-board/design.json")),
@@ -42,9 +42,11 @@ fn at(p: Point) -> String {
     format!("{},{}", r(p.x), r(p.y))
 }
 
-/// What a board has, by kind, each thing as a line of text.
-fn facts(b: &Board) -> BTreeMap<&'static str, Vec<String>> {
-    let net = |n: Option<NetId>| n.and_then(|n| b.nets.get(n.0 as usize)).map_or("-", |n| n.name.as_str());
+/// What a board has, by kind, each thing as a line of text. `names` is KiCad's name for each net that
+/// has another one there: the whole board must come back with those.
+fn facts(b: &Board, names: &HashMap<String, String>) -> BTreeMap<&'static str, Vec<String>> {
+    let named = |n: &str| names.get(n).map_or_else(|| n.to_string(), String::clone);
+    let net = |n: Option<NetId>| n.and_then(|n| b.nets.get(n.0 as usize)).map_or_else(|| "-".to_string(), |n| named(&n.name));
     let mut out = BTreeMap::<_, Vec<String>>::new();
     let mut say = |k: &'static str, v: String| out.entry(k).or_default().push(v);
     for e in &b.outline {
@@ -54,8 +56,8 @@ fn facts(b: &Board) -> BTreeMap<&'static str, Vec<String>> {
         });
     }
     say("copper layers", b.stack.copper_count().to_string());
-    for n in &b.nets { say("nets", n.name.clone()) }
-    for c in &b.classes { let mut n = c.nets.clone(); n.sort(); say("classes", format!("{} {n:?}", c.name)) }
+    for n in &b.nets { say("nets", named(&n.name)) }
+    for c in &b.classes { let mut n: Vec<String> = c.nets.iter().map(|n| named(n)).collect(); n.sort(); say("classes", format!("{} {n:?}", c.name)) }
     for c in &b.components {
         let p = &c.placement;
         // A pad of the board itself is a part in KiCad.
@@ -93,12 +95,14 @@ fn facts(b: &Board) -> BTreeMap<&'static str, Vec<String>> {
             RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion => &["EXPANSION"],
             _ => continue,
         };
+        let scope = |q: String| names.iter().fold(q, |q, (ours, theirs)| q.replace(&format!("'{ours}'"), &format!("'{theirs}'")));
         let (a, c) = r.queries();
+        let (a, c) = (scope(format!("{a:?}")), scope(format!("{c:?}")));
         // Our export has no way yet to write a width that follows an impedance profile.
         if r.scope1().contains("USB90") {
             continue;
         }
-        say("rules", format!("{:?} {a:?} {c:?} {:?}", r.kind(), keys.iter().map(|k| r.length(k).map(|l| l.0)).collect::<Vec<_>>()));
+        say("rules", format!("{:?} {a} {c} {:?}", r.kind(), keys.iter().map(|k| r.length(k).map(|l| l.0)).collect::<Vec<_>>()));
     }
     out.values_mut().for_each(|v| v.sort());
     out
@@ -115,7 +119,7 @@ fn the_examples_come_back_from_kicad_files() {
         println!("== {name}");
         back.warnings.iter().for_each(|w| println!("  warning: {w}"));
         let (a, b) = (&project.boards[0], &back.project.boards[0]);
-        let (fa, fb) = (facts(a), facts(b));
+        let (fa, fb) = (facts(a, &coppercraft_kicad::kicad_net_names(&project)), facts(b, &HashMap::new()));
         for k in fa.keys().chain(fb.keys()).collect::<std::collections::BTreeSet<_>>() {
             let (x, y) = (fa.get(k).cloned().unwrap_or_default(), fb.get(k).cloned().unwrap_or_default());
             let lost: Vec<_> = x.iter().filter(|v| !y.contains(v)).collect();

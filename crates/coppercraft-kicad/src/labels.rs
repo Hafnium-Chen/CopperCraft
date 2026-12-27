@@ -153,37 +153,9 @@ pub fn plain_names(design: &Design, entangled: &HashSet<String>) -> HashSet<Stri
     }).collect()
 }
 
-/// KiCad writes these characters of a net name as a word in braces.
-const ESCAPED: [(&str, &str); 15] = [
-    ("slash", "/"), ("backslash", "\\"), ("lt", "<"), ("gt", ">"), ("colon", ":"), ("dblquote", "\""), ("quote", "'"), ("space", " "),
-    ("bar", "|"), ("comma", ","), ("dollar", "$"), ("tab", "\t"), ("return", "\n"), ("brace", "{"), ("amp", "&"),
-];
-
 /// A name as KiCad writes it in a net name: a slash inside it is `{slash}`.
 pub fn escaped(name: &str) -> String {
     name.replace('/', "{slash}")
-}
-
-/// A KiCad name as people read it.
-pub fn unescaped(name: &str) -> String {
-    let mut out = String::new();
-    let mut rest = name;
-    while let Some(i) = rest.find('{') {
-        out.push_str(&rest[..i]);
-        let word = ESCAPED.iter().find(|(w, _)| rest[i + 1..].strip_prefix(w).is_some_and(|r| r.starts_with('}')));
-        let len = match word {
-            Some((w, c)) => {
-                out.push_str(c);
-                w.len() + 2
-            }
-            None => {
-                out.push('{');
-                1
-            }
-        };
-        rest = &rest[i + len..];
-    }
-    out + rest
 }
 
 /// The sheet symbol names above each compiled sheet, root first: empty for the root sheet.

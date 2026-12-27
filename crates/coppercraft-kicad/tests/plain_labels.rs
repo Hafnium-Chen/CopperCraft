@@ -9,12 +9,12 @@ use coppercraft_model::sch::{Kind, Sheet};
 use coppercraft_model::{Id, Project};
 use std::path::Path;
 
-fn sheet(id: u64, name: &str, label: &str) -> Sheet {
+fn sheet(id: u64, name: &str, net: &str) -> Sheet {
     let at = pt(mm(100.0), mm(100.0));
     let items = vec![
         item(1, Kind::Component(resistor("R1", "1k", at, "uid-R1"))),
         wire(2, pt(mm(105.08), mm(100.0)), pt(mm(120.0), mm(100.0))),
-        label(3, pt(mm(120.0), mm(100.0)), label),
+        label(3, pt(mm(120.0), mm(100.0)), net),
     ];
     Sheet { id: Id(id), name: name.into(), file: format!("{name}.SchDoc"), size: pt(mm(297.0), mm(210.0)), items: items.into_iter().map(Into::into).collect(), ..Default::default() }
 }
@@ -138,16 +138,11 @@ fn a_slash_inside_a_name_is_escaped_but_the_path_slash_is_not() {
     let pcb = read(&dir, "demo.kicad_pcb");
     let pro: serde_json::Value = serde_json::from_str(&read(&dir, "demo.kicad_pro")).unwrap();
     let dru = read(&dir, "demo.kicad_dru");
-    let root = coppercraft_kicad::sexpr::parse(&pcb).unwrap();
-    let back = coppercraft_kicad::import::own_net_name(&root, "/A{slash}B");
-    let other = coppercraft_kicad::import::own_net_name(&coppercraft_kicad::sexpr::parse("(kicad_pcb (generator \"other\"))").unwrap(), "/A{slash}B");
     std::fs::remove_dir_all(&dir).ok();
     assert!(sch.contains("(label \"A{slash}B\""), "{sch}");
     assert!(pcb.contains("(net 1 \"/A{slash}B\")"), "{pcb}");
     assert!(pro["net_settings"]["netclass_patterns"].as_array().unwrap().iter().any(|q| q["pattern"] == "/A{slash}B"));
     assert!(dru.contains("A.NetName == '/A{slash}B'"), "{dru}");
-    assert_eq!(back, "A/B");
-    assert_eq!(other, "/A{slash}B");
     assert_eq!(files.boards.len(), 1);
 }
 
@@ -164,15 +159,15 @@ fn a_board_alone_keeps_our_names() {
 }
 
 #[test]
-fn the_round_trip_gives_our_names_back() {
+fn an_import_of_our_export_has_one_name_for_the_net_on_sheet_and_board() {
     let p = one_sheet("SDA");
     let dir = temp_dir("plain-round");
-    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
-    let board = coppercraft_kicad::sexpr::parse(&read(&dir, "demo.kicad_pcb")).unwrap();
-    let back = coppercraft_kicad::import::own_net_name(&board, "/SDA");
-    let names = coppercraft_kicad::kicad_net_names(&p);
+    coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let back = coppercraft_kicad::project::import_project(&dir.join("demo.kicad_pro")).unwrap().project;
     std::fs::remove_dir_all(&dir).ok();
-    assert_eq!(names.get("SDA").map(String::as_str), Some("/SDA"));
-    assert_eq!(back, "SDA");
-    assert_eq!(files.boards.len(), 1);
+    assert_eq!(back.boards[0].nets.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["/SDA"]);
+    let nets = coppercraft_connect::netlist(&back);
+    assert!(nets.nets.iter().any(|n| n.name == "/SDA"), "{:?}", nets.nets.iter().map(|n| &n.name).collect::<Vec<_>>());
+    // And going out again, KiCad's name stays as it is.
+    assert!(!coppercraft_kicad::kicad_net_names(&back).contains_key("/SDA"));
 }
