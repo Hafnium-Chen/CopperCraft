@@ -403,17 +403,28 @@ fn instances<'r>(project: &str, refs: impl Iterator<Item = (&'r str, &'r str)>, 
     node("instances").child(node("project").str(project).children(paths))
 }
 
-/// The part's designator and value where the schematic shows them, and the property that holds the
-/// value shown there: the comment, unless it is what KiCad's Value says.
-fn part_fields(c: &Component, value: &str, shown: (LabelPlace, Option<LabelPlace>)) -> (Option<Field>, Option<(String, Field)>) {
+/// The properties every KiCad symbol has, which a parameter of the name does not add to.
+const OWN_FIELDS: [&str; 5] = ["reference", "value", "footprint", "datasheet", "description"];
+
+/// The property that shows `text`, a part's comment: KiCad's Value if it says so, else the parameter
+/// the comment links to (`=Tolerance`), else the comment, with `text` written in it.
+fn holder<'c>(c: &'c Component, value: &str, text: &str) -> &'c str {
+    if text == value {
+        return "Value";
+    }
+    let named = |n: &str| c.params.iter().find(|p| p.name.trim().eq_ignore_ascii_case(n));
+    let comment = named("Comment");
+    let linked = comment.and_then(|p| coppercraft_model::params::reference_name(&p.value)).filter(|n| !n.starts_with('_') && !OWN_FIELDS.contains(&n.to_lowercase().as_str()));
+    linked.and_then(named).filter(|p| p.value == text).or(comment).map_or("Comment", |p| p.name.trim())
+}
+
+/// The part's designator and value where the schematic shows them; the value with the property that
+/// holds it and its text.
+fn part_fields(c: &Component, value: &str, shown: (LabelPlace, Option<LabelPlace>)) -> (Option<Field>, Option<(String, String, Field)>) {
     let (name, text) = shown;
     let field = |l: &LabelPlace| field(l, &c.placement);
-    let holder = |l: &LabelPlace| match c.params.iter().find(|p| p.value == l.text && p.name.eq_ignore_ascii_case("Comment")) {
-        Some(p) if l.text != value => p.name.trim().to_string(),
-        _ => "Value".to_string(),
-    };
     let shows = |l: &LabelPlace| !l.text.trim().is_empty();
-    (Some(&name).filter(|l| shows(l)).map(field), text.filter(shows).map(|l| (holder(&l), field(&l))))
+    (Some(&name).filter(|l| shows(l)).map(field), text.filter(shows).map(|l| (holder(c, value, &l.text).to_string(), l.text.clone(), field(&l))))
 }
 
 fn component_node(ctx: &mut Ctx, pg: &Page, seed: &str, c: &Component, shown: (LabelPlace, Option<LabelPlace>), refs: &[(&str, &str)], fit: Fit) -> (Node, String) {
@@ -430,7 +441,7 @@ fn component_node(ctx: &mut Ctx, pg: &Page, seed: &str, c: &Component, shown: (L
     // A property where the schematic shows it, or hidden.
     let place = |name: &str, value: &str| match (&designator, &comment) {
         (Some(f), _) if name == "Reference" => prop_at(name, value, pg, f, false),
-        (_, Some((n, f))) if n == name => prop_at(name, value, pg, f, false),
+        (_, Some((n, text, f))) if n == name => prop_at(name, text, pg, f, false),
         _ => prop(name, value, x, y, true),
     };
     let yes_no = |b: bool| if b { "yes" } else { "no" };
@@ -455,8 +466,7 @@ fn component_node(ctx: &mut Ctx, pg: &Page, seed: &str, c: &Component, shown: (L
         .child(prop("Footprint", &fp, x, y, true))
         .child(prop("Datasheet", param(&c.params, "Datasheet").unwrap_or("~"), x, y, true))
         .child(prop("Description", &c.description, x, y, true));
-    let mut seen: HashSet<String> =
-        ["reference", "value", "footprint", "datasheet", "description"].iter().map(|s| s.to_string()).collect();
+    let mut seen: HashSet<String> = OWN_FIELDS.map(String::from).into();
     for p in &c.params {
         let key = p.name.trim();
         // Names starting with `_` are our own notes on the part.
@@ -464,6 +474,10 @@ fn component_node(ctx: &mut Ctx, pg: &Page, seed: &str, c: &Component, shown: (L
             continue;
         }
         n = n.child(place(key, &p.value));
+    }
+    // A part with no comment of its own that shows more than its value (`Comment: 1k`).
+    if let Some((key, text, _)) = comment.as_ref().filter(|k| !seen.contains(&k.0.to_lowercase())) {
+        n = n.child(place(key, text));
     }
     if !c.unique_id.is_empty() {
         n = n.child(prop("COPPERCRAFT_UniqueId", &c.unique_id, x, y, true));

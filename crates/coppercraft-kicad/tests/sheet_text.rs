@@ -165,3 +165,44 @@ fn hidden_part_text_and_pin_text_stay_hidden() {
     assert!(!hidden(&s, "Reference") && !hidden(&s, "Value"));
     assert!(pins(&s, "pin_numbers") && !pins(&s, "pin_names"));
 }
+
+#[test]
+fn the_value_shows_what_our_sheet_shows() {
+    use coppercraft_model::Param;
+    use coppercraft_model::params::ParamText;
+    // What each part shows as its comment, by the parameters it has: the one property that is seen
+    // besides the designator, and its text.
+    let shown = |params: &[(&str, &str)], show_name: bool| {
+        let mut c = resistor("R1", "1k", pt(mm(50.0), mm(50.0)), "");
+        c.params = params.iter().map(|(n, v)| Param { name: (*n).into(), value: (*v).into() }).collect();
+        if show_name {
+            c.shown = Some(vec![ParamText { name: "Comment".into(), at: pt(0, mm(-3.0)), angle: 0.0, justify: sch::Justify::BottomLeft, size: 0, show_name }]);
+        }
+        let p = one_sheet(vec![item(1, Kind::Component(c.clone()))]);
+        let ours = component_labels_in(&p.sheets[0], &c).1.unwrap().text;
+        let (dir, sheet) = write(&p, "shown");
+        std::fs::remove_dir_all(dir).ok();
+        let part = sheet.find("symbol").unwrap();
+        let word = |n: &Node, k| n.arg(k).unwrap().to_string();
+        let all: Vec<(String, String)> = part.find_all("property").map(|p| (word(p, 0), word(p, 1))).collect();
+        assert_eq!(all.iter().map(|p| p.0.to_lowercase()).collect::<std::collections::BTreeSet<_>>().len(), all.len(), "each property once: {all:?}");
+        let seen: Vec<_> = part.find_all("property").filter(|p| p.find("effects").unwrap().find("hide").is_none() && p.arg(0) != Some("Reference")).map(|p| (word(p, 0), word(p, 1))).collect();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0].1, ours);
+        (seen[0].0.clone(), seen[0].1.clone(), all)
+    };
+    let is = |params: &[(&str, &str)], show_name, name: &str, text: &str| {
+        let (n, t, all) = shown(params, show_name);
+        assert_eq!((n.as_str(), t.as_str()), (name, text), "{params:?}");
+        all
+    };
+    is(&[("Value", "1k")], false, "Value", "1k");
+    is(&[("Value", "1k"), ("Comment", "=Value")], false, "Value", "1k");
+    is(&[("Value", "1k"), ("Comment", "RES 1k")], false, "Comment", "RES 1k");
+    let all = is(&[("Value", "1k"), ("Comment", "=Tolerance"), ("Tolerance", "1%")], false, "Tolerance", "1%");
+    assert!(all.contains(&("Comment".into(), "=Tolerance".into())), "the link stays: {all:?}");
+    is(&[("Value", "1k"), ("Comment", "=Description")], false, "Comment", "Resistor");
+    is(&[("Value", "1k"), ("Comment", "=Nothing")], false, "Comment", "*");
+    let all = is(&[("Value", "1k")], true, "Comment", "Comment: 1k");
+    assert!(all.contains(&("Value".into(), "1k".into())), "{all:?}");
+}
