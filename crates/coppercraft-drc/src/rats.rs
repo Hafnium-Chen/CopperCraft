@@ -164,22 +164,23 @@ fn lines(board: &Board, before: Option<&Board>) -> Vec<Rat> {
         uf.union(i, k);
     }
     let mut uf = touching(&cx, uf);
-    // Per net, the pad centres of each island, with a map from root to its place in the list.
-    let mut nets: HashMap<NetId, (Vec<(usize, Vec<Point>)>, HashMap<usize, usize>)> = HashMap::new();
+    // Per net, the pad centres of each island; and where in the net's list an island is.
+    let mut nets: HashMap<NetId, Vec<(usize, Vec<Point>)>> = HashMap::new();
+    let mut places: HashMap<(NetId, usize), usize> = HashMap::new();
     for (root, i) in cx.pad_islands(&mut uf) {
         let o = &objs[i];
         let Some(net) = o.net else { continue };
-        let (list, index) = nets.entry(net).or_default();
+        let list = nets.entry(net).or_default();
         let at = o.geo.bbox.centre();
-        match index.get(&root) {
+        match places.get(&(net, root)) {
             Some(&k) => list[k].1.push(at),
             None => {
-                index.insert(root, list.len());
+                places.insert((net, root), list.len());
                 list.push((root, vec![at]));
             }
         }
     }
-    let mut nets: Vec<_> = nets.into_iter().map(|(net, (islands, _))| (net, islands)).collect();
+    let mut nets: Vec<_> = nets.into_iter().collect();
     nets.sort_by_key(|(n, _)| *n);
     let mut out = vec![];
     for (net, islands) in nets {
