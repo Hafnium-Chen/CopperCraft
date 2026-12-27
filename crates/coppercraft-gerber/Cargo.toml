@@ -10,6 +10,7 @@ coppercraft-geom = { path = "../coppercraft-geom" }
 coppercraft-model = { path = "../coppercraft-model" }
 coppercraft-shapes = { path = "../coppercraft-shapes" }
 jiff = "1"
+rayon = "1.12"
 serde_json.workspace = true
 thiserror.workspace = true
 zip.workspace = true

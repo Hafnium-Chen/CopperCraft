@@ -316,11 +316,11 @@ fn pouring_together_gives_what_pouring_one_at_a_time_gives_at_any_thread_count()
     }
     for threads in [1, 2, 7] {
         let mut many = b.clone();
-        assert_eq!(repour_on(&mut many, &pour_ids(&b), &s, false, threads).unwrap(), pour_ids(&b));
+        assert_eq!(repour_on(&mut many, &pour_ids(&b), &s, false, Some(threads)).unwrap(), pour_ids(&b));
         assert!(poured(&many) == poured(&one), "{threads} threads gave other fills");
         assert_eq!(stale(&many), []);
         // Over fills that are already there, too.
-        repour_on(&mut many, &pour_ids(&b), &s, false, threads).unwrap();
+        repour_on(&mut many, &pour_ids(&b), &s, false, Some(threads)).unwrap();
         assert!(poured(&many) == poured(&one), "{threads} threads gave other fills the second time");
     }
 }
@@ -1008,24 +1008,39 @@ fn a_partial_refill_keeps_to_the_values_for_vias() {
     }
 }
 
-/// A ring of tiny edges is stroked by a few long bars, which still hold all that is within the gap.
+/// Traced artwork and halftone dots, whose rings are all edges far shorter than the clearance.
 #[test]
-fn a_ring_of_tiny_edges_is_stroked_whole_and_quickly() {
-    let ring: Vec<geo::Ip> = (0..16_000).map(|i| {
-        let a = f64::from(i) / 16_000.0 * std::f64::consts::TAU;
-        let r = 1_000_000.0 + 300_000.0 * (5.0 * a).sin() + f64::from(i % 3) * 200.0;
-        geo::ipf(r * a.cos(), r * a.sin())
-    }).collect();
-    let mut bars = vec![];
-    assert!(geo::tiny_edges(&ring, 200_000.0));
-    geo::stroke_thinned(&ring, 200_000.0, 5_000.0, &mut bars);
-    assert_eq!(bars.len(), 2, "an outside and a hole");
-    let band = geo::union(&bars);
-    for (i, p) in ring.iter().enumerate().step_by(37) {
-        for k in 0..12 {
-            let a = f64::from(k) * std::f64::consts::TAU / 12.0;
-            let q = geo::ipf(p.x as f64 + 199_990.0 * a.cos(), p.y as f64 + 199_990.0 * a.sin());
-            assert!(band.iter().any(|sh| geo::inside(sh, q)), "point {i}, direction {k}");
+fn dense_artwork_is_poured_round_quickly() {
+    let mut b = Board::default();
+    let dot = |x: i64, y: i64, r: f64, n: i32| (0..n).map(|i| {
+        let a = f64::from(i) / f64::from(n) * std::f64::consts::TAU;
+        let r = r + r * 0.3 * (5.0 * a).sin() + f64::from(i % 3) * 200.0;
+        pt(x + (r * a.cos()) as i64, y + (r * a.sin()) as i64)
+    }).collect::<Vec<_>>();
+    let art = |b: &mut Board, outline: Vec<Point>| {
+        let id = next_id(b);
+        b.items.push(Item { id, origin: None, net: None, kind: Kind::Region { layer: Layer::Copper(0), polygon: Polygon { outline: outline.into(), holes: vec![] }, kind: RegionKind::Copper } }.into());
+    };
+    for i in 0..60 {
+        for j in 0..60 {
+            art(&mut b, dot(i * 250_000, j * 250_000, 80_000.0, 200));
         }
     }
+    art(&mut b, dot(20_000_000, 7_000_000, 1_000_000.0, 16_000));
+    let id = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(-2_000_000, -2_000_000), pt(24_000_000, 17_000_000));
+    b.items.iter_mut().for_each(|i| if let Kind::Pour(p) = &mut i.kind { p.remove_islands = false });
+    let s = Settings::from_board(&b);
+    let t = std::time::Instant::now();
+    let fill = pour(&b, id, &s).unwrap();
+    println!("dense artwork: {:?}, {} pieces", t.elapsed(), fill.len());
+    let least = f64::from(s.clearance as i32);
+    let ends = edges(&fill);
+    for c in flat::flatten(&b, 5_000).iter().filter(|c| matches!(&c.geo, Geo::Poly(_)) && c.item != b.items.iter().position(|i| i.id == id)).step_by(7) {
+        let Geo::Poly(rings) = &c.geo else { continue };
+        for p in rings[0].iter().step_by(5) {
+            assert!(ends.iter().all(|(a, b)| coppercraft_geom::distance_to_segment(*p, *a, *b) >= least), "too close at {p:?}");
+        }
+    }
+    assert!(inside(&fill, pt(-1_500_000, 0)));
+    assert!(!inside(&fill, pt(7_625_000, 7_625_000)));
 }

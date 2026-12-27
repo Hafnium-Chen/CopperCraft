@@ -14,6 +14,7 @@ mod kept;
 mod order;
 mod plane;
 mod rings;
+mod tiles;
 pub use geo::added;
 pub use joined::unjoined;
 pub use kept::kept_off;
@@ -31,7 +32,8 @@ use book::Book;
 use flat::{Cu, Role};
 use geo::{Contour, Shapes};
 use i_overlay::core::overlay_rule::OverlayRule;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use rayon::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 /// How a same-net pad or via joins the pour.
@@ -281,26 +283,25 @@ pub fn repour_all_with(board: &mut Board, s: &Settings) -> Result<(), Error> {
 /// on each in turn, but the board is flattened once and layers are poured side by side. On error
 /// nothing changes.
 pub fn repour_many(board: &mut Board, ids: &[Id], s: &Settings) -> Result<(), Error> {
-    repour_on(board, ids, s, false, threads()).map(drop)
+    repour_on(board, ids, s, false, None).map(drop)
 }
 
 /// [`repour_many`], but a pour that is up to date when its turn comes (see [`stale`]) is left as
 /// it is. Returns the pours that were refilled, in pour order.
 pub fn repour_changed(board: &mut Board, ids: &[Id], s: &Settings) -> Result<Vec<Id>, Error> {
-    repour_on(board, ids, s, true, threads())
+    repour_on(board, ids, s, true, None)
 }
-
-/// How many points of obstacles to cut at a time. On the two AFC boards (134 and 146 pours, 10
-/// threads) this takes a repour from about 6.8 GB to 3.2 GB, in about the same time.
-const BATCH: usize = 100_000;
-
-/// A pour with more than `CROWD` points of tiny edges in one square of `SPOT` nanometres in its way has
-/// such rings thinned out.
-const CROWD: usize = 800;
-const SPOT: i64 = 500_000;
 
 fn threads() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+/// Runs `work`, which shares itself out over rayon's threads, on `n` of them. None: on all of them.
+fn on_threads<T: Send>(n: Option<usize>, work: impl FnOnce() -> T + Send) -> T {
+    match n.and_then(|n| rayon::ThreadPoolBuilder::new().num_threads(n).build().ok()) {
+        Some(pool) => pool.install(work),
+        None => work(),
+    }
 }
 
 /// A pour's item index with its new fill and hash.
@@ -309,7 +310,7 @@ type Poured = (usize, Vec<Polygon>, u64);
 /// One layer's work: its position, the pours to fill (item indexes, in pour order) and its copper.
 type Job = (usize, Vec<usize>, Vec<Cu>);
 
-fn repour_on(board: &mut Board, ids: &[Id], s: &Settings, changed: bool, threads: usize) -> Result<Vec<Id>, Error> {
+fn repour_on(board: &mut Board, ids: &[Id], s: &Settings, changed: bool, threads: Option<usize>) -> Result<Vec<Id>, Error> {
     // A pour is only shaped by copper on its own layer, earlier pours' fills included, so each
     // layer is one job, poured in order.
     let mut layers: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -332,23 +333,12 @@ fn repour_on(board: &mut Board, ids: &[Id], s: &Settings, changed: bool, threads
         pours.dedup();
         (layer, pours, copper.remove(&layer).unwrap_or_default())
     }).collect();
-    let threads = threads.clamp(1, jobs.len());
     let watch = Watch::new(board, jobs.iter().map(|j| j.1.len()).sum());
-    let jobs = std::sync::Mutex::new(jobs.into_iter());
-    let next = || jobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).next();
     let was = changed.then(|| apart::before(board)).flatten();
     let was = was.as_ref().map(Before::of);
-    let work = || -> Vec<Poured> {
-        std::iter::from_fn(next).flat_map(|job| repour_layer(&book, was.as_ref(), job, s, changed, &watch)).collect()
-    };
-    let mut done: Vec<Poured> = if threads == 1 {
-        work()
-    } else {
-        std::thread::scope(|scope| {
-            let running: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
-            running.into_iter().flat_map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
-        })
-    };
+    let mut done: Vec<Poured> = on_threads(threads, || {
+        jobs.into_par_iter().flat_map_iter(|job| repour_layer(&book, was.as_ref(), job, s, changed, &watch)).collect()
+    });
     if watch.stopped.load(Relaxed) {
         return Err(Error::Stopped);
     }
@@ -796,76 +786,34 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
     let near = Near::new(&p.outline, s, gaps.reach(), &book.connect);
     let same = |c: &Cu| net.is_some() && c.net == net;
     let clear = |c: &Cu| gaps.to(c) as f64;
-    let mut obstacles = geo::Cutter::new(allowed, BATCH);
-    let mut reliefs: Vec<(&Cu, Connect)> = vec![];
-    let mut own: Vec<Contour> = vec![];
-    let mut here: Vec<&Cu> = cu.iter().filter(|c| c.layer == layer && !c.drilled && c.item.is_none_or(|i| !later(i)) && near.holds(&c.geo)).collect();
-    // Left to right, so that what overlaps is mostly cut in the same batch.
-    here.sort_by_cached_key(|c| c.geo.bounds().0.x);
-    // Only traced artwork has crowds this large. Every other pour is cut exactly.
-    let mut spots: HashMap<(i64, i64), usize> = HashMap::new();
-    for p in here.iter().filter(|c| !same(c)).flat_map(|c| c.geo.crowd(clear(c))) {
-        *spots.entry((p.x.div_euclid(SPOT), p.y.div_euclid(SPOT))).or_default() += 1;
-    }
-    let crowded = spots.values().any(|n| *n > CROWD);
-    let keep_off = |c: &Cu, out: &mut Vec<Contour>| {
-        if crowded { c.geo.grown_thinned(clear(c), tolf, out) } else { c.geo.grown(clear(c), tolf, out) }
-    };
-    for c in here {
+    let islands = s.remove_islands && p.remove_islands && net.is_some();
+    let (mut own, mut cuts, mut reliefs): (Vec<Contour>, Vec<(&Cu, f64)>, Vec<(&Cu, Connect)>) = (vec![], vec![], vec![]);
+    for c in cu.iter().filter(|c| c.layer == layer && !c.drilled && c.item.is_none_or(|i| !later(i)) && near.holds(&c.geo)) {
         let connect = if same(c) { connection_for(book, c, s, &p.settings) } else { Connect::Direct };
         match c.role {
-            Role::Cutout => obstacles.cut(|out| c.geo.grown(0.0, tolf, out)),
-            Role::KeepOut => obstacles.cut(|out| keep_off(c, out)),
-            Role::Hole(plated) if !(plated && same(c)) => obstacles.cut(|out| keep_off(c, out)),
-            Role::Hole(_) => {}
-            _ if !same(c) || connect == Connect::None => obstacles.cut(|out| keep_off(c, out)),
+            Role::Cutout => cuts.push((c, 0.0)),
+            Role::Hole(true) if same(c) => {}
+            Role::KeepOut | Role::Hole(_) => cuts.push((c, clear(c))),
+            _ if !same(c) || connect == Connect::None => cuts.push((c, clear(c))),
             _ => {
-                c.geo.grown(0.0, tolf, &mut own);
+                if islands {
+                    c.geo.grown(0.0, tolf, &mut own);
+                }
                 if let Connect::Relief { .. } = connect {
                     reliefs.push((c, connect));
                 }
             }
         }
     }
-    let allowed = obstacles.finish();
+    let mut obstacles: Vec<_> = cuts.par_iter().map(|(c, gap)| tiles::Obstacle::new(c, *gap)).collect();
+    tiles::thin(&mut obstacles);
+    let reliefs: Vec<_> = reliefs.iter().filter_map(|(c, k)| {
+        let Connect::Relief { spokes: n, angle, conductor_width, air_gap } = *k else { return None };
+        Some(tiles::Relief { gap: tiles::Obstacle::new(c, air_gap as f64), bars: spoke_bars(c, angle, n, air_gap as f64, conductor_width as f64, |_| c.at) })
+    }).collect();
+    let mut fill = tiles::fill(&allowed, &obstacles, &reliefs, s.min_width as f64 / 2.0, tolf);
 
-    let mut gaps = vec![];
-    for (c, k) in &reliefs {
-        if let Connect::Relief { air_gap, .. } = k {
-            c.geo.grown(*air_gap as f64, tolf, &mut gaps);
-        }
-    }
-    let mut fill = geo::op(&allowed, &geo::union(&gaps), OverlayRule::Difference);
-    fill = geo::open(&fill, s.min_width as f64 / 2.0, tolf);
-
-    // Every spoke's bar first. The allowed area and the fill are then cut to the bars' boxes in
-    // one pass each, so a spoke is clipped and tested against the few pieces near it instead of
-    // the whole board's polygons: per spoke, that cost made pours and DRC seconds long.
-    let mut bars: Vec<Contour> = vec![];
-    for (c, k) in &reliefs {
-        let Connect::Relief { spokes: n, angle, conductor_width, air_gap } = *k else { continue };
-        bars.extend(spoke_bars(c, angle, n, air_gap as f64, conductor_width as f64, |_| c.at));
-    }
-    let mut spokes: Vec<Contour> = vec![];
-    if !bars.is_empty() {
-        let boxes: Vec<geo::Bounds> = bars.iter().map(|b| geo::bounds(b).grow(1000)).collect();
-        let window = geo::union(&boxes.iter().map(geo::Bounds::contour).collect::<Vec<_>>());
-        let indexed = |s: Shapes| s.into_iter().map(|sh| (geo::bounds(sh.iter().flatten()), sh)).collect::<Vec<_>>();
-        let (near_allowed, near_fill) = (indexed(geo::op(&allowed, &window, OverlayRule::Intersect)), indexed(geo::op(&fill, &window, OverlayRule::Intersect)));
-        let near = |set: &[(geo::Bounds, geo::Shape)], b: &geo::Bounds| set.iter().filter(|(r, _)| r.meets(b)).map(|(_, sh)| sh.clone()).collect::<Shapes>();
-        for (bar, b) in bars.into_iter().zip(&boxes) {
-            let piece = geo::op(&geo::union(&[bar]), &near(&near_allowed[..], b), OverlayRule::Intersect);
-            let fill_here = near(&near_fill[..], b);
-            if piece.iter().any(|sh| geo::overlaps(sh, &fill_here)) {
-                spokes.extend(piece.into_iter().flatten());
-            }
-        }
-    }
-    if !spokes.is_empty() {
-        fill = geo::op(&fill, &geo::union(&spokes), OverlayRule::Union);
-    }
-
-    if s.remove_islands && p.remove_islands && net.is_some() {
+    if islands {
         let own = geo::Pieces::new(own);
         fill.retain(|sh| own.overlap(sh));
     }
