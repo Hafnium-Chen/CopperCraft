@@ -609,6 +609,7 @@ impl Shell {
         if let Some(raw) = raw {
             let ctrl = self.read_modifiers(resp);
             if resp.double_clicked() {
+                self.cross.centre |= self.tool == Tool::Select && self.st.tool.is_none();
                 self.tool_click(raw, Click::Double, tol);
             } else if resp.clicked() {
                 self.tool_click(raw, if ctrl && self.tool == Tool::Select { Click::Ctrl } else { Click::Left }, tol);

@@ -1,6 +1,8 @@
 //! Cross-probing between the schematic and the board: selecting a part, or any piece of one, in one
 //! editor selects it in the other, and a view of the other that is on screen moves so the part is
-//! seen with what is round it. Preferences > Navigation switches it off. A net highlighted with
+//! seen with what is round it; a double-click centres it even when it is in view already.
+//! Preferences > Navigation switches it off. Properties of a part has a button that opens the other
+//! document at it, switch or no switch. A net highlighted with
 //! Ctrl+click lights up on the sheets and on the board alike.
 
 use super::panels::part_text::Picked;
@@ -30,6 +32,10 @@ pub struct Cross {
     pub whole: Vec<Sel>,
     /// The other views still have to move to what was just selected.
     follow: bool,
+    /// A part was double-clicked: the other views centre on it, wherever they are.
+    pub centre: bool,
+    /// The parts "Show on Board" or "Show on Schematic" opened a document at, until it is drawn.
+    show: Option<Vec<Sel>>,
     /// The same parts in the other kind of document.
     pub sel: Vec<Sel>,
     /// The net highlighted with Ctrl+click, by name, and the board highlight it was last synced with.
@@ -90,8 +96,8 @@ const SHARE: f32 = 0.25;
 
 /// Where the view at `centre` and `zoom` (screen points per mil), drawn in `canvas` with `free`
 /// clear of panels, has to go to show `parts`, given by their corners in mils. None when it stays:
-/// one part is in view and large enough, or one of several is in view.
-fn look(canvas: Rect, free: Rect, centre: Pos2, zoom: f32, parts: &[Rect]) -> Option<(Pos2, f32)> {
+/// one part is in view and large enough, or one of several is in view; `force` moves it anyway.
+fn look(canvas: Rect, free: Rect, centre: Pos2, zoom: f32, parts: &[Rect], force: bool) -> Option<(Pos2, f32)> {
     let on_screen = |r: &Rect| {
         let at = |q: Pos2| canvas.center() + vec2(q.x - centre.x, centre.y - q.y) * zoom;
         Rect::from_two_pos(at(r.min), at(r.max))
@@ -102,7 +108,7 @@ fn look(canvas: Rect, free: Rect, centre: Pos2, zoom: f32, parts: &[Rect]) -> Op
         [one] => shown(one) && on_screen(one).size().max_elem() >= SMALL,
         several => several.iter().any(shown),
     };
-    if seen {
+    if parts.is_empty() || seen && !force {
         return None;
     }
     let all = parts.iter().copied().reduce(Rect::union)?;
@@ -205,10 +211,12 @@ impl Shell {
     /// Once a frame, after [`Shell::cross_frame`]: move the other views to what was just selected,
     /// once nothing is being dragged or boxed.
     pub(super) fn cross_follow(&mut self, ctx: &egui::Context) {
-        if !self.cross.follow || self.drag.is_some() || self.opts.boxsel.is_some() || self.opts.carry != 0 || ctx.input(|i| i.pointer.any_down()) {
+        self.cross_show(ctx);
+        if !(self.cross.follow || self.cross.centre) || self.drag.is_some() || self.opts.boxsel.is_some() || self.opts.carry != 0 || ctx.input(|i| i.pointer.any_down()) {
             return;
         }
         self.cross.follow = false;
+        let force = std::mem::take(&mut self.cross.centre);
         if !super::prefs::get().cross_select {
             return;
         }
@@ -216,14 +224,86 @@ impl Shell {
             if !self.doc_on_screen(i) {
                 continue;
             }
-            let parts: Vec<Rect> = self.cross.sel.iter().filter(|s| self.on_doc(i, s)).filter_map(|s| part_box(&self.session.project, s)).collect();
-            let doc = &mut self.docs[i];
-            let Some((canvas, free)) = doc.drawn else { continue };
-            if let Some((centre, zoom)) = look(canvas, free, doc.centre, doc.zoom, &parts) {
-                (doc.centre, doc.zoom, doc.fit) = (centre, zoom, None);
-                ctx.request_repaint();
-            }
+            let parts = self.cross.sel.clone();
+            self.cross_look(ctx, i, &parts, force);
         }
+    }
+
+    /// Move the view of document `i` to those of `parts` that are on it.
+    fn cross_look(&mut self, ctx: &egui::Context, i: usize, parts: &[Sel], force: bool) {
+        let boxes: Vec<Rect> = parts.iter().filter(|s| self.on_doc(i, s)).filter_map(|s| part_box(&self.session.project, s)).collect();
+        let doc = &mut self.docs[i];
+        let Some((canvas, free)) = doc.drawn else { return };
+        if let Some((centre, zoom)) = look(canvas, free, doc.centre, doc.zoom, &boxes, force) {
+            (doc.centre, doc.zoom, doc.fit) = (centre, zoom, None);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Centre the document a button opened on its part, once it has been drawn and has a size.
+    fn cross_show(&mut self, ctx: &egui::Context) {
+        let Some(parts) = self.cross.show.take() else { return };
+        // Turned away from, or gone: forget it.
+        if !parts.first().is_some_and(|s| self.on_active(s)) || self.v3_shows(self.active) {
+            return;
+        }
+        if self.docs[self.active].drawn.is_some() && self.doc_on_screen(self.active) {
+            self.cross_look(ctx, self.active, &parts, true);
+        } else {
+            self.cross.show = Some(parts);
+            ctx.request_repaint();
+        }
+    }
+
+    /// "Show on Board" or "Show on Schematic" in Properties of the selected part.
+    pub(super) fn show_other_button(&mut self, ui: &mut egui::Ui) {
+        let [sel] = self.session.selection[..] else { return };
+        let text = if matches!(sel, Sel::Sheet { .. }) { "Show on Board" } else { "Show on Schematic" };
+        let p = &self.session.project;
+        let name = match sel {
+            Sel::Sheet { sheet, id } => p.sheets.get(sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == id)).and_then(|i| match &i.kind {
+                sch::Kind::Component(c) => Some(c.designator.clone()),
+                _ => None,
+            }),
+            Sel::Board { board, id } => p.boards.get(board).and_then(|b| b.components.iter().find(|c| c.id.0 == id)).map(|c| c.designator.clone()),
+            Sel::Part { .. } => None,
+        };
+        let Some(name) = name else { return };
+        let why = match sel {
+            Sel::Sheet { .. } if p.boards.is_empty() => "The project has no board yet.".to_string(),
+            Sel::Sheet { .. } => format!("{name} is not on the board. Design > Update PCB adds it."),
+            _ => format!("{name} is not on any sheet."),
+        };
+        let there = self.cross_counterparts(&[sel]);
+        let clicked = ui.add_enabled_ui(!there.is_empty(), |ui| super::prop_rows::button(ui, text, 13.0).on_disabled_hover_text(why).clicked()).inner;
+        ui.add_space(10.0);
+        if clicked {
+            self.show_parts(&there);
+        }
+    }
+
+    /// Open or bring forward the document with the first of `parts` (one on screen before one that
+    /// is not), with those on it selected and in the middle.
+    pub(super) fn show_parts(&mut self, parts: &[Sel]) {
+        let at = |s: &Sel| match *s {
+            Sel::Sheet { sheet, .. } => (DocKind::Schematic, sheet),
+            Sel::Board { board, .. } | Sel::Part { board, .. } => (DocKind::Pcb, board),
+        };
+        let seen = parts.iter().find(|s| (0..self.docs.len()).any(|i| self.on_doc(i, s) && self.doc_on_screen(i)));
+        let Some(&first) = seen.or(parts.first()) else { return };
+        let (kind, index) = at(&first);
+        self.pn_open_doc(kind, index);
+        if !self.on_active(&first) {
+            return;
+        }
+        self.show_doc(self.active);
+        let here: Vec<Sel> = parts.iter().copied().filter(|s| self.on_active(s)).collect();
+        let _ = self.session.run("edit.select", json!({"items": here}));
+        // Where it came from stays lit and does not move.
+        self.cross_seen();
+        (self.cross.doc, self.cross.follow) = (self.active, false);
+        self.cross.sel = self.cross_counterparts(&here);
+        self.cross.show = Some(here);
     }
 
     fn cross_counterparts(&mut self, sel: &[Sel]) -> Vec<Sel> {
@@ -416,27 +496,30 @@ mod tests {
         let part = |x: f32, y: f32, w: f32| Rect::from_min_size(egui::pos2(x, y), vec2(w, w / 2.0));
         let at = egui::pos2(0.0, 0.0);
         // 50 points across and in the free part: stays.
-        assert_eq!(look(canvas, free, at, 1.0, &[part(0.0, 0.0, 50.0)]), None);
+        assert_eq!(look(canvas, free, at, 1.0, &[part(0.0, 0.0, 50.0)], false), None);
         // Under the panel, off the canvas, or 30 points across: moves.
         for p in [part(-380.0, 0.0, 50.0), part(900.0, 0.0, 50.0), part(0.0, 0.0, 30.0)] {
-            let (centre, zoom) = look(canvas, free, at, 1.0, &[p]).expect("moves");
+            let (centre, zoom) = look(canvas, free, at, 1.0, &[p], false).expect("moves");
             // A quarter of the shorter side, in the middle of what is free.
             assert!((p.width() * zoom - 150.0).abs() < 0.01, "{zoom}");
             let middle = canvas.center() + vec2(p.center().x - centre.x, centre.y - p.center().y) * zoom;
             assert!(middle.distance(free.center()) < 0.01, "{middle:?}");
-            assert_eq!(look(canvas, free, centre, zoom, &[p]), None, "once shown it stays");
+            assert_eq!(look(canvas, free, centre, zoom, &[p], false), None, "once shown it stays");
         }
         // Never closer than the closest the wheel goes.
-        assert_eq!(look(canvas, free, at, 1.0, &[part(900.0, 0.0, 0.1)]).unwrap().1, 50.0);
+        assert_eq!(look(canvas, free, at, 1.0, &[part(900.0, 0.0, 0.1)], false).unwrap().1, 50.0);
         // Several: any one in view holds it, however small; otherwise all are fitted.
         let far = [part(2000.0, 0.0, 40.0), part(6000.0, 0.0, 40.0)];
-        assert_eq!(look(canvas, free, at, 1.0, &[far[0], part(0.0, 0.0, 10.0)]), None);
-        let (centre, zoom) = look(canvas, free, at, 1.0, &far).expect("moves");
+        assert_eq!(look(canvas, free, at, 1.0, &[far[0], part(0.0, 0.0, 10.0)], false), None);
+        let (centre, zoom) = look(canvas, free, at, 1.0, &far, false).expect("moves");
         for p in far {
             let at = |q: Pos2| canvas.center() + vec2(q.x - centre.x, centre.y - q.y) * zoom;
             assert!(free.contains_rect(Rect::from_two_pos(at(p.min), at(p.max))));
         }
-        assert_eq!(look(canvas, free, at, 1.0, &[]), None);
+        assert_eq!(look(canvas, free, at, 1.0, &[], false), None);
+        // A double-click or a button moves it even to a part in view, but never to nothing.
+        assert!(look(canvas, free, at, 1.0, &[part(0.0, 0.0, 50.0)], true).is_some());
+        assert_eq!(look(canvas, free, at, 1.0, &[], true), None);
     }
 
     #[test]

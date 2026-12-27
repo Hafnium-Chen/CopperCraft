@@ -575,6 +575,65 @@ mod tests {
     }
 
     #[test]
+    fn a_double_click_centres_the_part_even_in_plain_view() {
+        let mut rig = Rig::apart("double");
+        let (_, sheet_at) = rig.sheet_part("R1");
+        let (_, board_at) = rig.board_part("R1").unwrap();
+        let mil = |c: i64| c as f32 / crate::view::NM_PER_MIL;
+        let doc = &mut rig.shell.docs[rig.board];
+        (doc.centre, doc.zoom, doc.fit) = (pos2(mil(board_at.x) + 20.0, mil(board_at.y)), 3.0, None);
+        // Past the time a press would count as more of the clicks before.
+        (0..30).for_each(|_| rig.main(vec![]));
+        let was = view_of(&rig, rig.board);
+        rig.click(false, sheet_at, Modifiers::NONE);
+        rig.main(vec![]);
+        assert_eq!(view_of(&rig, rig.board), was, "one click leaves a part that is in view");
+        rig.click(false, sheet_at, Modifiers::NONE);
+        (0..2).for_each(|_| rig.main(vec![]));
+        assert_ne!(view_of(&rig, rig.board), was);
+        assert!(looks_at(&rig, rig.board, board_at), "{:?}", view_of(&rig, rig.board));
+        assert_eq!(rig.shell.active, rig.sheet, "and opens nothing");
+    }
+
+    #[test]
+    fn the_button_opens_the_other_document_at_the_part_in_its_own_window_or_tab() {
+        // Cross probing off: the button is asked for.
+        cross_probing(false);
+        for apart in [false, true] {
+            let mut rig = if apart { Rig::apart("button-apart") } else { Rig::new("button") };
+            let ((sheet_r1, _), (board_r1, at)) = (rig.sheet_part("R1"), rig.board_part("R1").unwrap());
+            if apart {
+                let board = rig.board;
+                lose(&mut rig, board);
+            }
+            rig.shell.session.run("edit.select", json!({"items": [Sel::Sheet { sheet: 0, id: sheet_r1 }]})).unwrap();
+            (0..2).for_each(|_| rig.main(vec![]));
+            rig.shell.show_parts(&[Sel::Board { board: 0, id: board_r1 }]);
+            (0..4).for_each(|_| rig.main(vec![]));
+            assert_eq!(rig.shell.active, rig.board);
+            assert_eq!(rig.shell.is_out(rig.board), apart, "the window that has it");
+            assert_eq!(rig.shell.session.selection, [Sel::Board { board: 0, id: board_r1 }]);
+            assert_eq!(rig.shell.marked_on(rig.board), [Sel::Board { board: 0, id: board_r1 }]);
+            assert!(looks_at(&rig, rig.board, at), "apart {apart}: {:?}", view_of(&rig, rig.board));
+        }
+        cross_probing(true);
+    }
+
+    #[test]
+    fn properties_of_a_part_offers_the_other_document() {
+        let mut rig = Rig::new("offer");
+        let shown = |rig: &mut Rig, sel: Sel| {
+            rig.shell.session.run("edit.select", json!({"items": [sel]})).unwrap();
+            let ctx = egui::Context::default();
+            let shell = &mut rig.shell;
+            crate::shell::bom_tests::painted(&ctx, egui::vec2(320.0, 1200.0), |ui| shell.show_other_button(ui)).into_iter().map(|t| t.0).collect::<Vec<_>>()
+        };
+        let ((sheet_r1, _), (board_r1, _)) = (rig.sheet_part("R1"), rig.board_part("R1").unwrap());
+        assert_eq!(shown(&mut rig, Sel::Sheet { sheet: 0, id: sheet_r1 }), ["Show on Board"]);
+        assert_eq!(shown(&mut rig, Sel::Board { board: 0, id: board_r1 }), ["Show on Schematic"]);
+    }
+
+    #[test]
     fn a_piece_of_a_part_lights_the_whole_part_on_both_sides() {
         let mut rig = Rig::apart("piece");
         let ((sheet_r1, _), (board_r1, _)) = (rig.sheet_part("R1"), rig.board_part("R1").unwrap());
