@@ -3,7 +3,7 @@
 //! drawing is made from the board each frame, so it follows every edit; hovering or clicking a
 //! band lights its row and the other way round. Every edit runs `pcb.stackup` or `pcb.stackup.layer`.
 
-use super::prop_rows::{self, Shown};
+use crate::shell::prop_rows::{self, Shown};
 use super::stack_draw::{self as draw, oz};
 use super::{len_number, len_text, swatch};
 use crate::shell::Shell;
@@ -405,7 +405,7 @@ impl Shell {
                                     reveal_clicked = true;
                                 }
                                 link.over = link.over.or(over);
-                                draw::paint(&ui.painter_at(rect), rect.min, lay, &drawn.stack.layers, &colors(b, &drawn.stack, marks), mm, &len_text(b.thickness(), mm), link.over.and_then(|i| drawn.drawn(i)), link.pick.and_then(|i| drawn.drawn(i)));
+                                draw::paint(&ui.painter_at(rect), rect.min, &lay, &drawn.stack.layers, &colors(b, &drawn.stack, marks), mm, &len_text(b.thickness(), mm), link.over.and_then(|i| drawn.drawn(i)), link.pick.and_then(|i| drawn.drawn(i)));
                             });
                         });
                     });
