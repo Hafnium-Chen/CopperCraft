@@ -816,6 +816,7 @@ dependencies = [
  "jiff",
  "muda",
  "objc2-app-kit 0.3.2",
+ "rayon",
  "rfd",
  "rstar",
  "serde",
