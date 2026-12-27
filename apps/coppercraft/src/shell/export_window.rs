@@ -24,6 +24,8 @@ pub struct File {
     pub(super) name: String,
     pub(super) bytes: u64,
     pub(super) replaces: bool,
+    /// When the file it replaces was last changed, in seconds.
+    pub(super) old: Option<i64>,
 }
 
 /// One line of the file list.
@@ -33,6 +35,7 @@ pub struct Row {
     count: usize,
     bytes: u64,
     replaces: usize,
+    old: Option<i64>,
 }
 
 struct Group {
@@ -44,6 +47,7 @@ struct Group {
     count: usize,
     bytes: u64,
     replaces: usize,
+    old: Option<i64>,
 }
 
 impl Group {
@@ -52,6 +56,7 @@ impl Group {
         self.last = bottom(&file.name).to_string();
         self.bytes += file.bytes;
         self.replaces += usize::from(file.replaces);
+        self.old = self.old.max(file.old);
     }
 
     fn row(self) -> Row {
@@ -60,7 +65,7 @@ impl Group {
             n if self.combine && n > 2 => format!("{} and {} more", self.name, n - 1),
             _ => self.name,
         };
-        Row { name, what: self.what, count: self.count, bytes: self.bytes, replaces: self.replaces }
+        Row { name, what: self.what, count: self.count, bytes: self.bytes, replaces: self.replaces, old: self.old }
     }
 }
 
@@ -88,7 +93,7 @@ pub fn rows(kind: &Kind, files: &[File]) -> Vec<Row> {
         if let Some(g) = groups.iter_mut().find(|g| g.key == key) {
             g.add(file);
         } else {
-            groups.push(Group { key, name, what, combine, last: String::new(), count: 1, bytes: file.bytes, replaces: usize::from(file.replaces) });
+            groups.push(Group { key, name, what, combine, last: String::new(), count: 1, bytes: file.bytes, replaces: usize::from(file.replaces), old: file.old });
         }
     }
     groups.sort_by_key(|g| (rank(g.what), INNER.iter().position(|w| *w == g.what)));
@@ -213,6 +218,30 @@ pub struct Listing {
     pub(super) unmapped: Vec<String>,
 }
 
+fn changed_at(file: &Path) -> Option<i64> {
+    let at = std::fs::metadata(file).and_then(|m| m.modified()).ok()?;
+    jiff::Timestamp::try_from(at).ok().map(jiff::Timestamp::as_second)
+}
+
+/// "Overwrites file from 12:30pm"; the newest one's time for a row of several files.
+fn overwrites(row: &Row, now: &jiff::Zoned) -> String {
+    let files = match row.replaces {
+        0 => return String::new(),
+        1 => "Overwrites file".to_string(),
+        n => format!("Overwrites {n} files"),
+    };
+    let Some(at) = row.old.and_then(|s| jiff::Timestamp::from_second(s).ok()) else { return files };
+    let at = at.to_zoned(now.time_zone().clone());
+    let when = if at.date() == now.date() {
+        at.strftime("%-I:%M%P").to_string()
+    } else if now.date().yesterday().is_ok_and(|d| d == at.date()) {
+        "yesterday".to_string()
+    } else {
+        at.strftime(if at.year() == now.year() { "%-d %b" } else { "%-d %b %Y" }).to_string()
+    };
+    format!("{files} from {when}")
+}
+
 /// Read the listing out of an export command's result.
 pub fn listing(result: &Value) -> Listing {
     let dir = result.get("dir").and_then(Value::as_str).map(PathBuf::from).unwrap_or_default();
@@ -221,10 +250,11 @@ pub fn listing(result: &Value) -> Listing {
         .and_then(Value::as_array)
         .map(|a| {
             a.iter()
-                .map(|v| File {
-                    name: v.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
-                    bytes: v.get("bytes").and_then(Value::as_u64).unwrap_or(0),
-                    replaces: v.get("replaces").and_then(Value::as_bool).unwrap_or(false),
+                .map(|v| {
+                    let name = v.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let replaces = v.get("replaces").and_then(Value::as_bool).unwrap_or(false);
+                    let old = if replaces { changed_at(&dir.join(&name)) } else { None };
+                    File { name, bytes: v.get("bytes").and_then(Value::as_u64).unwrap_or(0), replaces, old }
                 })
                 .collect()
         })
@@ -336,9 +366,9 @@ impl ExportWindow {
                 ui.label(RichText::new("Will be written").strong());
                 let replaced = l.files.iter().filter(|f| f.replaces).count();
                 if replaced > 0 {
-                    ui.label(if replaced == 1 { "1 file in this folder is replaced.".to_string() } else { format!("{replaced} files in this folder are replaced.") });
+                    ui.label(if replaced == 1 { "1 file in this folder is overwritten.".to_string() } else { format!("{replaced} files in this folder are overwritten.") });
                 }
-                table(ui, &rows(self.kind, &l.files), |row| if row.replaces > 0 { "Replaces".to_string() } else { String::new() });
+                table(ui, &rows(self.kind, &l.files), |row| overwrites(row, &jiff::Zoned::now()));
                 notes(ui, l, show_all);
                 if folder_line(ui, &l.dir, true) {
                     *act = Some(Act::ChangeFolder);
@@ -350,7 +380,7 @@ impl ExportWindow {
                 }
                 ui.label("The files would not match the design.");
                 if let Some(l) = listing {
-                    table(ui, &rows(self.kind, &l.files), |row| if row.replaces > 0 { "Replaces".to_string() } else { String::new() });
+                    table(ui, &rows(self.kind, &l.files), |row| overwrites(row, &jiff::Zoned::now()));
                     notes(ui, l, show_all);
                     folder_line(ui, &l.dir, false);
                 }
@@ -398,7 +428,7 @@ impl ExportWindow {
             }
             State::Ready(l) => {
                 let replaced = l.files.iter().filter(|f| f.replaces).count() > 0;
-                if main_button(ui, if replaced { "Replace and Export" } else { "Export" }, true).clicked() {
+                if main_button(ui, if replaced { "Overwrite and Export" } else { "Export" }, true).clicked() {
                     *act = Some(Act::Export);
                 }
                 if button(ui, "Cancel").clicked() {
@@ -441,7 +471,7 @@ impl ExportWindow {
         if let State::Ready(l) = &self.state {
             let replaced = l.files.iter().filter(|f| f.replaces).count();
             let text = if replaced > 0 {
-                format!("{replaced} replaced, {} new", l.files.len().saturating_sub(replaced))
+                format!("{replaced} overwritten, {} new", l.files.len().saturating_sub(replaced))
             } else {
                 format!("{} file{}", l.files.len(), if l.files.len() == 1 { "" } else { "s" })
             };
@@ -458,19 +488,23 @@ fn table(ui: &mut egui::Ui, rows: &[Row], right: impl Fn(&Row) -> String) {
         return;
     }
     let line = ui.visuals().widgets.noninteractive.bg_stroke;
+    let rights: Vec<RichText> = rows.iter().map(|row| RichText::new(right(row)).weak()).collect();
+    let width = |t: &RichText| egui::WidgetText::from(t.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
+    let side = rights.iter().map(width).fold(60.0, f32::max).ceil() + 4.0;
     let (all, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW * rows.len() as f32), egui::Sense::hover());
     ui.painter().rect_stroke(all, 4.0, line, egui::StrokeKind::Inside);
-    for (i, row) in rows.iter().enumerate() {
+    for (i, (row, right)) in rows.iter().zip(rights).enumerate() {
         let top = all.top() + ROW * i as f32;
         if i > 0 {
             ui.painter().hline(all.x_range(), top, line);
         }
         let cell = |from: f32, to: f32| egui::Rect::from_min_max(egui::pos2(all.left() + from, top), egui::pos2(all.left() + to, top + ROW));
-        let (middle, end) = ((all.width() * 0.5).round(), all.width() - 10.0);
+        let end = all.width() - 10.0;
+        let middle = ((end - side) * 0.56).round();
         let what = if row.name.ends_with('/') { format!("{}, {} file{}", row.what, row.count, if row.count == 1 { "" } else { "s" }) } else { row.what.to_string() };
         put(ui, cell(10.0, middle - 10.0), egui::Align::Min, RichText::new(&row.name));
-        put(ui, cell(middle, end - 70.0), egui::Align::Min, RichText::new(what).weak());
-        put(ui, cell(end - 64.0, end), egui::Align::Max, RichText::new(right(row)).weak());
+        put(ui, cell(middle, end - side - 6.0), egui::Align::Min, RichText::new(what).weak());
+        put(ui, cell(end - side, end), egui::Align::Max, right);
     }
 }
 
@@ -568,7 +602,7 @@ mod tests {
     use egui::{Event, Modifiers, Pos2, Rect, vec2};
 
     fn files(names: &[&str]) -> Vec<File> {
-        names.iter().map(|n| File { name: (*n).to_string(), bytes: 100, replaces: false }).collect()
+        names.iter().map(|n| File { name: (*n).to_string(), bytes: 100, replaces: false, old: None }).collect()
     }
 
     fn sample() -> Listing {
@@ -607,7 +641,7 @@ mod tests {
 
     #[test]
     fn kicad_rows_group_footprints_and_sheets() {
-        let mut list: Vec<File> = (0..54).map(|i| File { name: format!("lib.pretty/F{i}.kicad_mod"), bytes: 10, replaces: false }).collect();
+        let mut list: Vec<File> = (0..54).map(|i| File { name: format!("lib.pretty/F{i}.kicad_mod"), bytes: 10, replaces: false, old: None }).collect();
         list.extend(files(&["board.kicad_sch", "sheet2.kicad_sch", "sheet3.kicad_sch", "board.kicad_pro", "board.kicad_pcb"]));
         let got = rows(&KINDS[0], &list);
         assert_eq!(got.iter().map(|r| r.count).sum::<usize>(), list.len());
@@ -655,6 +689,34 @@ mod tests {
         assert_eq!(short_path(Path::new("/tmp/kicad"), Some(Path::new("/"))), "/tmp/kicad");
         let long = short_path(Path::new(&format!("/tmp/{}/gerbers", "x".repeat(80))), home);
         assert!(long.contains("...") && long.ends_with("/gerbers") && long.chars().count() == 59, "{long}");
+    }
+
+    #[test]
+    fn a_row_says_how_old_the_file_it_overwrites_is() {
+        let now: jiff::Zoned = "2026-12-27T18:40:00+09:00[Asia/Tokyo]".parse().unwrap();
+        let text = |replaces, at: Option<&str>| {
+            let old = at.map(|t| format!("{t}+09:00").parse::<jiff::Timestamp>().unwrap().as_second());
+            overwrites(&Row { name: String::new(), what: "", count: 3, bytes: 0, replaces, old }, &now)
+        };
+        assert_eq!(text(0, None), "");
+        assert_eq!(text(1, None), "Overwrites file");
+        assert_eq!(text(1, Some("2026-12-27T12:30:00")), "Overwrites file from 12:30pm");
+        assert_eq!(text(3, Some("2026-12-27T00:05:00")), "Overwrites 3 files from 12:05am");
+        assert_eq!(text(1, Some("2026-12-26T23:59:00")), "Overwrites file from yesterday");
+        assert_eq!(text(1, Some("2026-03-04T12:00:00")), "Overwrites file from 4 Mar");
+        assert_eq!(text(1, Some("2025-12-24T12:00:00")), "Overwrites file from 24 Dec 2025");
+    }
+
+    #[test]
+    fn the_time_comes_from_the_file_in_the_folder() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-overwrites-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.gbr"), "x").unwrap();
+        let l = listing(&serde_json::json!({"dir": dir, "list": [{"name": "a.gbr", "replaces": true}, {"name": "b.gbr", "replaces": false}]}));
+        std::fs::remove_dir_all(&dir).ok();
+        let age = jiff::Timestamp::now().as_second() - l.files[0].old.unwrap();
+        assert!((-2..60).contains(&age), "{age}");
+        assert_eq!(l.files[1].old, None);
     }
 
     #[test]
