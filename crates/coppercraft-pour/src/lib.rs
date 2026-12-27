@@ -9,11 +9,13 @@ mod apart;
 mod book;
 mod flat;
 mod geo;
+mod joined;
 mod kept;
 mod order;
 mod plane;
 mod rings;
 pub use geo::added;
+pub use joined::unjoined;
 pub use kept::kept_off;
 pub use order::{Blocked, Rivals, arrange, blocked, enclosed, place, place_at, rivals, set_orders, smallest_first, touched, unblock};
 pub use plane::{claim_order, plane_relief, resplit};
@@ -29,7 +31,7 @@ use book::Book;
 use flat::{Cu, Role};
 use geo::{Contour, Shapes};
 use i_overlay::core::overlay_rule::OverlayRule;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 /// How a same-net pad or via joins the pour.
@@ -291,6 +293,11 @@ pub fn repour_changed(board: &mut Board, ids: &[Id], s: &Settings) -> Result<Vec
 /// How many points of obstacles to cut at a time. On the two AFC boards (134 and 146 pours, 10
 /// threads) this takes a repour from about 6.8 GB to 3.2 GB, in about the same time.
 const BATCH: usize = 100_000;
+
+/// A pour with more than `CROWD` points of tiny edges in one square of `SPOT` nanometres in its way has
+/// such rings thinned out.
+const CROWD: usize = 800;
+const SPOT: i64 = 500_000;
 
 fn threads() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
@@ -756,14 +763,23 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
     let mut here: Vec<&Cu> = cu.iter().filter(|c| c.layer == layer && !c.drilled && c.item.is_none_or(|i| !later(i)) && near.holds(&c.geo)).collect();
     // Left to right, so that what overlaps is mostly cut in the same batch.
     here.sort_by_cached_key(|c| c.geo.bounds().0.x);
+    // Only traced artwork has crowds this large. Every other pour is cut exactly.
+    let mut spots: HashMap<(i64, i64), usize> = HashMap::new();
+    for p in here.iter().filter(|c| !same(c)).flat_map(|c| c.geo.crowd(clear(c))) {
+        *spots.entry((p.x.div_euclid(SPOT), p.y.div_euclid(SPOT))).or_default() += 1;
+    }
+    let crowded = spots.values().any(|n| *n > CROWD);
+    let keep_off = |c: &Cu, out: &mut Vec<Contour>| {
+        if crowded { c.geo.grown_thinned(clear(c), tolf, out) } else { c.geo.grown(clear(c), tolf, out) }
+    };
     for c in here {
         let connect = if same(c) { connection_for(book, c, s, &p.settings) } else { Connect::Direct };
         match c.role {
             Role::Cutout => obstacles.cut(|out| c.geo.grown(0.0, tolf, out)),
-            Role::KeepOut => obstacles.cut(|out| c.geo.grown(clear(c), tolf, out)),
-            Role::Hole(plated) if !(plated && same(c)) => obstacles.cut(|out| c.geo.grown(clear(c), tolf, out)),
+            Role::KeepOut => obstacles.cut(|out| keep_off(c, out)),
+            Role::Hole(plated) if !(plated && same(c)) => obstacles.cut(|out| keep_off(c, out)),
             Role::Hole(_) => {}
-            _ if !same(c) || connect == Connect::None => obstacles.cut(|out| c.geo.grown(clear(c), tolf, out)),
+            _ if !same(c) || connect == Connect::None => obstacles.cut(|out| keep_off(c, out)),
             _ => {
                 c.geo.grown(0.0, tolf, &mut own);
                 if let Connect::Relief { .. } = connect {
@@ -876,13 +892,24 @@ pub fn loops(edges: &[Edge], tol: Coord) -> Vec<Vec<Point>> {
     out
 }
 
+/// The area in the board's outline loops: a loop inside another is an opening in it, and one inside
+/// that is board again, such as the boards in the frame of a panel.
+fn material(loops: Vec<Contour>) -> Shapes {
+    let mut by_size: Vec<(f64, geo::Bounds, Contour)> = loops.into_iter().map(|c| (geo::area(&vec![c.clone()]), geo::bounds(&c), c)).collect();
+    by_size.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let depth: Vec<usize> = by_size.iter().map(|(size, _, c)| {
+        let around = |(of, b, o): &&(f64, geo::Bounds, Contour)| size < of && c.iter().all(|p| b.has(*p)) && c.iter().filter(|p| geo::inside(std::slice::from_ref(o), **p)).count() * 2 > c.len();
+        by_size.iter().filter(around).count()
+    }).collect();
+    let level = |d: usize| geo::union(&by_size.iter().zip(&depth).filter(|(_, at)| **at == d).map(|(l, _)| l.2.clone()).collect::<Vec<_>>());
+    (1..=depth.iter().copied().max().unwrap_or(0)).fold(level(0), |area, d| geo::op(&area, &level(d), if d % 2 == 1 { OverlayRule::Difference } else { OverlayRule::Union }))
+}
+
 /// The board less its cutouts, shrunk by the edge clearance.
 fn board_area(board: &Board, edge: Coord, tol: Coord) -> Shapes {
     let tolf = tol as f64;
     let cutouts = cutouts(board, tol);
-    let outer: Vec<Contour> = loops(&board.outline, tol).iter().map(|l| geo::ring(l, true)).collect();
-    // Odd-even between outline loops would be nicer; boards have one outline loop.
-    let mut area = geo::union(&outer);
+    let mut area = material(loops(&board.outline, tol).iter().map(|l| geo::ring(l, true)).collect());
     let mut band: Vec<Contour> = vec![];
     for c in &cutouts {
         band.push(geo::ring(c, true));

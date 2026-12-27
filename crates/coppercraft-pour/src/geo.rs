@@ -1,7 +1,7 @@
 //! Polygon building blocks on i_overlay's i64 engine. Every curved shape is approximated from
 //! the outside (tangent polygons), so a grown obstacle is never smaller than the true one.
 
-use coppercraft_geom::{Point, pt};
+use coppercraft_geom::{Point, distance_to_segment, pt};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -126,6 +126,43 @@ pub fn stroke_ring(c: &[Ip], r: f64, tol: f64, out: &mut Vec<Contour>) {
         let start = if turn > 0.0 { a1 - std::f64::consts::FRAC_PI_2 } else { a2 + std::f64::consts::FRAC_PI_2 };
         out.push(wedge(p, r, tol, start, turn.abs()));
     }
+}
+
+/// How far a ring's points may be from the straight pieces [`thinned`] makes of it, in nanometres.
+const STRAY: f64 = 2000.0;
+
+/// Whether the ring has many edges far shorter than `r`, as traced artwork and halftone dots have.
+/// The bars around them all lie on each other.
+pub fn tiny_edges(c: &[Ip], r: f64) -> bool {
+    let n = c.len();
+    n >= 16 && (0..n).map(|i| point(c[i]).distance(point(c[(i + 1) % n]))).sum::<f64>() < n as f64 * r / 4.0
+}
+
+/// [`stroke_ring`] with runs of points left out where the rest pass within [`STRAY`] of them, and
+/// that much wider, so it holds all the exact one does, joined to one outline. For crowds of
+/// [`tiny_edges`]: a cut pays for every pair of bars that cross, and thousands on one spot take minutes.
+pub fn stroke_thinned(c: &[Ip], r: f64, tol: f64, out: &mut Vec<Contour>) {
+    let mut bars = vec![];
+    stroke_ring(&thinned(c), r + STRAY, tol, &mut bars);
+    out.extend(union(&bars).into_iter().flatten());
+}
+
+fn thinned(c: &[Ip]) -> Vec<Ip> {
+    const RUN: usize = 200;
+    let n = c.len();
+    let (mut out, mut i) = (vec![c[0]], 0);
+    while i < n {
+        let ok = |j: usize| (i + 1..j).all(|k| distance_to_segment(point(c[k]), point(c[i]), point(c[j % n])) <= STRAY);
+        let mut j = i + 1;
+        while j < n && j - i < RUN && ok(j + 1) {
+            j += 1;
+        }
+        if j < n {
+            out.push(c[j]);
+        }
+        i = j;
+    }
+    out
 }
 
 /// A counter-clockwise fan from `c` around the arc of radius `r` from angle `start` through

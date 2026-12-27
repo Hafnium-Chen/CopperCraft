@@ -14,7 +14,7 @@ use crate::import::child_text;
 use crate::sexpr::Node;
 use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Coord, mm};
-use coppercraft_model::pcb::{Board, Edge, Item, KeepOutKinds, Sides, Union};
+use coppercraft_model::pcb::{Board, Edge, Item, KeepOutKinds, Kind, Sides, Union};
 use coppercraft_model::variant::{PartRef, StoredVariant};
 use coppercraft_model::{Id, Origin, Project};
 use serde_json::Value;
@@ -268,7 +268,7 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         cx.notes.fab(&format!("{} lines on Edge.Cuts close no shape and are left out", shape.open), "");
     }
     if shape.apart > 0 {
-        cx.notes.note(&format!("{} more outlines are outside the biggest one, as on a panel", shape.apart), "");
+        cx.notes.note(&format!("{} more outlines are beside the biggest one or in an opening of it, as on a panel", shape.apart), "");
     }
     let (rules, classes, pad_classes) = cx.rules(root, src.settings, src.rules)?;
     for (name, other) in std::mem::take(&mut cx.nets.renamed) {
@@ -287,6 +287,14 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         fab: stack::fab(root), stripped, keepout_kinds: std::mem::take(&mut cx.keepouts), ..Default::default()
     };
     board.unions = cx.unions(root, &made(&board));
+    // KiCad removes islands only where some of the zone's copper on that layer joins its net.
+    for id in coppercraft_pour::unjoined(&board) {
+        let Some(at) = board.items.iter().position(|i| i.id == id) else { continue };
+        let Kind::Pour(p) = &mut board.items[at].kind else { continue };
+        p.remove_islands = false;
+        let who = if p.name.is_empty() { p.net.and_then(|n| board.nets.get(n.0 as usize)).map_or(String::new(), |n| n.name.clone()) } else { p.name.clone() };
+        cx.notes.note("a zone that joins nothing on its net keeps all its copper, as in KiCad, so Remove dead copper is off for it", &who);
+    }
     let sentences = cx.notes.sentences(src.file);
     let (locked, used) = (cx.locked, std::mem::take(&mut cx.used));
     board.not_held = sentences.iter().filter(|(_, fab)| *fab).map(|(s, _)| s.clone()).collect();
