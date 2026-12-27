@@ -150,10 +150,10 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                         } else {
                             let top = p.layer == pcb::Layer::Copper(0);
                             let bottom = p.layer == pcb::Layer::Copper(last);
-                            if (top || bottom) && (m.top == m.bottom || if top { m.top } else { m.bottom }) {
-                                if top { p.expansion.tented.top = !m.top; } else { p.expansion.tented.bottom = !m.bottom; }
-                            }
-                            hit("mask");
+                            // Its own side decides: open on the other side only leaves it covered.
+                            if top { p.expansion.tented.top = !m.top; }
+                            if bottom { p.expansion.tented.bottom = !m.bottom; }
+                            if top || bottom { hit("mask"); }
                         }
                     }
                     if let Some(e) = a.mask_expansion { (p.expansion.mask, _) = (e.map(|l| l.0), hit("mask_expansion")); }
@@ -593,7 +593,7 @@ mod tests {
         assert_eq!((pe.tented, pe.mask), (Sides { top: false, bottom: true }, Some(-50_000)));
         s.run("edit.undo", json!({})).unwrap();
         let (vm, pe) = state(&s);
-        assert_eq!((vm, pe), (ViaMask::default(), Expansion { tented: Sides { top: true, bottom: true }, ..Expansion::default() }), "undo brings back covered with no expansion");
+        assert_eq!((vm, pe), (ViaMask { open: Sides { top: true, bottom: true }, expansion: None }, Expansion::default()), "undo brings back open with no expansion");
         s.run("pcb.items.set", json!({"items": items, "mask": "covered", "mask_expansion": "0.08mm"})).unwrap();
         let (vm, pe) = state(&s);
         assert_eq!((vm.expansion, pe.mask), (Some(80_000), Some(80_000)), "a covered item keeps its expansion");
@@ -601,6 +601,12 @@ mod tests {
         let (vm, pe) = state(&s);
         assert_eq!((vm.expansion, pe.mask), (None, None), "null goes back to the rules");
         assert_eq!((vm.open, pe.tented), (Sides { top: false, bottom: false }, Sides { top: true, bottom: true }), "covered keeps its sides");
+        let smd = s.run("pcb.place.pad", json!({"board": 0, "at": ["9mm", 0], "size": ["1mm", "1mm"], "layer": "top"})).unwrap();
+        for (word, covered) in [("covered", true), ("open_top", false), ("open_bottom", true), ("open", false)] {
+            s.run("pcb.items.set", json!({"items": [sel(&smd["id"])], "mask": word})).unwrap();
+            let tented = s.project.boards[0].items.iter().rev().find_map(|i| if let Kind::Pad(p) = &i.kind && p.hole.is_none() { Some(p.expansion.tented) } else { None }).unwrap();
+            assert_eq!(tented, Sides { top: covered, bottom: false }, "a top pad, {word}");
+        }
         let before = serde_json::to_string(&s.project.boards[0]).unwrap();
         let e = s.run("pcb.items.set", json!({"items": items, "mask": "bare"})).unwrap_err().to_string();
         assert!(e.contains("covered") && e.contains("open_top") && e.contains("open_bottom") && e.contains("open"), "{e}");
