@@ -577,7 +577,7 @@ mod tests {
         let was = s.project.clone();
         let new = [[15000, 20000], [14000, 19000]];
         let r = route(&mut s, &new);
-        assert_eq!(unrouted(&s), 0, "{r}");
+        assert_eq!(unrouted(&mut s), 0, "{r}");
         let arcs: Vec<_> = s.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Arc { arc, .. } = i.kind { Some(arc) } else { None }).collect();
         assert_eq!(arcs.len(), 1, "{r}");
         let arc = arcs[0];
@@ -600,7 +600,7 @@ mod tests {
         let was = s.project.clone();
         let new = [[15000, 20000], [14000, 19000]];
         let r = route(&mut s, &new);
-        assert_eq!(unrouted(&s), 0, "{r}");
+        assert_eq!(unrouted(&mut s), 0, "{r}");
         let arcs: Vec<_> = s.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Arc { arc, .. } = i.kind { Some(arc) } else { None }).collect();
         assert_eq!(arcs.len(), 1, "{r}");
         let arc = arcs[0];
@@ -636,7 +636,7 @@ mod tests {
         let r = route(&mut s, &new);
         let stayed: Vec<u64> = s.project.boards[0].items.iter().filter(|i| old.contains(&i.id.0)).map(|i| i.id.0).collect();
         assert_eq!(stayed, vec![last], "{r}");
-        assert_eq!(unrouted(&s), 0, "{r}");
+        assert_eq!(unrouted(&mut s), 0, "{r}");
         for i in &s.project.boards[0].items {
             if let pcb::Kind::Track { a, b, width, .. } = i.kind {
                 assert!(a.distance(b) > width as f64, "{r}: short piece {} left", i.id.0);
@@ -655,7 +655,7 @@ mod tests {
         line(&mut s, 0, &[[13000, 18000], [6000, 18000]]);
         let new = [[15000, 20000], [14000, 19000]];
         let r = route(&mut s, &new);
-        assert_eq!(unrouted(&s), 0, "{r}");
+        assert_eq!(unrouted(&mut s), 0, "{r}");
         let arcs: Vec<_> = s.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Arc { arc, .. } = i.kind { Some(arc) } else { None }).collect();
         assert_eq!(arcs.len(), 1, "{r}");
         let arc = arcs[0];
