@@ -1,8 +1,8 @@
 //! Files that are damaged, odd or not what they say, each made here.
 
 use super::{Imported, import_project};
-use coppercraft_model::pcb::{Kind, Layer};
-use coppercraft_model::geom::pt;
+use coppercraft_model::pcb::{Kind, Layer, TextBox};
+use coppercraft_model::geom::{mm, pt};
 use coppercraft_model::rules::RuleKind;
 use std::path::PathBuf;
 
@@ -248,4 +248,71 @@ fn letters_of_an_outline_font_are_exact_on_the_mask() {
     // Shapes of another text, and silkscreen, stay a text.
     assert!(matches!(kinds(text("B.Mask", "Q"))[..], [Kind::Text(_)]));
     assert!(matches!(kinds(text("F.SilkS", "O"))[..], [Kind::Text(_)]));
+}
+
+#[test]
+fn text_boxes_are_drawn_with_their_border() {
+    let r = one(r#"(gr_text_box "HAND SOLDER" (start 5 5) (end 20 12) (margins 0.5 0.5 0.5 0.5) (angle 0) (layer "F.SilkS") (uuid "00000000-0000-4000-8000-000000000011") (effects (font (size 1 1) (thickness 0.15)) (justify left top)) (border yes) (stroke (width 0.12) (type solid)))"#);
+    let b = &r.project.boards[0];
+    let tracks: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Track { layer, a, b, width } = &i.kind { Some((*layer, *a, *b, *width)) } else { None }).collect();
+    assert_eq!(tracks.len(), 4, "{:?}", r.warnings);
+    assert!(tracks.iter().all(|(l, _, _, w)| *l == Layer::TopOverlay && *w == 120_000));
+    let texts: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t) } else { None }).collect();
+    assert_eq!(texts.len(), 1);
+    let t = texts[0];
+    assert_eq!((t.text.as_str(), t.layer), ("HAND SOLDER", Layer::TopOverlay));
+    assert!(t.at.x >= mm(5.0) && t.at.x <= mm(20.0) && t.at.y >= mm(-12.0) && t.at.y <= mm(-5.0), "{:?}", t.at);
+}
+
+#[test]
+fn text_boxes_on_the_back_keep_their_layer_and_box() {
+    let r = one(r#"(gr_text_box "REV B" (start 5 5) (end 15 9) (margins 0 0 0 0) (angle 0) (layer "B.SilkS") (uuid "00000000-0000-4000-8000-000000000012") (effects (font (size 1 1) (thickness 0.15)) (justify left top)) (border yes) (stroke (width 0.1) (type solid)))"#);
+    let b = &r.project.boards[0];
+    let tracks: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Track { layer, .. } = &i.kind { Some(*layer) } else { None }).collect();
+    assert!(tracks.len() == 4 && tracks.iter().all(|l| *l == Layer::BottomOverlay));
+    let t = b.items.iter().find_map(|i| if let Kind::Text(t) = &i.kind { Some(t) } else { None }).unwrap();
+    assert_eq!((t.text.as_str(), t.layer), ("REV B", Layer::BottomOverlay));
+    assert_eq!(t.text_box, Some(TextBox { width: mm(10.0), height: mm(4.0), justify: 1 }));
+    assert!(t.at.x >= mm(5.0) && t.at.x <= mm(15.0) && t.at.y >= mm(-9.0) && t.at.y <= mm(-5.0), "{:?}", t.at);
+}
+
+#[test]
+fn text_boxes_in_parts_turn_with_the_part() {
+    let r = one(r#"(footprint "lib:T" (layer "F.Cu") (uuid "00000000-0000-4000-9000-000000000001") (at 20 10 90) (attr smd) (fp_text_box "TURNED" (start -2 -1) (end 2 1) (margins 0.2 0.2 0.2 0.2) (angle 0) (layer "F.SilkS") (uuid "00000000-0000-4000-9000-000000000002") (effects (font (size 1 1) (thickness 0.15)) (justify left top)) (border yes) (stroke (width 0.1) (type solid))))"#);
+    let b = &r.project.boards[0];
+    let c = &b.components[0];
+    let place = coppercraft_shapes::Place::of(c);
+    let tracks: Vec<_> = c.footprint.items.iter().filter_map(|i| if let Kind::Track { layer, a, b, .. } = &i.kind { Some((*layer, place.p(*a), place.p(*b))) } else { None }).collect();
+    assert_eq!(tracks.len(), 4);
+    assert!(tracks.iter().all(|(l, ..)| *l == Layer::TopOverlay));
+    let corners: Vec<_> = tracks.iter().flat_map(|(_, a, b)| [*a, *b]).collect();
+    let xs: Vec<i64> = corners.iter().map(|p| p.x).collect();
+    let ys: Vec<i64> = corners.iter().map(|p| p.y).collect();
+    assert_eq!((xs.iter().min().copied(), xs.iter().max().copied(), ys.iter().min().copied(), ys.iter().max().copied()), (Some(mm(19.0)), Some(mm(21.0)), Some(mm(-12.0)), Some(mm(-8.0))));
+    let t = c.footprint.items.iter().find_map(|i| if let Kind::Text(t) = &i.kind { Some(t) } else { None }).unwrap();
+    assert_eq!((t.text.as_str(), t.layer), ("TURNED", Layer::TopOverlay));
+    let at = place.p(t.at);
+    assert!(at.x >= mm(19.0) && at.x <= mm(21.0) && at.y >= mm(-12.0) && at.y <= mm(-8.0), "{at:?}");
+}
+
+#[test]
+fn tables_are_drawn_cell_by_cell_and_rule_by_rule() {
+    let cell = |text: &str, start: (f64, f64), end: (f64, f64), span: &str, n: u32| {
+        format!(r#"(table_cell "{text}" (start {} {}) (end {} {}) (margins 0.5 0.5 0.5 0.5) (span {span}) (layer "F.SilkS") (uuid "00000000-0000-4000-8000-0000000000{n:02}") (effects (font (size 1 1) (thickness 0.15)) (justify left top)))"#, start.0, start.1, end.0, end.1)
+    };
+    let cells = [
+        cell("HEAD", (5.0, 5.0), (25.0, 9.0), "2 1", 21),
+        cell("", (15.0, 5.0), (25.0, 9.0), "0 0", 22),
+        cell("A", (5.0, 9.0), (15.0, 13.0), "1 1", 23),
+        cell("B", (15.0, 9.0), (25.0, 13.0), "1 1", 24),
+    ].concat();
+    let table = format!(r#"(table (column_count 2) (layer "F.SilkS") (border (external yes) (header yes) (stroke (width 0.1) (type solid))) (separators (rows yes) (cols yes) (stroke (width 0.1) (type solid))) (column_widths 10 10) (row_heights 4 4) (cells {cells}))"#);
+    let r = one(&table);
+    let b = &r.project.boards[0];
+    let tracks: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Track { a, b, .. } = &i.kind { Some((*a, *b)) } else { None }).collect();
+    let texts: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t.text.as_str()) } else { None }).collect();
+    assert_eq!(texts, ["HEAD", "A", "B"]);
+    assert_eq!(tracks.len(), 6, "{tracks:?}");
+    let vertical = tracks.iter().find(|t| t.0.x == mm(15.0) && t.1.x == mm(15.0)).unwrap();
+    assert_eq!((vertical.0.y.max(vertical.1.y), vertical.0.y.min(vertical.1.y)), (mm(-9.0), mm(-13.0)));
 }

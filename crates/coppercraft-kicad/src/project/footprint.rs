@@ -109,7 +109,9 @@ impl Cx<'_> {
                 "zone" => items.extend(self.zone(c, Some(frame), who)),
                 "property" | "fp_text" => items.extend(self.field(c, head == "property", frame, &uuid, who)),
                 "model" => models.push((c, who.to_string())),
-                "fp_text_box" | "table" | "image" | "barcode" => self.notes.fab(&format!("a {} of a part is left out", head.trim_start_matches("fp_").replace('_', " ")), who),
+                "fp_text_box" => items.extend(self.text_box(c, frame, &uuid, who)),
+                "table" => items.extend(self.table(c, frame, &uuid, who)),
+                "image" | "barcode" => self.notes.fab(&format!("a {} of a part is left out", head.trim_start_matches("fp_").replace('_', " ")), who),
                 "dimension" => dimensions = true,
                 _ if head.starts_with("fp_") => {
                     if names(c).contains(&"Edge.Cuts") {

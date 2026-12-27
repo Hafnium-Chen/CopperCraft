@@ -18,6 +18,7 @@ mod sheets;
 mod stack;
 mod symbol;
 pub(crate) mod text;
+mod text_box;
 mod unused;
 mod zone;
 
