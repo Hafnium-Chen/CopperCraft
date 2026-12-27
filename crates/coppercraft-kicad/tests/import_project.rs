@@ -611,6 +611,29 @@ fn many_custom_rules_stay_few() {
     assert!(r.warnings.iter().any(|w| w.contains("b.kicad_dru is not checked here, because") && w.contains("more than 4000 rules")), "{:?}", r.warnings);
 }
 
+/// A net class with a pair width other than its track width: pairs are routed at the first.
+#[test]
+fn a_pair_is_routed_at_the_pair_width_of_its_class() {
+    let dir = temp_dir("pair-width");
+    let pad = |name: &str, (x, y): (f64, f64), net: &str, n: u32| format!("(pad \"{name}\" thru_hole circle (at {x} {y}) (size 0.8 0.8) (drill 0.4) (layers \"*.Cu\") (net \"{net}\") (uuid \"00000000-0000-4000-8000-0000000000{n}\"))");
+    let part = |name: &str, x: f64, side: f64, n: u32| format!("(footprint \"X\" (layer \"F.Cu\") (uuid \"00000000-0000-4000-8000-0000000000{n}\") (at {x} 10) (property \"Reference\" \"{name}\" (at 0 0 0) (layer \"F.SilkS\") (uuid \"00000000-0000-4000-8000-0000000000{}\")) {}{})", n + 1, pad("1", (side, -0.75), "USB_P", n + 2), pad("2", (side, 0.75), "USB_N", n + 3));
+    let head = HEAD.replace("(2 \"B.Cu\" signal)", "(4 \"In1.Cu\" signal) (6 \"In2.Cu\" signal) (2 \"B.Cu\" signal)");
+    std::fs::write(dir.join("b.kicad_pcb"), format!("{head}{}{})\n", part("J1", 10.0, 2.0, 10), part("U1", 40.0, -2.0, 20))).unwrap();
+    std::fs::write(dir.join("b.kicad_pro"), r#"{"net_settings": {"classes": [{"name": "Default", "clearance": 0.1, "track_width": 0.2, "diff_pair_width": 0.3, "diff_pair_gap": 0.2},
+        {"name": "Usb", "track_width": 0.25, "diff_pair_width": 0.18, "diff_pair_gap": 0.125}], "netclass_patterns": [{"netclass": "Usb", "pattern": "USB_*"}]}}"#).unwrap();
+    let project = import_project(&dir.join("b.kicad_pcb")).unwrap().project;
+    std::fs::remove_dir_all(&dir).ok();
+    for layer in 0..4 {
+        let mut s = coppercraft_engine::session();
+        s.project = project.clone();
+        s.run("pcb.route.diff_pair", serde_json::json!({"from": "J1", "to": "U1", "nets": ["USB_P", "USB_N"], "layer": layer})).unwrap();
+        let b = &s.project.boards[0];
+        let widths: Vec<i64> = b.items.iter().filter_map(|i| match &i.kind { Kind::Track { width, .. } => Some(*width), _ => None }).collect();
+        assert!(!widths.is_empty() && widths.iter().all(|w| *w == 180_000), "layer {layer}: {widths:?}");
+        assert_eq!((found(b, coppercraft_drc::Kind::DiffPair), found(b, coppercraft_drc::Kind::Width)), (0, 0), "layer {layer}");
+    }
+}
+
 /// Two pads of the name 1, of which one has a clearance, and a pad that asks a solid zone for a relief.
 #[test]
 fn pads_keep_their_clearance_and_the_reliefs_of_a_solid_zone() {

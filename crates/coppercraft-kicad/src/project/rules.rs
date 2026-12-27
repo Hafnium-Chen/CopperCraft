@@ -533,6 +533,12 @@ impl Cx<'_> {
             self.notes.note("a custom rule for some layers is checked between blind or buried vias as between vias through the whole board", "");
         }
         let mut out = clearances(&classes, least("min_clearance").unwrap_or(0.0));
+        // A pair's width is by layer in our rule, called as in `coppercraft_model::copper::rule_layers`.
+        let pair_widths: Vec<String> = (0..self.copper.len()).map(|p| match p {
+            0 => "TOPLAYER_PREFWIDTH".into(),
+            p if p + 1 == self.copper.len() => "BOTTOMLAYER_PREFWIDTH".into(),
+            p => format!("MIDLAYER{p}_PREFWIDTH"),
+        }).collect();
         for c in classes.iter().filter(|c| c.name != "Default" && !c.nets.is_empty()).chain(default) {
             let all = c.name == "Default";
             let scope = if all { "All".to_string() } else { format!("InNetClass({})", quoted(&c.name)) };
@@ -547,7 +553,9 @@ impl Cx<'_> {
                 out.extend(rule(RuleKind::RoutingVias, &name("RoutingVias"), (&scope, ""), &values));
             }
             if c.get("diff_pair_width").is_some() || c.get("diff_pair_gap").is_some() {
-                out.extend(rule(RuleKind::DiffPairsRouting, &name("DiffPairsRouting"), (&scope, ""), &[("MINLIMIT", least("min_track_width")), ("MOSTFREQGAP", or("diff_pair_gap"))]));
+                let mut values = vec![("MINLIMIT", least("min_track_width")), ("MOSTFREQGAP", or("diff_pair_gap"))];
+                values.extend(pair_widths.iter().map(|k| (k.as_str(), or("diff_pair_width"))));
+                out.extend(rule(RuleKind::DiffPairsRouting, &name("DiffPairsRouting"), (&scope, ""), &values));
             }
         }
         let whole = ("All", "All");
