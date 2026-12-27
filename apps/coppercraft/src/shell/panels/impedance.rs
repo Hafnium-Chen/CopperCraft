@@ -38,7 +38,11 @@ struct SuggestCache {
 }
 
 fn shortened(text: &str) -> String {
-    text.chars().take(80).collect()
+    let mut out: String = text.chars().take(160).collect();
+    if out.len() < text.len() {
+        out += "...";
+    }
+    out
 }
 
 impl Shell {
@@ -117,11 +121,11 @@ impl Shell {
                         if ui.checkbox(ticked, format!("{} ohm, {kind}", s.target)).changed() {
                             changed = true;
                         }
-                        ui.weak(shortened(&s.text));
                         if s.coplanar {
                             ui.weak("coplanar: not worked out by CopperCraft");
                         }
                     });
+                    ui.indent(("impedance_text", s.text.as_str()), |ui| ui.add(egui::Label::new(egui::RichText::new(shortened(&s.text)).weak()).wrap()));
                 }
                 if changed {
                     self.impedance_ticks(ui, bi, &suggest);
