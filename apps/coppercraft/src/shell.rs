@@ -107,6 +107,7 @@ mod boardpaste;
 mod stitching;
 mod dimtool;
 mod trackedit;
+mod tool_search;
 mod pad_array;
 mod selmore;
 mod aligndlg;
@@ -356,6 +357,8 @@ pub struct Shell {
     dock_requests: Vec<docking::Request>,
     tool: tools::Tool,
     opts: tools::Opts,
+    /// The S box that finds and runs a tool, while it is open.
+    tool_search: Option<tool_search::Search>,
     /// Where a select-tool drag began (nm).
     drag: Option<coppercraft_model::geom::Point>,
     /// The drag's snapped offset and the project as it would be after it, for the live view.
@@ -498,6 +501,7 @@ impl Shell {
             dock_requests: vec![],
             tool: tools::Tool::Select,
             opts: tools::Opts::default(),
+            tool_search: None,
             drag: None,
             drag_view: None,
             board_cache: view::BoardCache::default(),
@@ -578,6 +582,10 @@ impl Shell {
         if self.job_running() && command != "app.exit" {
             return;
         }
+        if command == "app.search_tools" {
+            return self.search_open();
+        }
+        self.note_recent(command);
         self.opts.pick_list = None;
         self.messages.source = self.label_of(command).unwrap_or_else(|| keys::humanize(command));
         self.messages.doc = self.docs.get(self.active).map(|d| d.name.clone()).unwrap_or_default();
@@ -1083,6 +1091,7 @@ impl eframe::App for Shell {
         self.windows_show(&ctx);
         self.update_card(&ctx, docking::bar_area(work));
         self.clean_popup(&ctx, work);
+        self.search_window(&ctx);
         self.finish_key_save(&ctx);
     }
 }

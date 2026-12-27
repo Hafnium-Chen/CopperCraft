@@ -454,6 +454,8 @@ Tools
   Legacy Tools
     Interactive Router Settings                 pcb.tools.legacy_tools.interactive_router_settings
     Convert to Standard Via                     pcb.tools.legacy_tools.convert_to_standard_via
+  ---
+  Search Tools...                               app.search_tools
 Route
   Auto Route
     All...                                      pcb.route.auto_route.all

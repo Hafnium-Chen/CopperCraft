@@ -365,6 +365,8 @@ Tools
   Mark Differential Pair Nets                   sch.tools.mark_differential_pair_nets
   Set Net Class                                 sch.tools.set_net_class
   Generate Stackup From Template                sch.tools.generate_stackup_from_template
+  ---
+  Search Tools...                               app.search_tools
 Reports
   Bill of Materials                             reports.bill_of_materials
   Component Cross Reference                     reports.component_cross_reference
