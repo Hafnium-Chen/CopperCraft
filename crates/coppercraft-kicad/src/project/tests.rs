@@ -193,3 +193,59 @@ fn parts_keep_their_side_and_a_text_upside_down_is_told() {
     assert!(warned(&r, "upside down"), "{:?}", r.warnings);
     assert_eq!(r.project.variants.iter().map(|v| v.not_fitted.len()).sum::<usize>(), 1);
 }
+
+#[test]
+fn holes_drilled_again_stop_the_files_for_a_fab() {
+    let again = |how: &str| format!("(via (at 5 5) (size 0.8) (drill 0.4) {how} (layers \"F.Cu\" \"B.Cu\") (uuid \"00000000-0000-4000-8000-000000000001\"))
+        (footprint \"t:t\" (layer \"F.Cu\") (uuid \"00000000-0000-4000-8000-000000000002\") (at 15 15) (pad \"1\" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 0.9) {how} (layers \"*.Cu\" \"*.Mask\") (uuid \"00000000-0000-4000-8000-000000000003\")))");
+    let held = |how: &str| one(&again(how)).project.boards[0].not_held.clone();
+    assert!(held("").is_empty());
+    for (how, says) in [("(backdrill (size 1.2) (layers \"B.Cu\" \"F.Cu\"))", "backdrill"), ("(tertiary_drill (size 1.2) (layers \"F.Cu\" \"B.Cu\"))", "backdrill"),
+        ("(front_post_machining counterbore (size 1.4) (depth 0.2))", "counterbore"), ("(back_post_machining countersink (size 1.4) (angle 90))", "countersink")] {
+        let h = held(how);
+        // The via and the pad are both named.
+        assert!(h.len() == 1 && h[0].contains(says) && h[0].contains("no net at 5, 5") && h[0].contains(".1"), "{how}: {h:?}");
+    }
+}
+
+#[test]
+fn a_zone_keeps_its_corners_and_island_limit() {
+    let pour = |fill: &str, pts: &str| {
+        let r = one(&format!("(zone (net \"A\") (layer \"F.Cu\") (uuid \"00000000-0000-4000-8000-000000000001\") (min_thickness 0.2) (fill yes {fill}) (polygon (pts {pts})) (filled_polygon (layer \"F.Cu\") (pts (xy 1 1) (xy 2 1) (xy 2 2))))"));
+        r.project.boards[0].items.iter().find_map(|i| if let Kind::Pour(p) = &i.kind { Some(p.clone()) } else { None }).unwrap()
+    };
+    let square = "(xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10)";
+    let um = |p: &coppercraft_model::geom::Point| (p.x / 1000, -p.y / 1000);
+    let cut = pour("(smoothing chamfer) (radius 1.5) (island_removal_mode 2) (island_area_min 5)", square);
+    let mut corners: Vec<_> = cut.outline.iter().map(um).collect();
+    corners.sort_unstable();
+    assert_eq!(corners, [(0, 1500), (0, 8500), (1500, 0), (1500, 10_000), (8500, 0), (8500, 10_000), (10_000, 1500), (10_000, 8500)]);
+    assert_eq!((cut.remove_islands, cut.settings.min_island), (false, Some(5_000_000_000_000)));
+    // The fill stays as it was stored.
+    assert_eq!(cut.fill.iter().map(|f| f.outline.len()).collect::<Vec<_>>(), [3]);
+    // Where KiCad's own fill of this triangle has the ends of its arcs, half an edge back at most.
+    let round = pour("(smoothing fillet) (radius 1.5) (island_removal_mode 1) (island_area_min 5)", "(xy 0 0) (xy 10 0) (xy 2 3)");
+    for (x, y) in [(6000, 1500), (3114, 2582), (1340, 2010), (1000, 1500), (1803, 0), (5728, 0)] {
+        assert!(round.outline.iter().map(um).any(|p| (p.0 - x).abs() <= 2 && (p.1 - y).abs() <= 2), "{x},{y}: {:?}", round.outline);
+    }
+    assert_eq!(round.settings.min_island, None);
+    assert_eq!(pour("(island_removal_mode 1)", square).outline.len(), 4);
+    // Whichever way it is drawn, a hole runs against the outline: it is empty when poured again.
+    for hole in ["(xy 4 4) (xy 6 4) (xy 6 6) (xy 4 6)", "(xy 4 6) (xy 6 6) (xy 6 4) (xy 4 4)"] {
+        let p = pour("", &format!("{square})) (polygon (pts {hole}"));
+        assert_eq!((coppercraft_model::geom::ring_area(&p.outline).abs() / 1e12).round() as i64, 96);
+    }
+}
+
+#[test]
+fn letters_of_an_outline_font_are_exact_on_the_mask() {
+    let text = |layer: &str, stored: &str| format!("(gr_text \"O\" (at 5 5) (layer \"{layer}\") (uuid \"00000000-0000-4000-8000-000000000001\") (effects (font (face \"No Such Font\") (size 1 1) (thickness 0.15)))
+        (render_cache \"{stored}\" 0 (polygon (pts (xy 4 4) (xy 6 4) (xy 6 6) (xy 4 6) (xy 4 5) (xy 4.5 5) (xy 4.5 5.5) (xy 5.5 5.5) (xy 5.5 4.5) (xy 4.5 4.5) (xy 4.5 5) (xy 4 5)))))");
+    let kinds = |t: String| one(&t).project.boards[0].items.iter().map(|i| i.kind.clone()).collect::<Vec<_>>();
+    let mask = kinds(text("B.Mask", "O"));
+    let [Kind::Region { layer: Layer::BottomSolder, polygon, .. }] = &mask[..] else { panic!("{mask:?}") };
+    assert_eq!(((polygon.area().abs() / 1e10).round() as i64, polygon.holes.len()), (300, 1));
+    // Shapes of another text, and silkscreen, stay a text.
+    assert!(matches!(kinds(text("B.Mask", "Q"))[..], [Kind::Text(_)]));
+    assert!(matches!(kinds(text("F.SilkS", "O"))[..], [Kind::Text(_)]));
+}

@@ -221,6 +221,12 @@ fn the_corpus_plots_as_kicad_plots_it() {
             start = std::time::Instant::now();
             import_project(b).unwrap()
         });
+        // KiCad draws letters again with the fonts of this computer, and we take the shapes in the
+        // file: saved by KiCad here, the file has the same ones.
+        if r.warnings.iter().any(|w| w.contains("shapes KiCad stored")) {
+            let o = run(&cli, &["pcb", "upgrade", "--force", b.to_str().unwrap()]);
+            assert!(o.status.success(), "{}", out_text(&o));
+        }
         compared += 1;
         let took = start.elapsed();
         let name = b.file_name().unwrap().to_string_lossy().into_owned();
@@ -229,8 +235,9 @@ fn the_corpus_plots_as_kicad_plots_it() {
         r.warnings.iter().for_each(|w| println!("  warning: {w}"));
         r.info.iter().for_each(|w| println!("  info: {w}"));
         let cut_text = r.warnings.iter().any(|w| w.contains("text on Edge.Cuts is left out"));
-        for Apart { what, n, some, .. } in plotted_apart(&cli, b, &dir) {
-            println!("  {what}: {n} {some}");
+        for Apart { what, n, some, at } in plotted_apart(&cli, b, &dir) {
+            let area = |kicad: bool| at.iter().filter(|a| a.1 == kicad).count() as f64 * (PIXEL as f64 / 1e6).powi(2);
+            println!("  {what}: {n}, only KiCad {:.3} mm2, only ours {:.3} mm2 {some}", area(true), area(false));
             if n > 0 && !(cut_text && what == "Profile Both") {
                 failed.push(format!("{name} {what}: {n}"));
             }
@@ -382,4 +389,82 @@ fn pads_of_every_shape_plot_as_kicad_plots_them() {
         std::fs::remove_dir_all(&dir).ok();
     }
     assert!(bad.is_empty(), "{} differences in {n} pads:\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
+fn letters_of_outline_fonts_plot_as_kicad_plots_them() {
+    let Some(cli) = kicad_cli() else {
+        eprintln!("SKIPPED: needs kicad-cli");
+        return;
+    };
+    let text = |kind: &str, layer: &str, justify: &str, at: &str, n: usize| format!("({kind} \"Bog 8\" (at {at}) (layer \"{layer}\") (uuid \"00000000-0000-4000-8000-{n:012}\") (effects (font (face \"No Such Font\") (size 3 3) (thickness 0.3)) {justify}))\n");
+    let part = |side: &str, at: &str, n: usize, text: String| format!("(footprint \"t:t\" (layer \"{side}\") (uuid \"00000000-0000-4000-9000-{n:012}\") (at {at}) (attr smd) {text})\n");
+    let body = [
+        text("gr_text", "F.Mask", "", "20 20", 1), text("gr_text", "B.Mask", "(justify mirror)", "20 20 30", 2), text("gr_text", "F.Cu", "(justify left bottom)", "20 40 90", 3),
+        part("F.Cu", "50 20 37", 4, text("fp_text user", "F.Mask", "", "1 2 37", 5)), part("B.Cu", "50 40 90", 6, text("fp_text user", "B.Mask", "(justify mirror)", "1 2 90", 7)),
+        part("B.Cu", "80 20 0", 8, text("fp_text user", "B.Cu", "(justify mirror)", "0 0 0", 9)),
+    ].concat();
+    let dir = temp_dir("letters");
+    let file = dir.join("letters.kicad_pcb");
+    let head = HEAD.replace("(5 \"F.SilkS\"", "(1 \"F.Mask\" user) (3 \"B.Mask\" user) (5 \"F.SilkS\"");
+    std::fs::write(&file, format!("{head}{body})\n")).unwrap();
+    // KiCad puts the shapes in the file as it saves it.
+    let o = run(&cli, &["pcb", "upgrade", "--force", file.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", out_text(&o));
+    assert!(import_project(&file).unwrap().warnings.iter().any(|w| w.contains("shapes KiCad stored")));
+    let apart = plotted_apart(&cli, &file, &dir);
+    std::fs::remove_dir_all(&dir).ok();
+    for layer in ["Mask Top", "Mask Bottom", "Copper Top", "Copper Bottom"] {
+        let a = apart.iter().find(|a| a.what == layer).unwrap_or_else(|| panic!("no {layer}"));
+        assert_eq!(a.n, 0, "{layer}: {}", a.some);
+    }
+}
+
+/// Zones with smoothed corners, poured again here, have the area KiCad gives them.
+#[test]
+fn smoothed_zones_pour_as_kicad_pours_them() {
+    let Some(cli) = kicad_cli() else {
+        eprintln!("SKIPPED: needs kicad-cli");
+        return;
+    };
+    let shapes = [
+        vec![(0, 0), (10, 0), (10, 10), (0, 10)], vec![(0, 0), (10, 0), (2, 3)], vec![(0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10)],
+        vec![(0, 0), (10, 0), (10, 10), (5, 10), (5, 9), (0, 9)], vec![(0, 2), (5, 0), (10, 2), (10, 10), (0, 10)],
+        // Gets a hole.
+        vec![(0, 0), (10, 0), (10, 10), (0, 10)],
+    ];
+    let (mut body, mut n) = (String::new(), 0);
+    for (row, how) in ["(smoothing chamfer) (radius 1.5)", "(smoothing fillet) (radius 1.5)", "(smoothing fillet) (radius 20)", ""].iter().enumerate() {
+        for (column, shape) in shapes.iter().enumerate() {
+            n += 1;
+            let ring = |shape: &[(usize, usize)]| {
+                let pts: String = shape.iter().map(|(x, y)| format!("(xy {} {}) ", 5 + 15 * column + x, 5 + 15 * row + y)).collect();
+                format!("(polygon (pts {pts}))")
+            };
+            let hole = if column == 5 { ring(&[(2, 2), (8, 2), (8, 5), (5, 5), (5, 8), (2, 8)]) } else { String::new() };
+            let rings = ring(shape) + &hole;
+            body += &format!("(zone (net \"N{n}\") (layer \"F.Cu\") (uuid \"00000000-0000-4000-8000-{n:012}\") (hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.2) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5) {how} (island_removal_mode 1)) {rings})\n");
+        }
+    }
+    // Two that touch and two that overlap, on one net: sharp where they meet.
+    for (k, (at, end)) in [(5, 15), (15, 25), (35, 46), (44, 55)].iter().enumerate() {
+        n += 1;
+        body += &format!("(zone (net \"PAIR{}\") (layer \"F.Cu\") (uuid \"00000000-0000-4000-8000-{n:012}\") (hatch edge 0.5) (priority {}) (connect_pads (clearance 0.2)) (min_thickness 0.2) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5) (smoothing fillet) (radius 1.5) (island_removal_mode 1)) (polygon (pts (xy {at} 65) (xy {end} 65) (xy {end} 75) (xy {at} 75))))\n", k / 2, k + 1);
+    }
+    let dir = temp_dir("smooth");
+    let file = dir.join("smooth.kicad_pcb");
+    std::fs::write(&file, format!("{HEAD}(gr_rect (start 0 0) (end 100 90) (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\") (uuid \"00000000-0000-4000-9000-000000000001\"))\n{body})\n")).unwrap();
+    let o = run(&cli, &["pcb", "drc", "--refill-zones", "--save-board", "-o", dir.join("drc.txt").to_str().unwrap(), file.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", out_text(&o));
+    let mut board = (*import_project(&file).unwrap().project.boards[0]).clone();
+    std::fs::remove_dir_all(&dir).ok();
+    let areas = |b: &Board| b.items.iter().filter_map(|i| if let Kind::Pour(p) = &i.kind { Some(p.fill.iter().map(|f| f.area().abs()).sum::<f64>() / 1e12) } else { None }).collect::<Vec<_>>();
+    let mut kicad = areas(&board);
+    // Where two of one net overlap, KiCad gives the 2 by 10 mm to one of them and we to both.
+    kicad[26] += 20.0;
+    coppercraft_pour::repour_all(&mut board).unwrap();
+    let ours = areas(&board);
+    assert_eq!((kicad.len(), ours.len()), (28, 28));
+    let bad: Vec<_> = kicad.iter().zip(&ours).enumerate().filter(|(_, (k, o))| **k < 1.0 || (**k - **o).abs() > 0.03).collect();
+    assert!(bad.is_empty(), "zone, (KiCad, ours) in mm2: {bad:?}");
 }

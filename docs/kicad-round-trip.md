@@ -43,7 +43,8 @@ When a piece of a split object is edited, the whole KiCad object is written: fou
 | Edge.Cuts lines, arcs, circles, rectangles | board outline and cutouts |
 | Footprint with fields, attributes, 3D models | component with its footprint |
 | segment, arc, via | track, arc, via |
-| Zone, one per layer | pour with its stored fill |
+| Zone, one per layer | pour with its stored fill; its outline has the smoothed corners, for when it is poured again |
+| Text in an outline font on copper, mask or paste | the shapes KiCad stored, as areas |
 | Rule area | keepout or pour cutout |
 | Net classes, board constraints, `.kicad_dru` | net classes and design rules |
 | Schematic sheet file | sheet; a file used twice is a repeated sheet |
