@@ -79,9 +79,10 @@ keys = "P,G"
 command = "pcb.place.polygon_pour"
 context = "pcb"
 
+# Ours: rectangles are drawn far more often than panels are made, so panelizing has no chord. P,R works too.
 [[bind]]
 keys = "P,E"
-command = "pcb.place.embedded_board_array_panelize"
+command = "pcb.place.rectangle"
 context = "pcb"
 
 [[bind]]

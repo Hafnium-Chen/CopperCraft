@@ -444,10 +444,10 @@ mod tests {
         }
     }
 
-    /// P,L and P,R on a board.
+    /// P,L, P,E and P,R on a board.
     #[test]
     fn the_chords_pick_up_the_line_and_rectangle_tools() {
-        for (keys, area) in [(["P", "L"], Area::Line), (["P", "R"], Area::Rectangle)] {
+        for (keys, area) in [(["P", "L"], Area::Line), (["P", "E"], Area::Rectangle), (["P", "R"], Area::Rectangle)] {
             let mut s = on_layer(pcb::Layer::Mechanical(1));
             let command = keys.iter().filter_map(|k| s.press_text(k)).last().expect("a command");
             s.dispatch(&command);
