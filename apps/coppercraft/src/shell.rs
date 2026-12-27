@@ -703,14 +703,14 @@ impl Shell {
                 self.pn.classes_open = true;
                 return;
             }
-            "template.outjob.custom" => return self.oj_ask_name(),
             // File > New > Output Job from Template, Design > Import Rules from Template.
             c if c.starts_with("template.") => {
-                if let Some((kind, name)) = c["template.".len()..].split_once('.')
-                    && let Some(v) = self.engine("project.add_template", json!({"kind": kind, "name": name, "board": board}))
-                    && kind == "outjob"
-                {
-                    self.opened_template(&v);
+                if let Some((kind, name)) = c["template.".len()..].split_once('.') {
+                    if kind == "outjob" {
+                        self.oj_template(kind, name, board);
+                    } else {
+                        self.engine("project.add_template", json!({"kind": kind, "name": name, "board": board}));
+                    }
                 }
                 return;
             }
