@@ -282,6 +282,9 @@ pub struct Project {
     /// The Altium files it was imported from, which export.altium starts from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub altium: Option<AltiumLink>,
+    /// The font its sheets and new board text start with (project.font).
+    #[serde(default, skip_serializing_if = "pcb::TextFont::is_default")]
+    pub font: pcb::TextFont,
 }
 
 impl Project {

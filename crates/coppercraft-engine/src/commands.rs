@@ -211,7 +211,7 @@ pub fn selection_extent(s: &Session) -> Option<coppercraft_model::geom::Rect> {
 
 pub fn all() -> Vec<&'static Command> {
     let mut v = vec![
-        &PROJECT_NEW, &PROJECT_OPEN, &PROJECT_SAVE, &PROJECT_SUMMARY, &EDIT_UNDO, &EDIT_REDO, &EDIT_SELECT, &EDIT_DELETE, &EDIT_MOVE, &EDIT_ROTATE,
+        &PROJECT_NEW, &PROJECT_OPEN, &PROJECT_SAVE, &PROJECT_SUMMARY, &PROJECT_FONT, &EDIT_UNDO, &EDIT_REDO, &EDIT_SELECT, &EDIT_DELETE, &EDIT_MOVE, &EDIT_ROTATE,
         &SCH_SHEET_ADD, &SCH_WIRE, &SCH_NET_LABEL, &SCH_POWER, &SCH_JUNCTION, &SCH_SET_PARAM, &SCH_ANNOTATE, &PCB_BOARD_ADD, &PCB_TRACK, &PCB_VIA, &PCB_MOVE_COMPONENT, &INSPECT_LIST,
     ];
     v.extend(altium::all());
@@ -339,14 +339,17 @@ pub(crate) fn close_parts(s: &mut Session) -> Vec<String> {
     s.editing.drain(..).map(|p| p.id).collect()
 }
 
-cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the current one is closed without saving). Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the current one is closed without saving). Optional `font` is \"stroke\" or a bundled TrueType family (`bold`, `italic` style it): its sheets and new board text start with it. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"name": "Demo"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { name: String }
+        struct A { name: String, font: Option<String>, bold: Option<bool>, italic: Option<bool> }
         let a: A = params("project.new", v)?;
+        let font = board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?;
         let closed = close_parts(s);
-        s.replace(coppercraft_model::Project::new(&a.name), None);
+        let mut p = coppercraft_model::Project::new(&a.name);
+        p.font = font;
+        s.replace(p, None);
         Ok(if closed.is_empty() { json!({}) } else { json!({"parts_closed": closed}) })
     });
 
@@ -463,6 +466,42 @@ cmd!(PROJECT_SUMMARY, "project.summary", "Summary", "Counts of everything in the
                    "arcs": count(|k| matches!(k, pcb::Kind::Arc{..})), "vias": count(|k| matches!(k, pcb::Kind::Via(_))), "copper_layers": b.stack.copper_count()})
         }).collect();
         Ok(json!({"name": p.name, "sheets": sheets, "boards": boards, "undo": s.can_undo(), "dirty": s.dirty}))
+    });
+
+cmd!(PROJECT_FONT, "project.font", "Project Font", "Set the project's font: `font` is \"stroke\" (none) or a bundled TrueType family, with `bold` and `italic`. New sheets and boards take it, and with `documents` (default true) every sheet and board too; text with a font of its own keeps it. With nothing given it shows the current font.", edits: true,
+    example: json!({"font": "Roboto"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { font: Option<String>, bold: Option<bool>, italic: Option<bool>, documents: Option<bool> }
+        let a: A = params("project.font", v)?;
+        let font = if a.font.is_some() || a.bold.is_some() || a.italic.is_some() {
+            board::font_arg(&s.project.font, a.font.as_deref(), a.bold, a.italic)?
+        } else {
+            s.project.font.clone()
+        };
+        s.project.font = font.clone();
+        let (mut sheets, mut boards) = (0, 0);
+        if a.documents.unwrap_or(true) {
+            for sh in s.project.sheets.iter_mut() {
+                if sh.system_font.face != font {
+                    sh.system_font.face = font.clone();
+                    sheets += 1;
+                }
+            }
+            for b in s.project.boards.iter_mut() {
+                let same = b.options.as_ref().map_or_else(|| font.is_default(), |o| o.text_font == font);
+                if !same {
+                    b.options.get_or_insert_with(Default::default).text_font = font.clone();
+                    boards += 1;
+                }
+            }
+        }
+        let (name, bold, italic) = match &font {
+            pcb::TextFont::Stroke => ("stroke".to_string(), false, false),
+            pcb::TextFont::StrokeAltium => (font.label("stroke"), false, false),
+            pcb::TextFont::TrueType { family, bold, italic } => (family.clone(), *bold, *italic),
+        };
+        Ok(json!({"font": name, "bold": bold, "italic": italic, "sheets": sheets, "boards": boards}))
     });
 
 // ---- edit
@@ -828,6 +867,9 @@ cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty sheet. Optional 
         let a: A = params("sch.sheet.add", v)?;
         let id = s.project.new_id();
         let mut sheet = sch::Sheet::new(id, &a.name, sheets::file_name(&s.project, &a.name));
+        if !s.project.font.is_default() {
+            sheet.system_font.face = s.project.font.clone();
+        }
         sheets::apply_sheet_fields(&coppercraft_model::frame::templates(&s.project), &mut sheet, a.f)?;
         s.project.sheets.push(sheet.into());
         Ok(json!({"sheet": s.project.sheets.len() - 1}))
@@ -967,7 +1009,11 @@ cmd!(PCB_BOARD_ADD, "pcb.board.add", "Add Board", "Add an empty two-layer board,
         struct A { name: String }
         let a: A = params("pcb.board.add", v)?;
         let id = s.project.new_id();
-        s.project.boards.push(pcb::Board::new(id, &a.name).into());
+        let mut b = pcb::Board::new(id, &a.name);
+        if !s.project.font.is_default() {
+            b.options.get_or_insert_with(Default::default).text_font = s.project.font.clone();
+        }
+        s.project.boards.push(b.into());
         Ok(json!({"board": s.project.boards.len() - 1}))
     });
 

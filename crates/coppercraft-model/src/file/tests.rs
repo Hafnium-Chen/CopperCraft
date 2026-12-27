@@ -138,6 +138,17 @@ fn round_trips_through_files_beside_the_project() {
 }
 
 #[test]
+fn project_font_round_trips() {
+    let dir = scratch("font");
+    let mut p = sample();
+    p.font = pcb::TextFont::TrueType { family: "Roboto".into(), bold: true, italic: false };
+    let header = save(&p, &dir).unwrap();
+    assert_eq!(open(&header).unwrap(), p);
+    assert!(std::fs::read_to_string(&header).unwrap().contains(r#""font":{"kind":"true_type","family":"Roboto","bold":true}"#));
+    assert!(!render(&sample(), &Previous::default(), &[], &scratch("nofont"), false).unwrap().header.contains("\"font\""));
+}
+
+#[test]
 fn lines_are_one_per_object_and_canonical() {
     let r = render(&sample(), &Previous::default(), &[], &scratch("render"), false).unwrap();
     let pcb = String::from_utf8(r.files["Main.ccpcb"].clone()).unwrap();
