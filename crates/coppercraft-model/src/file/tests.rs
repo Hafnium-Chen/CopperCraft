@@ -436,6 +436,20 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
     s.items.push(sch::Item { id: Id(901), origin: None, style: Default::default(), kind: sch::Kind::ParameterSet(sch::ParameterSet { at: pt(0, 0), angle: 0.0, name: String::new(), params: vec![], hidden: vec![], types: [("A".to_string(), sch::ParamType::Integer)].into() }) }.into());
     let text = sheet_text(&s).unwrap();
     assert_eq!((tag(&text), sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap()), ("ccsch 2".into(), text));
+
+    // 0.2.1 reads `ccsch 2`, and drops these from a part.
+    let edits: [&dyn Fn(&mut sch::Component); 3] = [
+        &|c| drop(c.attrs.channels.insert("12/40".into(), sch::ChannelPart { designator: "R7".into(), part: 1 })),
+        &|c| c.symbol.pins[0].no_connect = true,
+        &|c| c.symbol.pins[0].own_name = Some("PA0".into()),
+    ];
+    for (k, edit) in edits.iter().enumerate() {
+        let mut s = sheet.clone();
+        let c = s.items.iter_mut().find_map(|i| match &mut i.kind { sch::Kind::Component(c) if !c.symbol.pins.is_empty() => Some(c), _ => None }).unwrap();
+        edit(c);
+        let text = sheet_text(&s).unwrap();
+        assert_eq!((tag(&text), sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap()), ("ccsch 3".into(), text), "part {k}");
+    }
 }
 
 #[test]
