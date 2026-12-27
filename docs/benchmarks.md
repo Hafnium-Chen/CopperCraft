@@ -110,6 +110,19 @@ Edit scripts on the synthetic schematic (60 ports and 240 resistors a sheet, one
 
 Each table's first row includes a cold start.
 
+## Repour and Gerbers
+
+Repouring every pour, then writing the Gerbers, on the same M1 Max with a release build. The times
+are the pour and Gerber calls alone, without starting the program or opening the project. The Mac
+was also doing other work, so the repour is given as the range over several runs.
+
+| design | repour before s | repour after s | Gerbers before s | Gerbers after s |
+|---|---|---|---|---|
+| AFC v4 DUNE | 22.8 | 2.5 to 4.1 | 1.6 to 2.3 | 0.25 |
+| LimeSDR-QPCIe | 8.8 | 0.8 to 1.1 | 0.96 | 0.08 |
+
+The Gerber files are the same byte for byte, apart from their dates.
+
 ## Schematic editing
 
 `scripts/bench/sch_bench.py` picks each converted project's busiest sheet and runs compile, ERC,
