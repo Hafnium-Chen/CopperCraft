@@ -47,7 +47,7 @@ mod missing;
 mod removed;
 mod seen;
 mod whole;
-pub use kept::{Entry, Keeps, guess_known, kept_files, keeps, same_docs};
+pub use kept::{Entry, Keeps, guess_known, kept_files, keeps};
 pub use removed::{DocFile, Doomed, Left, Saved, Trash, doc_file, load_pictures, other_project, place, unlisted_by_save};
 pub use missing::missing_pictures;
 pub use seen::{Known, Seen};

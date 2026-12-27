@@ -13,7 +13,7 @@ use coppercraft_engine_core::Waiting;
 use coppercraft_parts::Part;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
-use coppercraft_model::file::{Entry, Known, Seen, locate, same_docs};
+use coppercraft_model::file::{Entry, Known, Seen, locate};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -225,7 +225,7 @@ fn noted(dir: &Path) -> Option<Known> {
 pub fn known(project: &coppercraft_model::Project, path: &Path, dir: &Path) -> Option<(BTreeSet<Entry>, Seen)> {
     let header = locate(path).ok()?;
     Some(match noted(dir) {
-        Some(known) => (same_docs(&header, known.docs.clone()), known.seen(&header)),
+        Some(known) => (known.docs.clone(), known.seen(&header)),
         None => coppercraft_model::file::guess_known(project, &header, &dir.join(PROJECT)),
     })
 }
@@ -237,6 +237,17 @@ fn outrun(path: &Path, dir: &Path, written: SystemTime) -> bool {
         Some((known, header)) => known.seen(&header).differs(),
         None => files_saved(path) >= written,
     }
+}
+
+/// The names of the files of the project at `path` that [`outrun`] the autosave in `dir`, sorted.
+pub fn newer_files(path: &Path, dir: &Path) -> Vec<String> {
+    let Some(written) = modified(&dir.join(PROJECT)) else { return vec![] };
+    let files = match noted(dir).zip(locate(path).ok()) {
+        Some((known, header)) => known.seen(&header).newer(&header),
+        None => coppercraft_model::file::own_files(path).into_iter().filter(|f| modified(f).is_some_and(|m| m >= written)).collect(),
+    };
+    let names: BTreeSet<_> = files.iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+    names.into_iter().collect()
 }
 
 /// The ids of the parts in `dir`'s `parts.json`.
@@ -458,8 +469,7 @@ pub struct Pending {
     /// them: it lacks that newer work, and a save after recovering it asks first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub older_than_files: bool,
-    /// The project's files that changed on disk since this autosave was written: a save after
-    /// recovering it asks about them first.
+    /// The names of those files, sorted: changed or added since.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub newer: Vec<String>,
 }
@@ -473,25 +483,6 @@ fn modified(p: &Path) -> Option<SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
-/// The names of the project's files that changed on disk since the autosave in `dir`: the files a
-/// save after recovering it asks about first.
-fn newer_files(path: &Path, dir: &Path) -> Vec<String> {
-    if !dir.join(PROJECT).exists() {
-        return vec![];
-    }
-    let Ok(header) = locate(path) else { return vec![] };
-    let mut files = match noted(dir) {
-        Some(known) => known.seen(&header).changed(),
-        None => {
-            let at = modified(&dir.join(PROJECT)).unwrap_or(SystemTime::UNIX_EPOCH);
-            coppercraft_model::file::own_files(path).into_iter().filter(|f| modified(f).is_some_and(|m| m >= at)).collect()
-        }
-    };
-    files.sort();
-    files.dedup();
-    files.iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
-}
-
 /// What `dir` holds to recover. `over`: the project's own files, which make the autosaved project
 /// stale when somebody saved them since (never the parts, which a project save does not write).
 fn pending_in(dir: &Path, over: Option<&Path>) -> Option<Pending> {
@@ -501,8 +492,7 @@ fn pending_in(dir: &Path, over: Option<&Path>) -> Option<Pending> {
     let parts = part_ids(dir);
     let parts_at = modified(&dir.join(PARTS)).filter(|_| !parts.is_empty());
     let saved = project.as_ref().map(|p| p.1).max(parts_at)?;
-    let newer = over.map_or_else(Vec::new, |path| newer_files(path, dir));
-    Some(Pending { autosave: project.map_or_else(|| dir.to_path_buf(), |p| p.0), saved_at: saved.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), parts, older_than_files: false, newer })
+    Some(Pending { autosave: project.map_or_else(|| dir.to_path_buf(), |p| p.0), saved_at: saved.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), parts, older_than_files: false, newer: vec![] })
 }
 
 /// When the files of the project at `path` were last saved.
@@ -513,7 +503,10 @@ fn files_saved(path: &Path) -> SystemTime {
 /// All that `dir`, an autosave folder of the project at `path`, holds, however old.
 fn whole(path: &Path, dir: &Path) -> Option<Pending> {
     let newer = pending_in(dir, Some(path)).is_some_and(|p| p.autosave.ends_with(PROJECT));
-    pending_in(dir, None).map(|p| Pending { older_than_files: !newer && p.autosave.ends_with(PROJECT), newer: newer_files(path, dir), ..p })
+    pending_in(dir, None).map(|p| {
+        let older = !newer && p.autosave.ends_with(PROJECT);
+        Pending { older_than_files: older, newer: if older { newer_files(path, dir) } else { vec![] }, ..p }
+    })
 }
 
 /// The autosaved project in `dir` when it is older than the files at `path` and has work they lack.
@@ -524,18 +517,16 @@ pub fn stale(path: &Path, dir: &Path) -> Option<Pending> {
 /// Whether the design in `autosave` is the one saved at `path`.
 fn in_files(path: &Path, autosave: &Path) -> bool {
     use coppercraft_model::file::open;
-    let (Ok(mut old), Ok(mut saved)) = (open(autosave), open(path)) else { return false };
+    let (Ok(mut old), Ok(saved)) = (open(autosave), open(path)) else { return false };
     // A save lists the project's own library; the rest is not design, or is read from the folder.
     if old.libraries.iter().all(|l| saved.libraries.contains(l)) {
         old.libraries.clone_from(&saved.libraries);
     }
     // The autosave says where the Altium files are, and a saved project may not.
     let dir = path.parent().unwrap_or(path);
+    let mut saved = saved;
     for p in [&mut old, &mut saved] {
         p.altium = p.altium.take().map(|l| l.shared_from(dir));
-        // Sheets and boards are matched by id, not position: a reorder alone is no lost work.
-        p.sheets.sort_by_key(|s| s.id);
-        p.boards.sort_by_key(|b| b.id);
     }
     (old.next_id, old.stamp, old.templates) = (saved.next_id, saved.stamp.clone(), saved.templates.clone());
     old == saved

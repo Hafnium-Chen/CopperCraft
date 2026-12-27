@@ -638,8 +638,8 @@ fn three_sheets(dir: &Path) -> (coppercraft_engine::Session, PathBuf) {
     (s, file)
 }
 
-/// What somebody else did to the files on disk while the autosave waited, and the files they left
-/// newer than it.
+/// What somebody else did to the files on disk while the autosave waited, and the files they
+/// changed or added.
 fn theirs(file: &Path, what: &str) -> Vec<String> {
     let dir = file.parent().unwrap();
     match what {
@@ -655,7 +655,7 @@ fn theirs(file: &Path, what: &str) -> Vec<String> {
             let header = std::fs::read_to_string(file).unwrap();
             assert!(header.contains("\"B.ccsch\""), "{header}");
             std::fs::write(file, header.replace("\"B.ccsch\"", "\"Beta.ccsch\"")).unwrap();
-            vec!["Board.ccprj".to_string()]
+            vec!["Beta.ccsch".to_string(), "Board.ccprj".to_string()]
         }
         "added" => {
             let mut b = coppercraft_engine::session();
@@ -665,7 +665,7 @@ fn theirs(file: &Path, what: &str) -> Vec<String> {
             b.project.sheets.insert(1, x);
             b.run("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "PART_X"})).unwrap();
             b.run("project.save", json!({})).unwrap();
-            vec!["Board.ccprj".to_string()]
+            vec!["Board.ccprj".to_string(), "X.ccsch".to_string()]
         }
         "removed" => {
             let mut b = coppercraft_engine::session();
@@ -698,8 +698,8 @@ fn listed_sheets(file: &Path) -> Vec<(u64, String)> {
     text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v.get("sheet").cloned()).filter_map(|s| Some((s["id"].as_u64()?, s["path"].as_str()?.to_string()))).collect()
 }
 
-/// #1191: recovering an autosave after sheets were renamed, added, removed or reordered on disk
-/// puts each back in its own file by id, and names the files newer than the autosave.
+/// #1191: recovering an autosave after sheets were renamed, moved, added, removed or reordered on
+/// disk puts each in its own file by id, and names the files newer than the autosave.
 #[test]
 fn a_recovery_matches_sheets_to_their_files_by_id() {
     for what in ["renamed", "moved", "added", "removed", "reversed"] {
@@ -719,7 +719,9 @@ fn a_recovery_matches_sheets_to_their_files_by_id() {
         assert_eq!(recovered["newer"], json!(newer), "{what}: {recovered}");
         let e = again.run("project.save", json!({})).unwrap_err().to_string();
         assert!(newer.iter().any(|f| e.contains(f)), "{what}: {e}");
+        let beta = std::fs::read(file.with_file_name("Beta.ccsch")).ok();
         again.run("project.save", json!({"overwrite": true})).unwrap();
+        assert_eq!(std::fs::read(file.with_file_name("Beta.ccsch")).ok(), beta, "{what}: a file never read stays");
 
         let listed = listed_sheets(&file);
         let mut seen = std::collections::BTreeSet::new();
@@ -739,11 +741,13 @@ fn a_recovery_matches_sheets_to_their_files_by_id() {
             }
         };
         check(ids[0], &["PART_A"], &["PART_B", "PART_B2", "PART_C", "PART_X"]);
-        let expected = ["PART_B", "PART_B2"];
-        check(ids[1], &expected, &["PART_A", "PART_C", "PART_X"]);
+        // A sheet in a file never read counts as theirs, whatever its id: ours goes beside it with a new one.
+        let b = again.project.sheets[1].id.0;
+        assert_eq!(b == ids[1], what != "moved", "{what}: {listed:?}");
+        check(b, &["PART_B", "PART_B2"], &["PART_A", "PART_C", "PART_X"]);
         check(ids[2], &["PART_C"], &["PART_A", "PART_B", "PART_B2", "PART_X"]);
         for (id, path) in &listed {
-            if ![ids[0], ids[1], ids[2]].contains(id) {
+            if ![ids[0], b, ids[1], ids[2]].contains(id) {
                 let text = std::fs::read_to_string(file.parent().unwrap().join(path)).unwrap();
                 let (own, parts) = sheet_parts(&text);
                 assert_eq!(own, *id, "{what}: {path} holds sheet {own}");

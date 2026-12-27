@@ -396,6 +396,63 @@ fn recovering_keeps_what_was_saved_meanwhile() {
     }
 }
 
+/// #1191: the crashed session knew Mine, which somebody else took out before adding a sheet and a
+/// board of their own that got the same ids. Theirs are not the known ones moved to another file.
+#[test]
+fn recovering_keeps_what_got_a_known_id() {
+    let dir = temp("recover-known-id");
+    let (mut a, mut b, file) = two(&dir);
+    add(&mut a, "Mine");
+    run(&mut a, "project.save", json!({}));
+    let ids = ids_of(&a);
+    part(&mut a, 1, "R2");
+    crash(a);
+    later();
+    let mut c = open(&file);
+    run(&mut c, "sch.sheet.remove", json!({"sheet": "Mine"}));
+    run(&mut c, "pcb.board.remove", json!({"board": "Mine"}));
+    run(&mut c, "project.save", json!({}));
+    add(&mut b, "Theirs");
+    part(&mut b, 1, "R1");
+    assert_eq!(ids_of(&b), ids, "the case under test: the ids are used again");
+    run(&mut b, "project.save", json!({"overwrite": true}));
+    let mut c = open(&file);
+    assert_eq!(run(&mut c, "project.recover", json!({}))["newer"], json!(["Theirs.ccpcb", "Theirs.ccsch", "p.ccprj"]));
+    save_recovered(&mut c, &[dir.join("Theirs.ccsch"), dir.join("Theirs.ccpcb")]);
+    let mut got = sheets(&open(&file));
+    got.sort();
+    assert_eq!(got, [of("Main", &[]), of("Mine", &["R2"]), of("Theirs", &["R1"])]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1191: an unsaved change of the sheets' order is work the files lack.
+#[test]
+fn an_unsaved_order_is_offered_with_the_files_saved_since() {
+    for old in [false, true] {
+        let dir = temp("recover-order");
+        let (mut a, mut b, file) = two_sheets(&dir);
+        a.project.sheets.reverse();
+        a.dirty = true;
+        let autosave = crash(a);
+        if old {
+            as_0_2_0(&autosave);
+        }
+        later();
+        // Saved with nothing new in it.
+        run(&mut b, "project.save", json!({}));
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text + "\n").unwrap();
+        let mut c = coppercraft_engine::session();
+        let opened = run(&mut c, "project.open", json!({"path": file}));
+        assert_eq!(opened["recovery"]["older_than_files"], json!(true), "0.2.0: {old}: {opened}");
+        let newer = opened["recovery"]["newer"].clone();
+        assert!(newer.as_array().unwrap().contains(&json!("p.ccprj")), "{newer}");
+        assert_eq!(run(&mut c, "project.recover", json!({}))["newer"], newer);
+        assert_eq!(sheets(&c).iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["Two", "Main"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// The same name and the same id: only the record, or the time it was saved, tells them apart.
 #[test]
 fn recovering_keeps_both_of_one_name() {

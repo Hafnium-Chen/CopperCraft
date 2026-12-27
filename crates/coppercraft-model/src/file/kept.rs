@@ -123,15 +123,8 @@ fn shared_with(project: &Project, header: &Path, at: Option<SystemTime>) -> BTre
     super::read_previous(header).order.into_iter().filter(|e| had(e) == Some(true)).collect()
 }
 
-/// `known` with each document it lists at the file the `.ccprj` at `header` now gives its id: a
-/// sheet or board keeps its id when its file is renamed or moved, and a save writes it there.
-pub fn same_docs(header: &Path, known: BTreeSet<Entry>) -> BTreeSet<Entry> {
-    let order = super::read_previous(header).order;
-    known.into_iter().map(|k| order.iter().find(|e| e.id == k.id && e.sheet == k.sheet).cloned().unwrap_or(k)).collect()
-}
-
 /// What the session that autosaved `project` to `autosave` knew of the project at `header`, when
-/// it left no word of that: its documents there, and the files, of which those saved since changed.
+/// it left no word of that: its documents there, and the files, which it cannot be sure of.
 pub fn guess_known(project: &Project, header: &Path, autosave: &Path) -> (BTreeSet<Entry>, Seen) {
     let at = autosave.metadata().and_then(|m| m.modified()).ok();
     let (docs, dir) = (shared_with(project, header, at), dir_of(header));
