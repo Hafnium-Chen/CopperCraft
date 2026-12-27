@@ -419,6 +419,18 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         assert_eq!(board_text(&parse_board(&text, "b").unwrap()).unwrap(), text, "board {k}");
     }
 
+    // 0.2.0 reads `ccpcb 2`, and drops these from a polygon.
+    let pour = |settings| pcb::Item { id: Id(900), origin: None, net: None, kind: pcb::Kind::Pour(pcb::Pour { name: "P".into(), layer: pcb::Layer::Copper(0), outline: vec![], net: None, order: 0, remove_islands: true, settings, fill: Default::default(), poured: 0 }) };
+    let own = pcb::PourSettings::default();
+    for (k, (settings, want)) in [(own, "ccpcb 1"), (pcb::PourSettings { min_island: Some(1), ..own }, "ccpcb 3"), (pcb::PourSettings { remove_dead: true, ..own }, "ccpcb 3")].into_iter().enumerate() {
+        for shelved in [false, true] {
+            let mut b = board.clone();
+            if shelved { b.shelved.push(pour(settings).into()) } else { b.items.push(pour(settings).into()) }
+            let text = board_text(&b).unwrap();
+            assert_eq!((tag(&text).as_str(), board_text(&parse_board(&text, "b").unwrap()).unwrap()), (want, text.clone()), "pour {k}, shelved {shelved}");
+        }
+    }
+
     let mut s = sheet.clone();
     s.items.push(sch::Item { id: Id(901), origin: None, style: Default::default(), kind: sch::Kind::ParameterSet(sch::ParameterSet { at: pt(0, 0), angle: 0.0, name: String::new(), params: vec![], hidden: vec![], types: [("A".to_string(), sch::ParamType::Integer)].into() }) }.into());
     let text = sheet_text(&s).unwrap();
@@ -752,8 +764,8 @@ fn pad_and_polygon_classes_are_one_stable_line_each() {
     // A file written before the number changed still opens; one from a later version is refused.
     let old = parse_board(&text.replacen("ccpcb 2", "ccpcb 1", 1), "board.ccpcb").unwrap();
     assert_eq!(board_text(&old).unwrap(), text);
-    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 3", 1), "board.ccpcb").unwrap_err().to_string();
-    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 3`") && e.contains("`ccpcb 2`"), "{e}");
+    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 4", 1), "board.ccpcb").unwrap_err().to_string();
+    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 4`") && e.contains("`ccpcb 3`"), "{e}");
 }
 
 /// The pads of a class follow their parts, also when one designator starts another (`U1`, `U1-3`).

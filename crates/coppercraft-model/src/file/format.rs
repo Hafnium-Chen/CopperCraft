@@ -25,12 +25,18 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 /// `ccpcb 2`: solder mask on pads and vias, the chosen stackup, Altium's layer numbers, hidden
 /// layers, accepted violations, pad and polygon classes, mechanical layer pairs, what a keepout keeps out,
 /// what an import could not hold, and the scale and path of a 3D model.
+///
+/// `ccpcb 3`: a polygon's smallest piece of copper, and dead copper taken out of one without a net.
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
     let item = |i: &pcb::Item| match &i.kind {
         pcb::Kind::Pad(p) => !p.expansion.tented.is_none(),
         pcb::Kind::Via(v) => !v.mask.is_tented(),
         _ => false,
     };
+    let pour = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Pour(p) if p.settings.min_island.is_some() || p.settings.remove_dead);
+    if b.items.iter().chain(&b.shelved).any(|i| pour(i)) {
+        return BOARD_FORMAT;
+    }
     let body = |x: &pcb::Body| !x.file.is_empty() || x.placement.as_ref().is_some_and(|p| p.scaled());
     let newer = b.stackup.is_some()
         || !b.pad_classes.is_empty()
@@ -42,5 +48,5 @@ pub(super) fn of_board(b: &pcb::Board) -> &'static str {
         || b.stack.layers.iter().any(|l| l.altium.is_some())
         || b.items.iter().chain(&b.shelved).any(|i| item(i))
         || b.components.iter().any(|c| c.footprint.items.iter().any(item) || c.footprint.bodies.iter().any(body));
-    if newer { BOARD_FORMAT } else { "ccpcb 1" }
+    if newer { "ccpcb 2" } else { "ccpcb 1" }
 }

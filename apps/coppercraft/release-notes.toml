@@ -43,6 +43,12 @@ kind = "check"
 about = "This can happen when you open an older board, because the order in which polygons fill has changed. Nothing repours by itself: choose Repour All when you are ready, then run the design rule check."
 
 [[release.item]]
+title = "Update everyone who shares a project"
+topic = "Boards you have or import"
+kind = "check"
+about = "Version 0.2.0 cannot open a board saved by 0.2.1 when a polygon leaves out small pieces of copper, as in most boards imported from Altium. It says to update CopperCraft and changes nothing."
+
+[[release.item]]
 title = "On Linux, update once by hand"
 topic = "While you design"
 kind = "check"
