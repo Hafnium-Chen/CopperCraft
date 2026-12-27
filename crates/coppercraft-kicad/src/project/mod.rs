@@ -3,6 +3,7 @@
 
 mod board;
 mod dimension;
+mod drawing_sheet;
 mod footprint;
 mod graphic;
 mod layers;
@@ -137,6 +138,58 @@ fn top_sheets(dir: &Path, name: &str, settings: &Value) -> Vec<(PathBuf, String)
     out
 }
 
+/// Read the project's own drawing sheet, if it names one in the project folder, as a template every
+/// imported sheet uses.
+fn drawing_sheet(dir: &Path, settings: &Value, out: &mut Imported) {
+    let raw = settings["schematic"]["page_layout_descr_file"].as_str().unwrap_or("").trim();
+    if raw.is_empty() {
+        return;
+    }
+    let rest = raw.strip_prefix("${KIPRJMOD}").map(|r| r.trim_start_matches(['/', '\\'])).unwrap_or(raw);
+    let absolute = rest.starts_with('/') || rest.starts_with('\\') || rest.len() > 1 && rest.as_bytes()[1] == b':' && rest.as_bytes()[0].is_ascii_alphabetic();
+    let parent = rest.split(['/', '\\']).any(|part| part == "..");
+    if rest.is_empty() || raw.starts_with("kicad-embed://") || absolute || parent {
+        out.warnings.push(format!("the drawing sheet {raw} is not in the project folder, so the sheets keep CopperCraft's own"));
+        return;
+    }
+    let path = dir.join(rest.replace('\\', "/"));
+    let text = match read_if_there(&path) {
+        Ok(Some(text)) => text,
+        Ok(None) => {
+            out.warnings.push(format!("the drawing sheet {raw} is not there, so the sheets keep CopperCraft's own"));
+            return;
+        }
+        Err(e) => {
+            out.warnings.push(format!("{e}; the sheets keep CopperCraft's own"));
+            return;
+        }
+    };
+    let root = match crate::sexpr::parse(&text) {
+        Ok(root) if root.head() == Some("kicad_wks") => root,
+        Ok(_) => {
+            out.warnings.push(format!("the drawing sheet {raw} is not a KiCad drawing sheet, so the sheets keep CopperCraft's own"));
+            return;
+        }
+        Err(e) => {
+            out.warnings.push(format!("the drawing sheet {raw} is damaged: {e}; the sheets keep CopperCraft's own"));
+            return;
+        }
+    };
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let name = if stem.is_empty() { "Drawing Sheet".into() } else { stem };
+    let size = out.project.sheets.first().map(|s| s.size).filter(|p| p.x > 0 && p.y > 0);
+    let (template, notes) = match size {
+        Some(size) => drawing_sheet::read_on(&root, &name, size),
+        None => drawing_sheet::read(&root, &name),
+    };
+    let name = template.name.clone();
+    out.project.templates.push(template);
+    out.warnings.extend(notes);
+    for sheet in out.project.sheets.iter_mut() {
+        sheet.template = name.clone();
+    }
+}
+
 /// Open the KiCad project at `path` (a `.kicad_pro`, `.kicad_pcb` or `.kicad_sch`, or a folder with
 /// one project).
 pub fn import_project(path: &Path) -> Result<Imported, String> {
@@ -176,6 +229,7 @@ pub fn import_project(path: &Path) -> Result<Imported, String> {
     } else {
         schematic::import(&dir, &name, &sheets, &settings, &mut out)?;
     }
+    drawing_sheet(&dir, &settings, &mut out);
     out.dir = dir;
     Ok(out)
 }
