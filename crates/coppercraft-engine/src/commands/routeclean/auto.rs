@@ -25,11 +25,15 @@ pub(super) enum Cut {
 }
 
 impl Cut {
-    /// Add the next piece on to this one, if they are both straight and meet end to end.
+    /// Add the next piece on to this one, if they meet end to end.
     fn extend(&mut self, next: Cut) -> bool {
         match (self, next) {
             (Cut::Line(last), Cut::Line([a, b])) if last[1] == a => {
                 last[1] = b;
+                true
+            }
+            (Cut::Arc(last), Cut::Arc(next)) if last.centre == next.centre && last.radius == next.radius && last.end_angle() == next.start => {
+                last.sweep += next.sweep;
                 true
             }
             _ => false,
