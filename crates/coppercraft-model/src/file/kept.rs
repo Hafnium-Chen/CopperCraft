@@ -34,13 +34,30 @@ pub struct Keeps {
 
 impl Previous {
     /// Set apart the documents this session never had: they are not its own to write or drop.
-    pub(super) fn set_apart(&mut self, left: &Left, dir: &Path) {
-        let Some(known) = left.known(dir) else { return };
-        let there = |e: &&Entry| super::relative(&e.rel).is_ok_and(|r| dir.join(r).exists());
-        self.kept = self.order.iter().filter(|e| !known.contains(e)).filter(there).cloned().collect();
+    /// Returns a warning for each kept document whose file is not there.
+    pub(super) fn set_apart(&mut self, left: &Left, dir: &Path) -> Vec<String> {
+        let Some(known) = left.known(dir) else { return vec![] };
+        if self.absent {
+            // The list is missing or unreadable: the session's own entries stand for it.
+            self.order = known.iter().cloned().collect();
+            self.files = known.iter().map(|e| e.rel.clone()).collect();
+            let own = |sheet: bool| known.iter().rev().filter(|e| e.sheet == sheet).map(|e| (e.id, e.rel.clone())).collect();
+            (self.sheets, self.boards) = (own(true), own(false));
+            self.kept.clear();
+            return vec![];
+        }
+        let there = |e: &Entry| super::relative(&e.rel).is_ok_and(|r| dir.join(r).exists());
+        self.kept = self.order.iter().filter(|e| !known.contains(e)).cloned().collect();
+        let warnings = self
+            .kept
+            .iter()
+            .filter(|e| !there(*e))
+            .map(|e| format!("{} is in the project's list but its file is not there: it stays in the list. Fetch the file, or remove the document from the project", dir.join(&e.rel).display()))
+            .collect();
         // The first of two with one id, as `previous` has it.
         let own = |sheet: bool| self.order.iter().rev().filter(|e| e.sheet == sheet && known.contains(e)).map(|e| (e.id, e.rel.clone())).collect();
         (self.sheets, self.boards) = (own(true), own(false));
+        warnings
     }
 
     /// What goes with the documents set apart. One that cannot be read may show any of it.
