@@ -8,6 +8,7 @@ use super::notes::Notes;
 use super::own::Own;
 use super::pad::{Margins, margins};
 use super::schematic::CANNOT;
+use super::text::resolved;
 use super::unused::{Ends, Unused};
 use super::zone::Pours;
 use super::{Imported, Origins, outline, routing, stack};
@@ -17,7 +18,7 @@ use coppercraft_model::flip::Flip;
 use coppercraft_model::geom::{Coord, mm};
 use coppercraft_model::pcb::{Board, Edge, Item, KeepOutKinds, Sides, Union};
 use coppercraft_model::variant::{PartRef, StoredVariant};
-use coppercraft_model::{Id, Origin, Project};
+use coppercraft_model::{Id, Origin, Param, Project};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -119,12 +120,14 @@ struct Read {
     not_fitted: Vec<String>,
     /// By designator: each variant name of its footprint and the dnp it gives.
     variants: BTreeMap<String, BTreeMap<String, Option<bool>>>,
+    /// The fields that variants change: the variant, the designator and the field.
+    fields: Vec<(String, String, Param)>,
     ends: Ends,
 }
 
 impl Cx<'_> {
     fn read(&mut self, root: &Node) -> Read {
-        let mut out = Read { parts: vec![], part_edges: vec![], edges: vec![], not_fitted: vec![], variants: BTreeMap::new(), ends: Ends::new() };
+        let mut out = Read { parts: vec![], part_edges: vec![], edges: vec![], not_fitted: vec![], variants: BTreeMap::new(), fields: vec![], ends: Ends::new() };
         let frame = Frame { place: Default::default(), flip: self.flip, part: false };
         let Node::List(children) = root else { return out };
         let mut uuids: HashSet<&str> = HashSet::new();
@@ -157,6 +160,17 @@ impl Cx<'_> {
                         let given = out.variants.entry(designator.clone()).or_default().entry(name.into()).or_insert(None);
                         if dnp.is_some() {
                             *given = dnp;
+                        }
+                        for f in v.find_all("field") {
+                            let (field, value) = (child_text(f, "name").unwrap_or(""), child_text(f, "value").unwrap_or(""));
+                            if ["Footprint", "Reference"].iter().any(|n| field.eq_ignore_ascii_case(n)) {
+                                self.notes.note(&format!("a variant changes the {field}, which it cannot here"), &designator);
+                            } else if !field.is_empty() && !designator.is_empty() {
+                                let own = |v: &str| p.component.params.iter().find(|q| q.name.eq_ignore_ascii_case(v)).map(|q| q.value.clone());
+                                let get = |v: &str| if v == "REFERENCE" { Some(designator.clone()) } else { own(v).or_else(|| self.vars.get(v).cloned()) };
+                                let value = resolved(value, get, &mut self.notes, &designator);
+                                out.fields.push((name.into(), designator.clone(), Param { name: field.into(), value }));
+                            }
                         }
                     }
                     for (word, text) in CANNOT {
@@ -335,7 +349,8 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
             let given = read.variants.get(*d).and_then(|m| m.get(&name)).copied().flatten();
             given.unwrap_or_else(|| off.contains(*d))
         }).cloned().collect();
-        named.push(StoredVariant { name, not_fitted: gone.into_iter().map(PartRef::Legacy).collect(), overrides: vec![], active: false });
+        let overrides = read.fields.iter().filter(|f| f.0 == name).map(|(_, d, p)| (PartRef::Legacy(d.clone()), p.clone())).collect();
+        named.push(StoredVariant { name, not_fitted: gone.into_iter().map(PartRef::Legacy).collect(), overrides, active: false });
     }
     if !off.is_empty() {
         out.info.push(format!("{} parts marked Do not populate are not fitted in the variant {VARIANT}", off.len()));

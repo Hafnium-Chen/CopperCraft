@@ -665,8 +665,7 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
     let fields: HashMap<(usize, Id), Vars> = out.project.sheets.iter().enumerate().flat_map(|(file, sheet)| {
         sheet.items.iter().filter_map(move |item| {
             let Kind::Component(c) = &item.kind else { return None };
-            let mut vars: Vars = c.params.iter().map(|p| (p.name.to_uppercase(), p.value.clone())).collect();
-            vars.insert("REFERENCE".into(), c.designator.clone());
+            let vars: Vars = c.params.iter().map(|p| (p.name.to_uppercase(), p.value.clone())).collect();
             Some(((file, item.id), vars))
         })
     }).collect();
@@ -675,7 +674,7 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
     for (file, parts) in placed.iter().enumerate() {
         let uses: Vec<&Use> = tree.uses.iter().filter(|u| u.file == file).collect();
         for p in parts.iter().filter(|p| !p.drawing) {
-            for (u, unit) in uses.iter().zip(&p.units) {
+            for (nth, (u, unit)) in uses.iter().zip(&p.units).enumerate() {
                 let designator = unit.designator.as_str();
                 if !designator.is_empty() {
                     *occurrences.entry((unit.designator.clone(), unit.part)).or_default() += 1;
@@ -690,14 +689,25 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
                 for v in &unit.variants {
                     let Some(name) = child_text(v, "name").filter(|n| !n.is_empty()) else { continue };
                     let Some(Changes { values, .. }) = changes.get_mut(name) else { continue };
+                    // The part as it is in this use of its sheet and in this variant.
+                    let mut own = fields.get(&(file, p.id)).cloned().unwrap_or_default();
+                    own.insert("REFERENCE".into(), unit.designator.clone());
+                    let changed = |f: &Node| Some((child_text(f, "name")?.to_uppercase(), child_text(f, "value")?.to_string()));
+                    let new: Vars = v.find_all("field").filter_map(changed).filter(|(k, _)| k != "REFERENCE").collect();
+                    let sheet = texts[file].each.get(nth).unwrap_or(&texts[file].fixed);
                     for f in v.find_all("field") {
                         let field = child_text(f, "name").unwrap_or("");
                         let value = child_text(f, "value").unwrap_or("");
                         if ["Footprint", "Reference"].iter().any(|n| field.eq_ignore_ascii_case(n)) {
                             told(&mut notes, &mut seen, &format!("a variant changes the {field}, which it cannot here"), designator);
                         } else if !field.is_empty() {
-                            let empty = Vars::new();
-                            let value = resolve_vars(fields.get(&(file, p.id)).unwrap_or(&empty), &texts[file].fixed, value, &mut notes, designator);
+                            let this = field.to_uppercase();
+                            // A field that names itself has what it was before.
+                            let get = |v: &str| {
+                                let v = v.to_uppercase();
+                                new.get(&v).filter(|_| v != this).or_else(|| own.get(&v)).cloned()
+                            };
+                            let value = resolved(value, |v| get(v).or_else(|| sheet.get(v).cloned()), &mut notes, designator);
                             values.insert((unit.designator.clone(), field.to_ascii_lowercase()), Param { name: field.into(), value });
                         }
                     }
@@ -740,9 +750,14 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
     }
     let refs = |list: &BTreeSet<String>| list.iter().cloned().map(PartRef::Legacy).collect::<Vec<_>>();
     let known: BTreeSet<&str> = occurrences.keys().map(|(d, _)| d.as_str()).collect();
+    // What only the footprints say is left out: it is so in every variant.
     let board_only: BTreeSet<String> = out.project.variants.iter().find(|v| v.name == VARIANT)
-        .map(|v| v.not_fitted.iter().map(|r| r.was().to_string()).filter(|d| !known.contains(d.as_str())).collect())
+        .map(|v| v.not_fitted.iter().map(|r| r.was().to_string()).filter(|d| !off.contains(d)).collect())
         .unwrap_or_default();
+    // The fields of a part come from its symbol, when it has one.
+    for v in &mut out.project.variants {
+        v.overrides.retain(|(r, _)| !known.contains(r.was()));
+    }
     if !off.is_empty() {
         match out.project.variants.iter_mut().find(|v| v.name == VARIANT) {
             Some(v) => {
@@ -760,6 +775,8 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
         let overrides: Vec<(PartRef, Param)> = values.into_iter().map(|((d, _), p)| (PartRef::Legacy(d), p)).collect();
         match out.project.variants.iter_mut().find(|v| v.name == name) {
             Some(v) => {
+                // A part this variant fits on the schematic is fitted, though its footprint is not updated.
+                v.not_fitted.retain(|r| !off.contains(r.was()) || gone.contains(r.was()));
                 let more: Vec<PartRef> = refs(&gone).into_iter().filter(|r| !v.not_fitted.contains(r)).collect();
                 v.not_fitted.extend(more);
                 v.overrides.extend(overrides);

@@ -414,6 +414,26 @@ mod tests {
     }
 
     #[test]
+    fn a_variant_field_is_filled_in_for_each_use_of_a_sheet() {
+        let root = "00000000-0000-4000-8000-000000000017";
+        let (sa, sb) = ("00000000-0000-4000-8000-000000000018", "00000000-0000-4000-8000-000000000019");
+        let (rp, a, b) = (format!("/{root}"), format!("/{root}/{sa}"), format!("/{root}/{sb}"));
+        let top = page(root, &[
+            sheet(sa, "SA", "ch.kicad_sch", 30.0, 20.0, false, true, &sheet_inst(&rp, "2", "")),
+            sheet(sb, "SB", "ch.kicad_sch", 30.0, 30.0, false, true, &sheet_inst(&rp, "3", "")),
+        ].concat());
+        let v = var("V", None, &[("Value", "${REFERENCE} ${SHEETNAME} ${MPN}"), ("MPN", "M2")]);
+        let ch = page("00000000-0000-4000-8000-00000000001a", &part("c1", "R", 1, 10.0, 10.0, false, true, "10k", &instances(&format!("{} {}", inst(&a, "R10", 1, &v), inst(&b, "R20", 1, &v)))));
+        let dir = scratch("each-use", &[("Demo.kicad_sch", &top), ("ch.kicad_sch", &ch), ("Demo.kicad_pro", "{}")]);
+        let mut s = crate::session();
+        s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pro")})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let v = s.project.variants.iter().find(|v| v.name == "V").unwrap();
+        let values: Vec<(&str, &str)> = v.overrides.iter().filter(|(_, p)| p.name == "Value").map(|(r, p)| (r.was(), p.value.as_str())).collect();
+        assert_eq!(values, [("R10", "R10 SA M2"), ("R20", "R20 SB M2")]);
+    }
+
+    #[test]
     fn a_do_not_populate_part_with_a_shared_designator_is_fitted_and_told() {
         let root = "00000000-0000-4000-8000-000000000015";
         let rp = format!("/{root}");
@@ -432,7 +452,7 @@ mod tests {
     #[test]
     fn footprint_variants_leave_out_parts() {
         let board = board_of(&[
-            footprint("H1", "smd", ""),
+            footprint("H1", "smd", &var("V", None, &[("Value", "9k"), ("Footprint", "X")])),
             footprint("H2", "smd", &var("V", Some(true), &[])),
             footprint("R6", "smd dnp", ""),
             footprint("R7", "smd dnp", "(variant (name \"V\") (dnp no) (in_bom no))"),
@@ -444,6 +464,7 @@ mod tests {
         let v = s.project.variants.iter().find(|v| v.name == "V").unwrap();
         let off: Vec<&str> = v.not_fitted.iter().map(|r| r.was()).collect();
         assert_eq!(off, ["H2", "R6"]);
+        assert_eq!(v.overrides.iter().map(|(r, p)| (r.was(), p.name.as_str(), p.value.as_str())).collect::<Vec<_>>(), [("H1", "Value", "9k")]);
         let warnings: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
         assert!(warnings.iter().any(|w| w.contains("R7") && w.contains("bill of materials")), "{warnings:?}");
     }
@@ -453,13 +474,15 @@ mod tests {
         let root = "00000000-0000-4000-8000-000000000016";
         let rp = format!("/{root}");
         let top = page(root, &part("p1", "R", 1, 10.0, 10.0, false, true, "1k", &instances(&inst(&rp, "R1", 1, ""))));
-        let board = board_of(&footprint("H9", "smd dnp", ""));
+        // The symbol of R1 is fitted and its footprint is not, in every variant; the schematic has its fields.
+        let board = board_of(&[footprint("H9", "smd dnp", ""), footprint("R1", "smd dnp", &var("W", None, &[("Value", "9k")]))].concat());
         let dir = scratch("board-only", &[("Demo.kicad_sch", &top), ("Demo.kicad_pcb", &board), ("Demo.kicad_pro", r#"{"schematic": {"variants": [{"name": "W"}]}}"#)]);
         let mut s = crate::session();
         s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pro")})).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let w = s.project.variants.iter().find(|v| v.name == "W").unwrap();
-        assert_eq!(w.not_fitted.iter().map(|r| r.was()).collect::<Vec<_>>(), ["H9"]);
+        assert_eq!(w.not_fitted.iter().map(|r| r.was()).collect::<Vec<_>>(), ["H9", "R1"]);
+        assert!(w.overrides.is_empty(), "{:?}", w.overrides);
     }
 
     #[test]
