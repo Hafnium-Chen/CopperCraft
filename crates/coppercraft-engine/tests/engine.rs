@@ -34,6 +34,7 @@ mod dot_text;
 mod drag_needed;
 mod drag_pair_bumps;
 mod drag_pair_rules;
+mod drag_round_corners;
 mod drawing;
 mod drc_report;
 mod edit_builtin_footprint;
