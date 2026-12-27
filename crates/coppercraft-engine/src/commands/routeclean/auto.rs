@@ -234,13 +234,11 @@ pub(super) fn cut_left(edges: &[(u64, [usize; 2], Option<[Point; 2]>)], gone: &[
     let mut whole = BTreeSet::new();
     for (e, x) in edges.iter().zip(gone) {
         let Some((id, cut)) = pieces.get(&e.0) else { continue };
+        let left = cuts.entry(*id).or_default();
         if *x {
             whole.insert(*id);
-        } else {
-            let left = cuts.entry(*id).or_default();
-            if !left.last_mut().is_some_and(|last| last.extend(*cut)) {
-                left.push(*cut);
-            }
+        } else if !left.last_mut().is_some_and(|last| last.extend(*cut)) {
+            left.push(*cut);
         }
     }
     let empty = cuts.iter().filter(|c| c.1.is_empty()).map(|c| *c.0).collect();
