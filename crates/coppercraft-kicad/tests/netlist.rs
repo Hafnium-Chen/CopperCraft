@@ -21,18 +21,42 @@ fn differences(cli: &Path, project: &Project, tag: &str) -> Option<String> {
         .map(|n| n.pins.iter().map(|p| format!("{}.{}", p.designator, p.pin)).collect::<BTreeSet<_>>())
         .filter(|g| g.len() > 1)
         .collect();
-    let theirs: Groups = netlist(cli, &files.root_sheet, &dir.join("demo.net"))
+    let theirs = netlist(cli, &files.root_sheet, &dir.join("demo.net"));
+    let renamed = other_names(project, &theirs);
+    let theirs: Groups = theirs
         .iter()
         .map(|(_, pins)| pins.iter().filter(|(r, _)| !r.starts_with('#')).map(|(r, p)| format!("{r}.{p}")).collect::<BTreeSet<_>>())
         .filter(|g| g.len() > 1)
         .collect();
     std::fs::remove_dir_all(&dir).ok();
     if ours == theirs {
+        if !renamed.is_empty() {
+            return Some(format!("{tag}\n  the same nets, but other names: {}\n", renamed.join(", ")));
+        }
         let false_alarm = files.warnings.iter().find(|w| ["signal harness", "KiCad joins", "hidden pins joined"].iter().any(|k| w.contains(k)));
         return false_alarm.map(|w| format!("{tag}\n  the same nets, but warned: {w}\n"));
     }
     let only = |a: &Groups, b: &Groups| a.difference(b).map(|g| format!("{g:?}")).collect::<Vec<_>>().join(" ");
     Some(format!("{tag}\n  only ours:  {}\n  only KiCad: {}\n", only(&ours, &theirs), only(&theirs, &ours)))
+}
+
+/// The nets with only one drawn name that KiCad calls something else, where names reach every sheet. The
+/// board, the net classes and the design rules all use our name.
+fn other_names(project: &Project, theirs: &[(String, Vec<(String, String)>)]) -> Vec<String> {
+    if coppercraft_connect::hierarchical(project) {
+        return vec![];
+    }
+    let drawn: BTreeSet<&str> = (project.sheets.iter().flat_map(|s| &s.items))
+        .filter_map(|i| match &i.kind { Kind::NetLabel(l) => Some(l.text.as_str()), Kind::Port(p) => Some(&p.name), Kind::PowerPort(p) => Some(&p.net), _ => None })
+        .collect();
+    let named = |r: &str, pin: &str| theirs.iter().find(|n| n.1.iter().any(|p| p.0 == r && p.1 == pin)).map_or("none", |n| &n.0);
+    let ours = coppercraft_connect::netlist(project);
+    let more = |n: &str| ours.warnings.iter().any(|w| w.starts_with(&format!("net {n} also named")));
+    ours.nets.iter().filter(|n| drawn.contains(n.name.as_str()) && !more(&n.name)).filter_map(|n| {
+        let p = n.pins.first()?;
+        let name = named(&p.designator, &p.pin);
+        (name != n.name).then(|| format!("{} is {name}", n.name))
+    }).collect()
 }
 
 struct Draw(Sheet);

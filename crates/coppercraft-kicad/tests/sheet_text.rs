@@ -1,0 +1,163 @@
+//! Text on the exported schematic is where our own sheet has it, and clear of the wires.
+
+mod common;
+use common::*;
+use coppercraft_kicad::sexpr::{self, Node};
+use coppercraft_model::geom::{Placement, Rect, mm, pt};
+use coppercraft_model::sch::{self, Kind, Sheet, component_labels_in, label_rect};
+use coppercraft_model::{Id, Project};
+use std::path::{Path, PathBuf};
+
+const HEIGHT: f64 = 210.0;
+
+fn one_sheet(items: Vec<sch::Item>) -> Project {
+    let mut p = Project::new("demo");
+    let items = items.into_iter().map(Into::into).collect();
+    p.sheets = vec![Sheet { id: Id(1), name: "A".into(), size: pt(mm(297.0), mm(HEIGHT)), items, ..Default::default() }.into()];
+    p
+}
+
+fn write(p: &Project, tag: &str) -> (PathBuf, Node) {
+    let dir = temp_dir(tag);
+    let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
+    let text = std::fs::read_to_string(&files.root_sheet).unwrap();
+    (dir, sexpr::parse(&text).unwrap())
+}
+
+/// The box of the text `name` in KiCad's drawing of the sheet, in our coordinates.
+fn drawn(svg: &str, name: &str) -> Option<Rect> {
+    let from = svg.split_once(&format!("<desc>{name}</desc>"))?.1;
+    let group = &from[..from.find("</g>")?];
+    let mut r = Rect::EMPTY;
+    for path in group.split(" d=\"").skip(1) {
+        let numbers: Vec<f64> = path[..path.find('"')?].split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).filter_map(|n| n.parse().ok()).collect();
+        numbers.chunks_exact(2).for_each(|p| r.add(pt(mm(p[0]), mm(HEIGHT - p[1]))));
+    }
+    (!r.is_empty()).then_some(r)
+}
+
+fn svg(cli: &Path, dir: &Path) -> String {
+    let o = run(cli, &["sch", "export", "svg", "-e", "-o", dir.to_str().unwrap(), dir.join("demo.kicad_sch").to_str().unwrap()]);
+    assert!(o.status.success(), "{}", out_text(&o));
+    std::fs::read_to_string(dir.join("demo.svg")).unwrap()
+}
+
+/// Parts at every rotation, mirrored or not, a small one and a chip-like one with text at its corner.
+fn turned() -> Project {
+    let mut items = vec![];
+    for k in 0..16u64 {
+        let at = pt(mm(30.0 + 30.0 * (k % 8) as f64), mm(150.0 - 50.0 * (k / 8) as f64));
+        let mut c = resistor(&format!("R{}", 10 + k), &format!("V{}", 10 + k), at, &format!("u{k}"));
+        c.placement = Placement { at, rotation: 90.0 * (k % 4) as f64, mirror: k % 8 >= 4 };
+        if k >= 8 {
+            // Text set by hand in the symbol's own frame, by its corners.
+            let text = |name: &str, x: f64, y: f64, angle: f64, justify| coppercraft_model::params::ParamText { name: name.into(), at: pt(mm(x), mm(y)), angle, justify, size: 0, show_name: false };
+            c.shown = Some(vec![text("Designator", -2.0, 3.0, 0.0, sch::Justify::BottomLeft), text("Comment", 4.0, -3.0, 90.0, sch::Justify::TopRight)]);
+        }
+        items.push(item(k + 1, Kind::Component(c)));
+    }
+    one_sheet(items)
+}
+
+#[test]
+fn kicad_shows_part_text_where_our_sheet_does_at_every_turn() {
+    let Some(cli) = kicad_cli() else {
+        eprintln!("kicad-cli not found, skipping");
+        return;
+    };
+    let p = turned();
+    let (dir, _) = write(&p, "turned");
+    let svg = svg(&cli, &dir);
+    std::fs::remove_dir_all(&dir).ok();
+    let mut wrong = String::new();
+    for i in &p.sheets[0].items {
+        let Kind::Component(c) = &i.kind else { continue };
+        let (name, value) = component_labels_in(&p.sheets[0], c);
+        for l in [name, value.unwrap()] {
+            let Some(theirs) = drawn(&svg, &l.text) else {
+                wrong += &format!("{} is not drawn\n", l.text);
+                continue;
+            };
+            let ours = label_rect(&l);
+            // Their letters are a little larger than ours, so the box is ours but for that.
+            let off = [ours.min - theirs.min, ours.max - theirs.max].into_iter().flat_map(|d| [d.x.abs(), d.y.abs()]).max().unwrap();
+            if off > mm(1.0) || (ours.width() > ours.height()) != (theirs.width() > theirs.height()) {
+                wrong += &format!("{} at {} mirror {}: ours {ours:?}, KiCad's {theirs:?}\n", l.text, c.placement.rotation, c.placement.mirror);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// The (kind, x, y, angle, justify) of the labels called `name`, our Y up.
+fn labels(sheet: &Node, name: &str) -> Vec<(&'static str, f64, f64, f64, String)> {
+    ["label", "global_label"].into_iter().flat_map(|kind| {
+        sheet.find_all(kind).filter(|n| n.arg(0) == Some(name)).map(move |n| {
+            let at: Vec<f64> = (0..3).map(|k| n.find("at").unwrap().arg(k).unwrap().parse().unwrap()).collect();
+            let justify = n.find("effects").and_then(|e| e.find("justify")).map(|j| (0..2).filter_map(|k| j.arg(k)).collect::<Vec<_>>().join(" "));
+            (kind, at[0], HEIGHT - at[1], at[2], justify.unwrap_or_default())
+        })
+    }).collect()
+}
+
+#[test]
+fn one_label_of_a_name_is_global_and_its_box_is_off_the_wire() {
+    let at = |x: f64, y: f64| pt(mm(x), mm(y));
+    let two = |id: u64, y: f64| [item(id, Kind::Component(resistor(&format!("R{id}"), "1k", at(50.0, y), ""))), item(id + 1, Kind::Component(resistor(&format!("R{}", id + 1), "1k", at(100.0, y), "")))];
+    let mut items = vec![];
+    // BUSY: on the middle of a wire between two parts, and at the free end of another wire.
+    items.extend(two(1, 150.0));
+    items.extend([wire(3, at(55.08, 150.0), at(94.92, 150.0)), label(4, at(65.0, 150.0), "BUSY")]);
+    items.extend([wire(5, at(105.08, 150.0), at(120.0, 150.0)), label(6, at(110.0, 150.0), "BUSY")]);
+    // ALONE: only on the middle of a wire with a part at each end.
+    items.extend(two(11, 120.0));
+    items.extend([wire(13, at(55.08, 120.0), at(94.92, 120.0)), label(14, at(65.0, 120.0), "ALONE")]);
+    // UP: on the middle of an upright wire, where the box is clear of it as it stands.
+    items.extend([wire(21, at(150.0, 100.0), at(150.0, 130.0)), label(22, at(150.0, 115.0), "UP")]);
+    // VIN: a power port of the name is on the sheet, so no box is needed.
+    items.push(item(31, Kind::PowerPort(sch::PowerPort { at: at(94.92, 90.0), net: "VIN".into(), show_net: true, angle: 90.0, ..Default::default() })));
+    items.extend(two(32, 90.0));
+    items.extend([wire(34, at(55.08, 90.0), at(80.0, 90.0)), label(35, at(65.0, 90.0), "VIN")]);
+    // TWO and NAMES on one net: both stay global.
+    items.extend([wire(41, at(200.0, 100.0), at(230.0, 100.0)), label(42, at(200.0, 100.0), "TWO"), label(43, at(230.0, 100.0), "NAMES")]);
+    // ROW1 is one pitch above ROW2: its box has room only above ROW2's box, not above its plain text.
+    for (id, x, y) in [(51, 200.0, 60.0), (54, 240.0, 60.0), (57, 240.0, 57.46), (60, 200.0, 57.46)] {
+        items.extend([wire(id, at(x, y), at(x + 15.0, y)), label(id + 1, at(x + 15.0, y), if y == 60.0 { "ROW1" } else { "ROW2" })]);
+    }
+    let (dir, sheet) = write(&one_sheet(items), "one-global");
+    std::fs::remove_dir_all(dir).ok();
+    let found = |name| labels(&sheet, name).into_iter().map(|(k, x, y, a, j)| (k, x.round(), y.round(), a, j)).collect::<Vec<_>>();
+    assert_eq!(found("BUSY"), [("label", 65.0, 150.0, 0.0, "left bottom".into()), ("global_label", 120.0, 150.0, 0.0, "left".to_string())]);
+    assert_eq!(found("ALONE"), [("global_label", 65.0, 120.0, 90.0, "left".to_string())]);
+    assert_eq!(found("UP"), [("global_label", 150.0, 115.0, 0.0, "left".to_string())]);
+    assert_eq!(found("VIN"), [("label", 65.0, 90.0, 0.0, "left bottom".to_string())]);
+    assert_eq!(found("TWO"), [("global_label", 200.0, 100.0, 180.0, "right".to_string())]);
+    assert_eq!(found("NAMES"), [("global_label", 230.0, 100.0, 0.0, "left".to_string())]);
+    let boxed = |name: &'static str| found(name).into_iter().filter(|l| l.0 == "global_label").map(|l| l.1).collect::<Vec<_>>();
+    assert_eq!((boxed("ROW1"), boxed("ROW2")), (vec![255.0], vec![255.0]));
+}
+
+#[test]
+fn hidden_part_text_and_pin_text_stay_hidden() {
+    let mut c = resistor("R1", "10k", pt(mm(50.0), mm(50.0)), "");
+    c.shown = Some(vec![]);
+    let symbol = |c: &sch::Component| {
+        let (dir, sheet) = write(&one_sheet(vec![item(1, Kind::Component(c.clone()))]), "hidden");
+        std::fs::remove_dir_all(dir).ok();
+        sheet
+    };
+    let hidden = |s: &Node, name: &str| {
+        let p = s.find("symbol").unwrap().find_all("property").find(|p| p.arg(0) == Some(name)).unwrap();
+        p.find("effects").unwrap().find("hide").is_some()
+    };
+    let pins = |s: &Node, head: &str| s.find("lib_symbols").unwrap().find("symbol").unwrap().find(head).is_some_and(|n| n.find("hide").is_some());
+    let s = symbol(&c);
+    assert!(hidden(&s, "Reference") && hidden(&s, "Value"));
+    // The numbers show, and the names, which only repeat them, do not.
+    assert!(!pins(&s, "pin_numbers") && pins(&s, "pin_names"));
+    c.shown = None;
+    c.symbol.pins.iter_mut().for_each(|p| (p.hide_number, p.name) = (true, format!("IN{}", p.number)));
+    let s = symbol(&c);
+    assert!(!hidden(&s, "Reference") && !hidden(&s, "Value"));
+    assert!(pins(&s, "pin_numbers") && !pins(&s, "pin_names"));
+}

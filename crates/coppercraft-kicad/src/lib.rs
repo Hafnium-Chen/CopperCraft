@@ -10,6 +10,8 @@ pub mod sexpr;
 
 mod dru;
 mod exact;
+mod fields;
+mod labels;
 mod layers;
 pub mod models;
 mod netdiff;
@@ -177,6 +179,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     let mut pwr = 0u32;
     let (mut paths, mut refs): (HashMap<String, String>, HashMap<String, String>) = Default::default();
     let mut outputs: Vec<(String, String)> = vec![];
+    let entangled = labels::entangled(&plan.design, &coppercraft_connect::netlist_of(&plan.design));
     {
         let mut ctx = sch::Ctx {
             project,
@@ -189,6 +192,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
             pwr_count: &mut pwr,
             paths: &mut paths,
             refs: &mut refs,
+            entangled: &entangled,
         };
         if plan.root_sheet.is_none() {
             outputs.push((plan.root_file.clone(), sch::render_root(&mut ctx).text));

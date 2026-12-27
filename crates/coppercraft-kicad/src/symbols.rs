@@ -1,9 +1,11 @@
 //! The project symbol library: one symbol per unique schematic symbol, and generated power symbols.
 
 use crate::sexpr::{Node, node};
+use crate::fields::{Field, field};
 use crate::util::*;
-use coppercraft_model::geom::{Arc, Point};
-use coppercraft_model::sch::{Component, Justify, PinType, PowerStyle, Shape, Text};
+use coppercraft_model::geom::{Arc, Placement, Point};
+use coppercraft_model::sch::{Component, Justify, PinType, PowerStyle, Shape, Text, component_labels, pin_label};
+use coppercraft_model::Param;
 use std::collections::HashMap;
 
 pub type PtFn<'a> = &'a dyn Fn(Point) -> (f64, f64);
@@ -251,17 +253,32 @@ impl SymLib {
     }
 }
 
+/// A field of the library symbol, where the schematic puts the text of a part placed upright.
+fn prop_shown(name: &str, value: &str, f: &Field) -> Node {
+    node("property").str(name).str(value).child(at_angle(mm(f.at.x), mm(f.at.y), f.angle)).child(effects(f.size, Some(&f.justify), false))
+}
+
 fn build_component(name: &str, c: &Component) -> Node {
     let id = |p: Point| (mm(p.x), mm(p.y));
     let units = c.part_count.max(1);
+    let upright = Placement::default();
+    let params = vec![Param { name: "Value".into(), value: c.lib_ref.clone() }];
+    let (reference, value) = component_labels(&Component { placement: upright, shown: None, params, ..c.clone() });
+    let value = value.unwrap_or_else(|| reference.clone());
+    // KiCad shows the numbers, or the names, of every pin of a symbol or of none.
+    let pins = || c.symbol.pins.iter().filter(|p| !p.hidden);
+    let hide = || node("hide").atom("yes");
+    let no_numbers = pins().next().is_some() && pins().all(|p| p.hide_number);
+    let no_names = pins().next().is_some() && pins().all(|p| pin_label(&c.symbol, p, &upright).is_none());
     let mut sym = node("symbol")
         .str(name)
-        .child(node("pin_names").child(node("offset").num(0.508)))
+        .children(no_numbers.then(|| node("pin_numbers").child(hide())))
+        .child(node("pin_names").child(node("offset").num(0.508)).children(no_names.then(hide)))
         .child(node("exclude_from_sim").atom("no"))
         .child(node("in_bom").atom("yes"))
         .child(node("on_board").atom("yes"))
-        .child(prop_lib("Reference", &prefix_of(&c.designator), 2.54, false))
-        .child(prop_lib("Value", &c.lib_ref, -2.54, false))
+        .child(prop_shown("Reference", &prefix_of(&c.designator), &field(&reference, &upright)))
+        .child(prop_shown("Value", &c.lib_ref, &field(&value, &upright)))
         .child(prop_lib("Footprint", "", 0.0, true))
         .child(prop_lib("Datasheet", "~", 0.0, true))
         .child(prop_lib("Description", &c.description, 0.0, true));
