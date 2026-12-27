@@ -33,7 +33,7 @@ schematic and board as the open project, then `project.save`. From a shell: `cop
 KiCad's names: `/Power/EN` is the label EN on the sheet Power, and `Net-(R1-Pad2)` a net with no label. A sheet used twice keeps a designator for each use.
 `sch.design.make_schematic_library` puts the design's parts in its own library. `warnings` names each thing that differs from the KiCad project: tell the user about them,
 and run `sch.erc` and `pcb.drc` before `export.gerbers`. The rules are KiCad's: a check set to Ignore there is off here (`DRCCHECK=FALSE`), a pad's own clearance and
-zone connection are rules for a pad class (`PadClearance_…`, `PadConnect_…`), and a custom rule is read whole or named in `warnings`, so check those by hand. The KiCad files are never changed; `export.kicad` writes a new KiCad project, not the old one with your edits.
+zone connection are rules for a pad class (`PadClearance_…`, `PadConnect_…`), and a custom rule is read whole or named in `warnings`, so check those by hand (a rules file without `(version 1)` is not used at all, as in KiCad). The smallest hole is in the `HoleSize` rule alone, not in `RoutingVias`. The KiCad files are never changed; `export.kicad` writes a new KiCad project, not the old one with your edits.
 
 Starting from an Altium design: `project.import_altium {"path": "design.PrjPcb"}` (or one .SchDoc/.PcbDoc) loads it
 as the open project, then `project.save`. From a shell: `coppercraft-cli convert design.PrjPcb out/`. Board parts take their
