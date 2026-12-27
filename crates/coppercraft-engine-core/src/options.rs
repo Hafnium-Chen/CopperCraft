@@ -176,6 +176,27 @@ fn path(at: &[Step], key: &str) -> String {
     out
 }
 
+/// What is said of an option that a command does not read.
+pub(crate) fn refusal(command: &str, option: &str, meant: Option<&str>) -> String {
+    let hint = meant.map_or_else(|| ". `coppercraft-cli commands --json` shows what it takes".to_string(), |m| format!(": did you mean \"{m}\"?"));
+    format!("no option \"{option}\" for {command}{hint}")
+}
+
+/// serde's error about `v`, with the option a slip of the hand was probably meant to be.
+pub(crate) fn explain(command: &str, v: &Value, msg: String) -> crate::Error {
+    let quoted: Vec<String> = msg.split('`').skip(1).step_by(2).map(String::from).collect();
+    let nearest = |wrong: &str, of: &mut dyn Iterator<Item = &str>| of.filter_map(|n| Some((distance(wrong, n)?, n.to_string()))).min().map(|n| n.1);
+    // A type that refuses unknown fields by itself lists the ones it has.
+    if msg.starts_with("unknown field `") && let Some((wrong, has)) = quoted.split_first() {
+        return crate::Error::Refused(refusal(command, wrong, nearest(wrong, &mut has.iter().map(String::as_str)).as_deref()));
+    }
+    let mut msg = msg;
+    if msg.starts_with("missing field `") && let (Some(field), Some(given)) = (quoted.first(), v.as_object()) && let Some(wrote) = nearest(field, &mut given.keys().map(String::as_str)) && wrote != *field {
+        msg = format!("{msg} (you wrote \"{wrote}\": did you mean \"{field}\"?)");
+    }
+    crate::Error::Params { command: command.into(), msg }
+}
+
 /// How many letters apart two names are (a swap of neighbours is one), if few enough to be a slip
 /// of the hand. Capitals, `_` and `-` count for nothing.
 pub(crate) fn distance(a: &str, b: &str) -> Option<usize> {
@@ -219,7 +240,7 @@ fn fields<T: DeserializeOwned>() -> Vec<&'static str> {
 
 /// The options in `v` that `T` does not read. `v` must be one that `T` accepts.
 pub fn unknown<T: DeserializeOwned>(v: &Value) -> Vec<Unknown> {
-    if !v.as_object().is_some_and(|o| !o.is_empty()) { return vec![] }
+    if v.as_object().is_none_or(|o| o.is_empty()) { return vec![] }
     let mut p = Probe { root: v, fields: fields::<T>(), seen: Default::default(), found: vec![] };
     p.walk::<T>(v, &mut vec![]);
     p.found

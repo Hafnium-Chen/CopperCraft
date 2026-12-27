@@ -806,9 +806,33 @@ fn by_name(cmd: &Command, params: &Value) -> Result<()> {
     Err(Error::Params { command: cmd.id.into(), msg: format!("give each parameter by name in an object, such as {}, not as a list or a single value. Nothing was run", (cmd.example)()) })
 }
 
-/// Parse a command's params into its own type, with a message that names the command.
+/// Parse a command's params into its own type, with a message that names the command. An option
+/// the type does not read is refused, naming the one probably meant.
 pub fn params<T: DeserializeOwned>(command: &str, v: Value) -> Result<T> {
-    serde_json::from_value(v).map_err(|e| Error::Params { command: command.into(), msg: e.to_string() })
+    let out = parse(command, &v)?;
+    match options::unknown::<T>(&v) {
+        u if u.is_empty() => Ok(out),
+        u => Err(Error::Refused(u.iter().map(|u| options::refusal(command, &u.path, u.meant.as_deref())).collect::<Vec<_>>().join("; "))),
+    }
+}
+
+/// [`params`] for a command that reads some of its options here and hands the rest on to code
+/// that calls [`params`] on them, which is where an unknown one is refused.
+pub fn params_part<T: DeserializeOwned>(command: &str, v: &Value) -> Result<T> {
+    parse(command, v)
+}
+
+/// For a command that takes no options.
+pub fn no_params(command: &str, v: Value) -> Result<()> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct None {}
+    if v.is_null() { return Ok(()) }
+    params::<None>(command, v).map(drop)
+}
+
+fn parse<T: DeserializeOwned>(command: &str, v: &Value) -> Result<T> {
+    T::deserialize(v).map_err(|e| options::explain(command, v, e.to_string()))
 }
 
 /// Every .cclib file under `dir` (not inside `.git`), in path order. A link to a folder is not
