@@ -78,7 +78,6 @@ pub struct Prefs {
     /// The newest release whose notes were shown, or were there on the first start.
     pub notes_seen: String,
     /// The version that ran before the last update, empty when it is not known; None on a new install.
-    /// What there is to check is that of every release since.
     pub notes_from: Option<String>,
     /// The first-start setup screen was shown and closed.
     pub set_up_done: bool,
