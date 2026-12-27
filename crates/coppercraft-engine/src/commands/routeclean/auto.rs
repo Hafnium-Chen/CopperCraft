@@ -35,8 +35,6 @@ pub(in crate::commands) struct Replaced {
     pub ids: Vec<u64>,
     /// Whether they were all kept because a net could have been left with more unrouted connections.
     pub kept: bool,
-    /// Where they ran, each in a box of its own.
-    pub ran: Vec<Rect>,
 }
 
 /// Take out of board `board` the older routing the route `new` replaces.
@@ -46,10 +44,6 @@ pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -
         return Ok(Replaced { kept: true, ..Default::default() });
     }
     let (gone, cuts) = plan.gone;
-    let ran = s.project.boards[board].items.iter().filter(|i| gone.contains(&i.id) || cuts.contains_key(&i.id)).filter_map(|i| match &i.kind {
-        pcb::Kind::Via(v) => Some(Rect::new(v.at, v.at).inflate(v.diameter / 2)),
-        k => line_box(k),
-    }).collect();
     let extra: usize = cuts.values().map(|p| p.len() - 1).sum();
     let mut ids: Vec<Id> = (0..extra).map(|_| s.project.new_id()).collect();
     let b = board_mut(s, board)?;
@@ -74,7 +68,7 @@ pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -
     b.items.extend(more);
     b.items.retain(|i| !gone.contains(&i.id));
     s.selection.retain(|x| !matches!(x, Sel::Board { board: k, id } if *k == board && gone.contains(&Id(*id))));
-    Ok(Replaced { ids: gone.iter().chain(cuts.keys()).map(|i| i.0).collect(), kept: false, ran })
+    Ok(Replaced { ids: gone.iter().chain(cuts.keys()).map(|i| i.0).collect(), kept: false })
 }
 
 /// What the route `new` replaces, if anything.
@@ -141,7 +135,7 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
 /// of it cannot be counted on: its fill is out of date, or a pour of another net can take copper
 /// from it when that is filled again. So could another net, where `gone` held a pour off that can
 /// take copper from one of that net. Nothing is filled here to find out.
-fn leans_on_unsure_pours(b: &pcb::Board, work: &pcb::Board, whole: &World, net: pcb::NetId, gone: &HashSet<Id>, fresh: &BTreeSet<Id>) -> bool {
+pub(super) fn leans_on_unsure_pours(b: &pcb::Board, work: &pcb::Board, whole: &World, net: pcb::NetId, gone: &HashSet<Id>, fresh: &BTreeSet<Id>) -> bool {
     let own: HashSet<Id> = b.items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Pour(p) if p.net.or(i.net) == Some(net))).map(|i| i.id).collect();
     let these = |items: &[Shared<pcb::Item>], ids: &dyn Fn(Id) -> bool| items.iter().filter(|i| ids(i.id)).cloned().collect::<Vec<_>>();
     let rivals = coppercraft_pour::rivals(b, net, &these(&work.items, &|id| gone.contains(&id)), &these(&b.items, &|id| fresh.contains(&id)));
