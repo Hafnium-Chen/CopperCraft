@@ -221,6 +221,7 @@ impl Shell {
                     r
                 });
                 self.refresh_project_references(previous_generation, previous_replacement);
+                self.libraries_changed(id);
                 if let (Some(seen), Ok(v)) = (check, &r) {
                     self.keep_check(board, seen, v);
                 }
@@ -244,6 +245,9 @@ impl Shell {
                 autosave_again(&self.session, had);
                 // A failing script can still have replaced the project in an earlier step.
                 self.refresh_project_references(previous_generation, previous_replacement);
+                for step in p["steps"].as_array().into_iter().flatten() {
+                    self.libraries_changed(step["command"].as_str().unwrap_or(""));
+                }
                 self.rebuild_docs();
                 match r {
                     Ok(out) => {

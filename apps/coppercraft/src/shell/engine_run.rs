@@ -144,14 +144,19 @@ impl Shell {
         }
     }
 
-    /// What follows an engine command: the refreshes, the line in Messages and the notice.
-    /// `before`: the project's generation and replacement before it ran.
-    pub(super) fn engine_done(&mut self, id: &str, before: (u64, u64), result: Outcome) -> Option<Value> {
-        self.refresh_project_references(before.0, before.1);
+    /// Refresh the Components and Agents panels after a command that changes parts or libraries.
+    pub(super) fn libraries_changed(&mut self, id: &str) {
         if id.starts_with("part.") || id.starts_with("library.") {
             self.pn_library_changed();
             self.contribute_changed();
         }
+    }
+
+    /// What follows an engine command: the refreshes, the line in Messages and the notice.
+    /// `before`: the project's generation and replacement before it ran.
+    pub(super) fn engine_done(&mut self, id: &str, before: (u64, u64), result: Outcome) -> Option<Value> {
+        self.refresh_project_references(before.0, before.1);
+        self.libraries_changed(id);
         // These have no dialog or tab of their own that says why they were refused.
         let transfer = id.starts_with("export.") || id.starts_with("library.import.") || ["rules.import", "rules.export", "reports.export_csv", "reports.export_xlsx", "reports.test_point_report"].contains(&id);
         let save = ["project.save", "project.save_as", "project.save_copy"].contains(&id);
