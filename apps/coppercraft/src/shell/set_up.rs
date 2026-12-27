@@ -272,6 +272,8 @@ mod tests {
         click(&ctx, &mut s, "Skip");
         let mut want = before.clone();
         want.set_up_done = true;
+        // The tool search lists what was used last; that is not a setting.
+        want.recent_tools = vec!["help.set_up".into()];
         assert!(prefs::get() == want);
         assert!(solidcraft_theme::is_dark(), "the theme is back");
         assert!(s.set_up.open.is_none());

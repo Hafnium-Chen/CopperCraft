@@ -318,6 +318,10 @@ impl Shell {
         if ctx.input(|i| i.pointer.any_pressed()) {
             self.keys.pcb_tab_selection = None;
         }
+        // The tool search box has the keyboard while it is open.
+        if self.search_keys(ctx) {
+            return;
+        }
         // A list at the cursor (via net, pair offer, width or via size) has the keyboard while it is open.
         if self.via_pick_keys(ctx) || self.pair_offer_keys(ctx) || self.size_pick_keys(ctx) || self.pick_list_keys(ctx) {
             return;

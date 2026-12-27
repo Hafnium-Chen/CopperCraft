@@ -85,6 +85,8 @@ pub struct Prefs {
     pub notes_from: Option<String>,
     /// The first-start setup screen was shown and closed.
     pub set_up_done: bool,
+    /// The last tools used, newest first, listed by the tool search.
+    pub recent_tools: Vec<String>,
     /// Schematic editing: Reset Parts Designators On Paste and the Break Wire page.
     pub sch: schematic::SchEdit,
 }
@@ -123,6 +125,7 @@ impl Default for Prefs {
             notes_seen: String::new(),
             notes_from: None,
             set_up_done: false,
+            recent_tools: vec![],
             sch: Default::default(),
         }
     }
@@ -411,6 +414,7 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         notes_seen: text("release_notes_seen", d.notes_seen),
         notes_from: v["release_notes_from"].as_str().map(str::to_string),
         set_up_done: flag("set_up_done", d.set_up_done),
+        recent_tools: v["recent_tools"].as_array().map(|a| a.iter().filter_map(|c| c.as_str()).map(str::to_string).collect()).unwrap_or_default(),
         update_channel: v["update_channel"].as_str().and_then(coppercraft_update::Channel::from_id),
         sch: schematic::read(v),
     }
@@ -424,6 +428,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "release_notes_seen": p.notes_seen,
         "release_notes_from": p.notes_from,
         "set_up_done": p.set_up_done,
+        "recent_tools": p.recent_tools,
         "update_channel": p.update_channel.map(coppercraft_update::Channel::id),
         "sheet_grid_nm": p.sheet_grid,
         "board_grid_nm": p.board_grid,
@@ -1177,6 +1182,7 @@ mod tests {
             notes_seen: "0.2.0".into(),
             notes_from: Some("0.1.3".into()),
             set_up_done: true,
+            recent_tools: vec!["pcb.place.via".into()],
             units_mm: false,
             sheet_grid: 1_270_000,
             board_grid: 127_000,

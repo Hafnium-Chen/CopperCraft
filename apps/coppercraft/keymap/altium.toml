@@ -741,9 +741,8 @@ command = "view.grids.set_snap_grid"
 context = "schematic"
 
 [[bind]]
-keys = "S,Y"
-command = "edit.select.all_on_layer"
-context = "pcb"
+keys = "S"
+command = "app.search_tools"
 
 [[bind]]
 keys = "E,W"
