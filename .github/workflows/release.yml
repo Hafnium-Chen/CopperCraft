@@ -261,7 +261,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          tags=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+          # A job that was stopped halfway leaves a draft, which is no release.
+          tags=$(gh release list --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName')
           if grep -qxF "v$VERSION" <<<"$tags"; then
             echo "::notice::v$VERSION is already released."
             exit 0
