@@ -9,7 +9,7 @@ Guidance for AI agents working in this repository, and the rules that keep Coppe
 
 ## Working in this repo
 
-Use a separate branch for each task. [CONTRIBUTING.md](CONTRIBUTING.md) says what we can take now.
+Make a branch from `staging` for each task, and open a pull request into `staging` when its tests pass. `staging` goes into `main` for a release. [CONTRIBUTING.md](CONTRIBUTING.md) says what we can take from outside now.
 
 ```sh
 cargo build                       # whole workspace
