@@ -39,7 +39,7 @@ cmd!(SCH_PARAMS_SHOW, "sch.parameters.show", "Show Or Hide Part Text", "Show or 
             vec![]
         };
         let (mut changed, mut already, mut without) = (0usize, 0usize, 0usize);
-        let (mut ids, mut names) = (vec![], vec![]);
+        let (mut ids, mut names) = (vec![], Vec::<String>::new());
         for (si, sheet) in s.project.sheets.iter_mut().enumerate() {
             if a.sheet.is_some_and(|x| x != si) {
                 continue;
