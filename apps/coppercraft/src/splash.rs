@@ -458,6 +458,7 @@ impl Boot {
                 {
                     let _ = launch(path);
                 }
+                ui.label("Free and open source: GNU GPL 3 or later. No warranty.");
             }
         });
         if ok || shown.enter || shown.close {

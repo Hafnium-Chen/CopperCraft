@@ -191,7 +191,7 @@ cat >"$app/Contents/Info.plist" <<EOF
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-  <key>NSHumanReadableCopyright</key><string>CopperCraft contributors</string>
+  <key>NSHumanReadableCopyright</key><string>Copyright 2026 the CopperCraft contributors. GNU GPL 3 or later.</string>
   <key>CFBundleDocumentTypes</key>
   <array>
 $docs  </array>
