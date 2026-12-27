@@ -28,7 +28,8 @@ fn model_file(dir: &Path, file: &str, env: &dyn Fn(&str) -> Option<PathBuf>) -> 
         }
         return file.into();
     }
-    if own.is_none() && Path::new(file).is_absolute() {
+    // A full path from Windows is not one on the other systems.
+    if own.is_none() && (Path::new(file).is_absolute() || file.as_bytes().get(1) == Some(&b':')) {
         if Path::new(file).exists() {
             return file.into();
         }
@@ -314,6 +315,7 @@ mod tests {
         std::fs::write(dir.join("3d/found.step"), "x").unwrap();
         let gone = dir.join("missing/found.step").to_string_lossy().into_owned();
         assert_eq!(std::path::PathBuf::from(super::model_file(&dir, &gone, &env)), dir.join("3d/found.step"));
+        assert_eq!(std::path::PathBuf::from(super::model_file(&dir, "C:\\Users\\me\\found.step", &env)), dir.join("3d/found.step"));
         std::fs::write(dir.join("found.step"), "x").unwrap();
         assert_eq!(super::model_file(&dir, &gone, &env), gone);
         std::fs::remove_dir_all(dir).ok();
