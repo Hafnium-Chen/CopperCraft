@@ -549,10 +549,7 @@ impl Shell {
                 if copper.is_none() && self.live.is_none() && self.layers[self.active_layer].id.is_copper() {
                     self.messages.push("No copper here: starting a free track on no net (start on a pad, via or track to route a net)".into());
                 }
-                // A start on a net of a differential pair offers Route as pair (pair_offer.rs).
-                if self.live.is_some() || !self.pair_offer_start(snapped, &copper, tol) {
-                    self.live_click(if copper.is_some() { snapped } else { at }, copper);
-                }
+                self.live_click(if copper.is_some() { snapped } else { at }, copper);
             }
             // On a board the part's footprint goes on alone (designator R? and so on).
             Tool::PlacePart { part, rotation } if self.board_index().is_some() => {
@@ -655,7 +652,6 @@ impl Shell {
         self.poly_draw(p, &xf, hover, tol);
         self.edit_overlay(p, &xf);
         self.via_pick_popup(&resp.ctx, p, &xf);
-        self.pair_offer_popup(&resp.ctx, p, &xf);
         self.size_pick_popup(&resp.ctx, &xf);
         if let (Some(raw), Tool::Route { .. }, false) = (raw, &self.tool, self.opts.paused) {
             self.live_move(self.tool_point(raw, tol));

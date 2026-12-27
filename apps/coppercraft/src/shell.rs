@@ -120,7 +120,6 @@ mod size_pick;
 mod pour_mgr;
 mod stale_pours;
 mod blocked_pours;
-mod pair_offer;
 mod pick_list;
 mod panelize;
 mod outputs;
