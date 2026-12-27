@@ -5,7 +5,7 @@ use super::nets::unescaped;
 use super::notes::Notes;
 use super::sheets::{Tree, Use, sheet_name};
 use super::symbol::{colour, shape};
-use super::text::{Style as TextStyle, hidden, resolved, style};
+use super::text::{Style as TextStyle, hidden, resolved, style, yes};
 use super::{Imported, Origins};
 use crate::import::{child_text, num, p2, stroke_of, xy_list};
 use crate::sexpr::Node;
@@ -179,18 +179,28 @@ impl<'a> Sx<'a> {
     fn directive(&mut self, n: &Node) {
         let mut params = vec![];
         for p in n.find_all("property") {
-            let (name, value) = (p.arg(0).unwrap_or(""), p.arg(1).unwrap_or("").to_string());
+            let (name, value) = (p.arg(0).unwrap_or(""), p.arg(1).unwrap_or(""));
+            if value.is_empty() {
+                continue;
+            }
             match name {
-                _ if value.is_empty() => {}
-                "Netclass" => params.push(Param { name: "ClassName".into(), value: self.resolve(&value, &value) }),
+                "Netclass" => params.push(Param { name: "ClassName".into(), value: self.resolve(value, value) }),
                 "Intersheetrefs" => {}
-                _ => self.notes.note(&format!("the field {name} of a label is left out"), n.arg(0).unwrap_or("")),
+                _ if hidden(p) => self.notes.note(&format!("the hidden field {name} of a label is left out"), n.arg(0).unwrap_or("")),
+                _ => self.field(p, name, value),
             }
         }
         if !params.is_empty() {
             let set = ParameterSet { at: self.point(p2(n, "at")), angle: (Self::turn(n) + 90).rem_euclid(360) as f64, params, ..Default::default() };
             self.push(n, Kind::ParameterSet(set), Style::default());
         }
+    }
+
+    /// A drawn field of a label or sheet as text, at the field's own place and style.
+    fn field(&mut self, p: &Node, name: &str, value: &str) {
+        let value = self.resolve(value, value);
+        let shown = if yes(p, "show_name") { format!("{name}: {value}") } else { value };
+        self.add_text(p, &shown);
     }
 
     fn label(&mut self, n: &Node) {
@@ -245,9 +255,14 @@ impl<'a> Sx<'a> {
             entries.push(SheetEntry { name: self.net_name(p), side, offset, io: io(p.arg(1)), font: font(&style(p)) });
         }
         for p in n.find_all("property") {
-            let of = p.arg(0).unwrap_or("");
-            if !matches!(of, "Sheetname" | "Sheetfile" | "Sheet name" | "Sheet file") && p.arg(1).is_some_and(|v| !v.is_empty()) {
-                self.notes.note(&format!("the field {of} of a sheet is left out"), &name);
+            let (of, value) = (p.arg(0).unwrap_or(""), p.arg(1).unwrap_or(""));
+            if value.is_empty() || matches!(of, "Sheetname" | "Sheetfile" | "Sheet name" | "Sheet file") {
+                continue;
+            }
+            if hidden(p) {
+                self.notes.note(&format!("the hidden field {of} of a sheet is left out"), &name);
+            } else {
+                self.field(p, of, value);
             }
         }
         let file = self.below.get(child_text(n, "uuid").unwrap_or("")).cloned().unwrap_or_else(|| super::sheets::sheet_field(n, "Sheetfile", "Sheet file").into());
@@ -257,8 +272,16 @@ impl<'a> Sx<'a> {
 
     fn text(&mut self, n: &Node) {
         let text = self.resolve(n.arg(0).unwrap_or(""), "");
+        if hidden(n) {
+            return;
+        }
+        self.add_text(n, &text);
+    }
+
+    /// Text `text` at the place, angle and style of `n`.
+    fn add_text(&mut self, n: &Node, text: &str) {
         let (s, at) = (style(n), self.point(p2(n, "at")));
-        if text.trim().is_empty() || hidden(n) {
+        if text.trim().is_empty() {
             return;
         }
         let look = Style { color: n.find("effects").and_then(|e| e.find("font")).and_then(colour), ..Default::default() };
