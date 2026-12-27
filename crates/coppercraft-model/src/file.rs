@@ -1056,7 +1056,8 @@ fn write_project(project: &Project, path: &Path, over: Over, library: Library) -
     // somebody else, cannot make a save delete anything else.
     let ours = |p: &str| in_folder(p) && (has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png")));
     let is_doc = |p: &str| has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT);
-    let mut gone: Vec<&String> = prev.files.iter().filter(|old| ours(old) && !(own && is_doc(old))).filter(|old| !rendered.files.contains_key(*old) && !rendered.missing.contains(*old)).collect();
+    // A file this project is missing stays missing: over another project, that one's copy is not ours.
+    let mut gone: Vec<&String> = prev.files.iter().filter(|old| ours(old) && !(own && is_doc(old))).filter(|old| !rendered.files.contains_key(*old) && !(keep_names && rendered.missing.contains(*old))).collect();
     // An old name can still be a file just written, on a disk that ignores case or how
     // Unicode spells a letter: compare the files themselves, not their names.
     let written: BTreeSet<PathBuf> = rendered.files.keys().filter_map(|k| dir.join(relative(k).ok()?).canonicalize().ok()).collect();
@@ -1110,9 +1111,41 @@ fn save_lone(project: &Project, path: &Path, library: Option<Change>) -> Result<
     Ok(path.to_path_buf())
 }
 
+/// The hidden copy a stopped save left of the file at `path`, if any, newest first.
+fn newest_old(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    whole::old_copies(&dir_of(path)).into_iter().find(|(file, _)| file.as_str() == name.as_str()).map(|(_, copy)| copy)
+}
+
+/// The hidden old copy of a `.ccprj` in `dir`, if any, newest first: the file it belongs to and
+/// the copy.
+fn newest_project_old(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    whole::old_copies(dir).into_iter().find(|(file, _)| has_ext(Path::new(file.as_str()), PROJECT_EXT)).map(|(file, copy)| (dir.join(file), copy))
+}
+
+/// Put back the newest hidden copy a stopped save left of the project at `path` (a `.ccprj`, a
+/// lone document or a folder), unless the file is there already. Returns the file put back.
+pub fn restore_old(path: &Path) -> Result<Option<PathBuf>, Error> {
+    let (target, copy) = if path.is_dir() {
+        if !projects_in(path)?.is_empty() {
+            return Ok(None);
+        }
+        let Some((target, copy)) = newest_project_old(path) else { return Ok(None) };
+        (target, copy)
+    } else {
+        let target = path.to_path_buf();
+        let Some(copy) = newest_old(&target) else { return Ok(None) };
+        (target, copy)
+    };
+    Ok(whole::put_back(&target, &copy)?.then_some(target))
+}
+
 /// Open a `.ccprj`, a lone `.ccsch` or `.ccpcb`, or a folder holding one `.ccprj`. The file's format tag decides, not its extension.
 pub fn open(path: &Path) -> Result<Project, Error> {
     let file = locate(path)?;
+    if !file.is_file() && let Some(copy) = newest_old(&file) {
+        return Err(format_err(format!("{} is missing, but a save that stopped halfway left the hidden copy {}. Rename it to {} to get it back, or run project.open with \"restore\": true", file.display(), copy.display(), file.file_name().unwrap_or_default().display())));
+    }
     let mut p = open_with(&file, &|p| std::fs::read(p))?;
     p.templates = crate::frame::load_dir(&dir_of(&file)).0.into();
     Ok(p)
@@ -1138,7 +1171,12 @@ pub fn locate(path: &Path) -> Result<PathBuf, Error> {
     Ok(if path.is_dir() {
         match projects_in(path)?.as_slice() {
             [one] => one.clone(),
-            [] => return Err(format_err(format!("{} has no .{PROJECT_EXT} file", path.display()))),
+            [] => {
+                if let Some((file, copy)) = newest_project_old(path) {
+                    return Err(format_err(format!("{} has no .{PROJECT_EXT} file, but a save that stopped halfway left the hidden copy {}. Rename it to {} to get it back, or run project.open on the folder with \"restore\": true", path.display(), copy.display(), file.file_name().unwrap_or_default().display())));
+                }
+                return Err(format_err(format!("{} has no .{PROJECT_EXT} file", path.display())));
+            }
             _ => return Err(format_err(format!("{} has several .{PROJECT_EXT} files; open one of them", path.display()))),
         }
     } else {
