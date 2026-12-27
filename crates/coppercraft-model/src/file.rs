@@ -306,7 +306,7 @@ fn merged_sheet_text(sheet: &sch::Sheet, was: &Was) -> Result<String, Error> {
     for item in items {
         doc.line("item", &item)?;
     }
-    Ok(doc.0)
+    Ok(format::for_fonts(doc.0, SHEET_FORMAT))
 }
 
 fn board_text(board: &pcb::Board) -> Result<String, Error> {
@@ -400,7 +400,7 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     for p in &board.impedance {
         doc.line("impedance", p)?;
     }
-    Ok(doc.0)
+    Ok(format::for_fonts(doc.0, BOARD_FORMAT))
 }
 
 /// A file name from a user's name: anything that is not a letter, digit, space, `-`, `_`, `.`,
