@@ -5,6 +5,7 @@ use super::graphic::{Frame, edges};
 use super::layers::{self, names};
 use super::nets::Nets;
 use super::notes::Notes;
+use super::own::Own;
 use super::pad::{Margins, margins};
 use super::unused::{Ends, Unused};
 use super::zone::Pours;
@@ -40,6 +41,7 @@ pub(super) struct Cx<'a> {
     pub flip: Flip,
     pub nets: Nets,
     pub notes: Notes,
+    pub own: Own,
     /// Text variables by name in capitals: the project's, and those of the part being read.
     pub vars: HashMap<String, String>,
     pub part_vars: HashMap<String, String>,
@@ -241,7 +243,7 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
     let mut cx = Cx {
         file: src.file, project: &mut out.project, warnings: &mut out.warnings,
         flip: Flip::new(copper.len(), &layers::PAIRS), copper, shown,
-        nets: Nets::new(root), notes: Notes::default(), vars: variables(root, src.name, src.file, src.settings), part_vars: HashMap::new(), used: BTreeSet::new(),
+        nets: Nets::new(root), notes: Notes::default(), own: Own::default(), vars: variables(root, src.name, src.file, src.settings), part_vars: HashMap::new(), used: BTreeSet::new(),
         margins: Margins { ratio: setup("pad_to_paste_clearance_ratio"), ..margins(root, Margins { mask: mm(setup("pad_to_mask_clearance")), paste: mm(setup("pad_to_paste_clearance")), ratio: 0.0 }) },
         tented: routing::tented(root), edge_clearance: mm(default_edge), locked: 0,
         items: vec![], pours: Pours::default(), keepouts: vec![], unused: vec![], origins: Origins::new(src.file),
@@ -268,7 +270,7 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
     if shape.apart > 0 {
         cx.notes.note(&format!("{} more outlines are outside the biggest one, as on a panel", shape.apart), "");
     }
-    let (rules, classes) = cx.rules(root, src.settings, src.rules)?;
+    let (rules, classes, pad_classes) = cx.rules(root, src.settings, src.rules)?;
     for (name, other) in std::mem::take(&mut cx.nets.renamed) {
         cx.notes.note("a net's name differs from another's only in capitals, which are one net here, so it is renamed", &format!("{name} to {other}"));
     }
@@ -280,7 +282,7 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
     items.extend(std::mem::take(&mut cx.pours).in_order());
     let mut board = Board {
         id, name: src.name.into(), file: format!("{}.ccpcb", src.name), stack, layer_pairs: layers::PAIRS.to_vec(),
-        outline: shape.outline, cutouts: shape.cutouts, nets: std::mem::take(&mut cx.nets.list), classes, rules,
+        outline: shape.outline, cutouts: shape.cutouts, nets: std::mem::take(&mut cx.nets.list), classes, pad_classes, rules,
         components: read.parts.into_iter().map(Into::into).collect(), items: items.into_iter().map(Into::into).collect(),
         fab: stack::fab(root), stripped, keepout_kinds: std::mem::take(&mut cx.keepouts), ..Default::default()
     };

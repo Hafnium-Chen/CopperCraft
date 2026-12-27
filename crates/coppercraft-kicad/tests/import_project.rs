@@ -468,3 +468,28 @@ fn smoothed_zones_pour_as_kicad_pours_them() {
     let bad: Vec<_> = kicad.iter().zip(&ours).enumerate().filter(|(_, (k, o))| **k < 1.0 || (**k - **o).abs() > 0.03).collect();
     assert!(bad.is_empty(), "zone, (KiCad, ours) in mm2: {bad:?}");
 }
+
+/// What a pad says for itself is a rule in front of the custom ones, and a limit of 0 is a limit.
+#[test]
+fn pads_and_settings_become_rules() {
+    let pad = |name: &str, x: f64, more: &str| format!("(pad \"{name}\" smd rect (at {x} 0) (size 1 1) (layers \"F.Cu\" \"F.Mask\") (net \"N\") {more} (uuid \"00000000-0000-4000-8000-00000000000{name}\"))");
+    let part = format!("(footprint \"X\" (layer \"F.Cu\") (uuid \"00000000-0000-4000-8000-000000000009\") (at 10 10) (property \"Reference\" \"U1\" (at 0 0 0) (layer \"F.SilkS\") (uuid \"00000000-0000-4000-8000-000000000008\")) (clearance 0.3) {}{}{})",
+        pad("1", 0.0, ""), pad("2", 3.0, "(clearance 0.7) (zone_connect 2)"), pad("3", 6.0, ""));
+    let dir = temp_dir("own-rules");
+    let file = dir.join("own.kicad_pcb");
+    std::fs::write(&file, format!("{HEAD}{part})\n")).unwrap();
+    std::fs::write(dir.join("own.kicad_pro"), r#"{"board": {"design_settings": {"rules": {"min_copper_edge_clearance": 0.0, "min_hole_to_hole": 0.25}}}}"#).unwrap();
+    std::fs::write(dir.join("own.kicad_dru"), "(version 1) (rule all (constraint clearance (min 1mm)))").unwrap();
+    let board = (*import_project(&file).unwrap().project.boards[0]).clone();
+    std::fs::remove_dir_all(&dir).ok();
+    let class = |name: &str| board.pad_classes.iter().find(|c| c.name == name).map(|c| c.pads.join(" ")).unwrap_or_default();
+    assert_eq!((class("PadClearance_0.7mm"), class("PadClearance_0.3mm"), class("PadConnect_1")), ("U1-2".into(), "U1-1 U1-3".into(), "U1-2".into()));
+    let mut gaps: Vec<_> = board.rules.iter().filter(|r| r.kind() == RuleKind::Clearance).map(|r| (r.priority(), r.name().to_string())).collect();
+    gaps.sort();
+    let gaps: Vec<_> = gaps.iter().map(|g| g.1.as_str()).collect();
+    assert_eq!(gaps, ["PadClearance_0.7mm", "PadClearance_0.3mm", "all", "Clearance"]);
+    let edge = board.rules.iter().find(|r| r.kind() == RuleKind::BoardOutlineClearance).unwrap();
+    assert_eq!(edge.length("GAP").unwrap().0, 0);
+    let join = board.rules.iter().find(|r| r.name() == "PadConnect_1").unwrap();
+    assert_eq!((join.get("CONNECTSTYLE"), join.get("OVERPOUR")), (Some("Direct"), Some("TRUE")));
+}

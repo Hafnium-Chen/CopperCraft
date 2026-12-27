@@ -68,8 +68,9 @@ pub(super) fn rule_record(code: u16, r: &Rule) -> RuleRecord {
 // Rules
 
 /// Properties of ours on a rule: whether Altium's batch check covers its kind, the impedance
-/// profile by name (Altium's own keys point at it by id) and what its sizes are for, and [`BOUNDARY`].
-const OURS: [&str; 4] = ["DRCCHECK", "IMPEDANCEPROFILE", impedance::BASIS, BOUNDARY];
+/// profile by name (Altium's own keys point at it by id) and what its sizes are for, [`BOUNDARY`], and
+/// what a KiCad board's check does otherwise.
+const OURS: [&str; 7] = ["DRCCHECK", "IMPEDANCEPROFILE", impedance::BASIS, BOUNDARY, "MINIMUMENTRIES", "OVERPOUR", "CHECKBODIES"];
 
 /// What to say of a rule from Altium whose sizes in the file are not those it now asks for. They
 /// are not written: Altium takes them from its own solution of the profile.

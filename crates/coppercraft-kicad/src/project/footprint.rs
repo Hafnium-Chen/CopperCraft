@@ -76,6 +76,7 @@ impl Cx<'_> {
         let origin = self.origin(&uuid);
         let id = self.project.new_id();
         let first = self.unused.len();
+        self.part_says(n, &designator);
         let (items, edges, models) = self.part_items(n, &frame, &who);
         self.unused[first..].iter_mut().for_each(|u| u.id = id);
         let bodies = self.bodies(models);
