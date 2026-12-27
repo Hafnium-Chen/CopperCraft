@@ -1,0 +1,43 @@
+#!/bin/sh
+# Installs the newest CopperCraft. The app starts this as root through pkexec, which asks for the
+# password (app.coppercraft.update.policy). So it takes no arguments, and nothing from its caller.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+LC_ALL=C
+export LC_ALL
+cd /
+umask 077
+[ "$#" -eq 0 ] || { echo "update takes no arguments" >&2; exit 1; }
+source=/etc/apt/sources.list.d/coppercraft.sources
+if [ ! -f "$source" ] || grep -qi '^Enabled:[[:space:]]*no' "$source"; then
+  echo "no CopperCraft software source" >&2
+  exit 1
+fi
+
+# Closing CopperCraft must not stop dpkg half way: take no signals, and keep what apt says in a file,
+# not in a pipe that goes with the app.
+trap '' HUP INT TERM PIPE
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+umask 022
+
+# Another package program may hold a lock: wait for it, up to a minute in all.
+waited=0
+apt() {
+  until env -i PATH="$PATH" HOME=/root LC_ALL=C DEBIAN_FRONTEND=noninteractive \
+    apt-get -o DPkg::Lock::Timeout=60 "$@" >"$log" 2>&1; do
+    if ! grep -q 'Could not get lock' "$log" || [ "$waited" -ge 60 ]; then
+      tail -n 20 "$log" >&2
+      exit 1
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+}
+
+# Only CopperCraft's list is fetched; the other lists stay as they are.
+apt -o Dir::Etc::sourcelist="$source" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 \
+  -o APT::Update::Error-Mode=any -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= update
+# With all sources, as a new version may need new packages. Changed settings files stay.
+apt -y --only-upgrade --no-remove -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install coppercraft

@@ -495,7 +495,7 @@ impl eframe::App for Boot {
         }
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(not(target_os = "macos"))]
     fn on_exit(&mut self) {
         if let Some(shell) = &mut self.shell {
             shell.install_update();

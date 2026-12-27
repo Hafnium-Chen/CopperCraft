@@ -20,6 +20,9 @@ pub enum Card {
     Downloading { version: String, received: u64, total: Option<u64> },
     Ready(String),
     Offered(String),
+    Installing(String),
+    Installed(String),
+    NotInstalled { version: String, why: String },
     Updated(String),
     Failed(String),
 }
@@ -54,7 +57,9 @@ impl Cards {
             // A later check that nobody asked for went well.
             State::Current => _ = self.answer.take_if(|(card, _)| matches!(card, Card::Failed(_))),
             State::Failed(_) => {}
-            State::Downloading { .. } | State::Ready(_) | State::Offered(_) => self.answer = None,
+            State::Downloading { .. } | State::Ready(_) | State::Offered(_) | State::Installed(_) | State::NotInstalled { .. } => self.answer = None,
+            // It was asked for, so it is said, also about a version that was put off.
+            State::Installing(_) => (self.answer, self.updated, self.later) = (None, None, None),
         }
         self.answer.take_if(|(card, since)| *card == Card::Current && now.duration_since(*since) >= GLANCE);
         if matches!(state, State::Unchecked | State::Checking) {
@@ -67,6 +72,8 @@ impl Cards {
         let waiting = match state {
             State::Ready(v) => Some((v, Card::Ready(v.clone()))),
             State::Offered(v) => Some((v, Card::Offered(v.clone()))),
+            State::Installed(v) => Some((v, Card::Installed(v.clone()))),
+            State::NotInstalled { version, why } => Some((version, Card::NotInstalled { version: version.clone(), why: why.clone() })),
             _ => None,
         };
         if let Some((_, card)) = waiting.filter(|(v, _)| self.later.as_ref() != Some(v)) {
@@ -84,6 +91,7 @@ impl Cards {
             State::Downloading { version, received, total } if self.unseen.as_ref() != Some(version) => {
                 Some(Card::Downloading { version: version.clone(), received: *received, total: *total })
             }
+            State::Installing(version) if self.unseen.as_ref() != Some(version) => Some(Card::Installing(version.clone())),
             _ => None,
         }
     }
@@ -99,8 +107,8 @@ impl Cards {
             Card::Checking => self.asked = false,
             Card::Current | Card::Failed(_) => self.answer = None,
             // That it is ready is still said.
-            Card::Downloading { version, .. } => self.unseen = Some(version.clone()),
-            Card::Ready(version) | Card::Offered(version) => self.later = Some(version.clone()),
+            Card::Downloading { version, .. } | Card::Installing(version) => self.unseen = Some(version.clone()),
+            Card::Ready(version) | Card::Offered(version) | Card::Installed(version) | Card::NotInstalled { version, .. } => self.later = Some(version.clone()),
             Card::Updated(_) => self.updated = None,
         }
     }
@@ -111,6 +119,7 @@ impl Cards {
 enum Act {
     Close,
     Restart,
+    Install,
     Again,
     News,
     Copy,
@@ -126,11 +135,12 @@ impl Shell {
         if let Some(left) = cards.left(now) {
             ctx.request_repaint_after(left);
         }
-        let Some(act) = draw(ctx, area, &card, &view.label()) else { return };
+        let Some(act) = draw(ctx, area, &card, &view.label(), view.installs) else { return };
         ctx.request_repaint();
         match act {
             Act::Close => cards.close(&card),
             Act::Restart => self.guard(After::Restart),
+            Act::Install => self.install_offered(ctx),
             Act::Again => self.check_for_updates(),
             Act::News => {
                 cards.close(&card);
@@ -158,19 +168,26 @@ fn title(card: &Card) -> String {
         Card::Downloading { version, .. } => format!("Downloading {version}"),
         Card::Ready(version) => format!("{version} is ready"),
         Card::Offered(version) => format!("{version} is available"),
+        Card::Installing(version) => format!("Installing {version}"),
+        Card::Installed(version) => format!("{version} is installed"),
+        Card::NotInstalled { version, .. } => format!("Could not install {version}"),
         Card::Updated(version) => format!("Updated to {version}"),
         Card::Failed(_) => "Could not check for updates".into(),
     }
 }
 
 /// The text under the title; `version` is the one that runs.
-fn body(card: &Card, version: &str) -> String {
+fn body(card: &Card, version: &str, installs: bool) -> String {
     match card {
         Card::Checking | Card::Updated(_) => String::new(),
         Card::Current => version.into(),
         Card::Downloading { received, total, .. } => amount(*received, *total).map(|a| a + ". ").unwrap_or_default() + "You can keep working.",
         Card::Ready(_) => "It installs when you quit. You are asked about unsaved work first.".into(),
+        Card::Offered(_) if installs => "It asks for your password. You can keep working.".into(),
         Card::Offered(_) => "Your software updater installs it, or run:".into(),
+        Card::Installing(_) => "You can keep working.".into(),
+        Card::Installed(_) => "Restart to use it.".into(),
+        Card::NotInstalled { why, .. } => sentence(why) + " You can also run:",
         Card::Failed(why) => sentence(why),
     }
 }
@@ -181,7 +198,7 @@ fn sentence(text: &str) -> String {
     letters.next().map(|first| format!("{}{}.", first.to_uppercase(), letters.as_str())).unwrap_or_default()
 }
 
-fn draw(ctx: &egui::Context, area: Rect, card: &Card, version: &str) -> Option<Act> {
+fn draw(ctx: &egui::Context, area: Rect, card: &Card, version: &str, installs: bool) -> Option<Act> {
     let t = solidcraft_theme::Tokens::get();
     let mut act = None;
     // A card of its own per kind, so that each is measured before it is first seen. Over everything, also
@@ -202,17 +219,18 @@ fn draw(ctx: &egui::Context, area: Rect, card: &Card, version: &str) -> Option<A
                     }
                 });
             });
-            let text = body(card, version);
+            let text = body(card, version, installs);
             if !text.is_empty() {
                 ui.add(egui::Label::new(RichText::new(text).size(t.font_label).color(t.text_dim)).selectable(false).wrap());
             }
             match card {
-                Card::Checking => progress(ui, None),
+                Card::Checking | Card::Installing(_) => progress(ui, None),
                 Card::Downloading { received, total, .. } => progress(ui, total.filter(|t| t >= received).map(|t| *received as f32 / t.max(1) as f32)),
-                Card::Offered(_) => _ = ui.add(egui::Label::new(RichText::new(UPGRADE).monospace().size(t.font_small).color(t.text)).wrap()),
+                Card::Offered(_) if installs => {}
+                Card::Offered(_) | Card::NotInstalled { .. } => _ = ui.add(egui::Label::new(RichText::new(UPGRADE).monospace().size(t.font_small).color(t.text)).wrap()),
                 _ => {}
             }
-            act = act.or(buttons(ui, card));
+            act = act.or(buttons(ui, card, installs));
         });
     });
     act
@@ -223,11 +241,13 @@ fn progress(ui: &mut egui::Ui, fraction: Option<f32>) {
     bar(ui, 4.0, fraction);
 }
 
-fn buttons(ui: &mut egui::Ui, card: &Card) -> Option<Act> {
+fn buttons(ui: &mut egui::Ui, card: &Card, installs: bool) -> Option<Act> {
     let (main, label, act) = match card {
-        Card::Checking | Card::Current | Card::Downloading { .. } => return None,
+        Card::Checking | Card::Current | Card::Downloading { .. } | Card::Installing(_) => return None,
+        Card::Installed(_) => (true, "Restart", Act::Restart),
+        Card::Offered(_) if installs => (true, "Update", Act::Install),
         Card::Ready(_) => (true, "Restart to Update", Act::Restart),
-        Card::Offered(_) => (false, "Copy Command", Act::Copy),
+        Card::Offered(_) | Card::NotInstalled { .. } => (false, "Copy Command", Act::Copy),
         Card::Updated(_) => (false, "What's New", Act::News),
         Card::Failed(_) => (false, "Try Again", Act::Again),
     };
