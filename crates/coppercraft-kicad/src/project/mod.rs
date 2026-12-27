@@ -3,6 +3,7 @@
 
 mod board;
 mod dimension;
+mod drawing_sheet;
 mod footprint;
 mod graphic;
 mod layers;
@@ -24,6 +25,7 @@ mod unused;
 mod zone;
 
 use crate::sexpr::{Doc, Node};
+use coppercraft_model::geom::Point;
 use coppercraft_model::{Origin, Project};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -139,6 +141,62 @@ fn top_sheets(dir: &Path, name: &str, settings: &Value) -> Vec<(PathBuf, String)
     out
 }
 
+/// Read the project's own drawing sheet, if it names one by a path from its folder, as the template every
+/// imported sheet uses: one for each size of paper, as its objects are placed for that size.
+fn drawing_sheet(dir: &Path, settings: &Value, out: &mut Imported) {
+    let raw = settings["schematic"]["page_layout_descr_file"].as_str().unwrap_or("").trim();
+    if raw.is_empty() {
+        return;
+    }
+    let rest = raw.strip_prefix("${KIPRJMOD}").map(|r| r.trim_start_matches(['/', '\\'])).unwrap_or(raw);
+    let absolute = rest.starts_with('/') || rest.starts_with('\\') || rest.len() > 1 && rest.as_bytes()[1] == b':' && rest.as_bytes()[0].is_ascii_alphabetic();
+    if rest.is_empty() || raw.starts_with("kicad-embed://") || absolute {
+        out.warnings.push(format!("the drawing sheet {raw} is not a file beside the project, so the sheets keep CopperCraft's own"));
+        return;
+    }
+    let path = dir.join(rest.replace('\\', "/"));
+    let text = match read_if_there(&path) {
+        Ok(Some(text)) => text,
+        Ok(None) => {
+            out.warnings.push(format!("the drawing sheet {raw} is not there, so the sheets keep CopperCraft's own"));
+            return;
+        }
+        Err(e) => {
+            out.warnings.push(format!("{e}; the sheets keep CopperCraft's own"));
+            return;
+        }
+    };
+    let root = match crate::sexpr::parse(&text) {
+        Ok(root) if root.head() == Some("kicad_wks") => root,
+        Ok(_) => {
+            out.warnings.push(format!("the drawing sheet {raw} is not a KiCad drawing sheet, so the sheets keep CopperCraft's own"));
+            return;
+        }
+        Err(e) => {
+            out.warnings.push(format!("the drawing sheet {raw} is damaged: {e}; the sheets keep CopperCraft's own"));
+            return;
+        }
+    };
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let name = if stem.is_empty() { "Drawing Sheet".into() } else { stem };
+    let mut sizes: Vec<(Point, String)> = vec![];
+    for sheet in out.project.sheets.iter_mut() {
+        let size = sheet.size;
+        if let Some((_, name)) = sizes.iter().find(|(s, _)| *s == size) {
+            sheet.template = name.clone();
+            continue;
+        }
+        let name = if sizes.is_empty() { name.clone() } else { format!("{name} {}", sizes.len() + 1) };
+        let (template, notes) = drawing_sheet::read(&root, &name, size);
+        if sizes.is_empty() {
+            out.warnings.extend(notes);
+        }
+        out.project.templates.push(template);
+        sheet.template = name.clone();
+        sizes.push((size, name));
+    }
+}
+
 /// Open the KiCad project at `path` (a `.kicad_pro`, `.kicad_pcb` or `.kicad_sch`, or a folder with
 /// one project).
 pub fn import_project(path: &Path) -> Result<Imported, String> {
@@ -178,6 +236,7 @@ pub fn import_project(path: &Path) -> Result<Imported, String> {
     } else {
         schematic::import(&dir, &name, &sheets, &settings, &mut out)?;
     }
+    drawing_sheet(&dir, &settings, &mut out);
     out.dir = dir;
     Ok(out)
 }
