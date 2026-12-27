@@ -303,6 +303,18 @@ fn board_bbox(b: &pcb::Board) -> Rect {
     }).collect()
 }
 
+/// Is this a part that belongs to the board alone? Its Type is Graphical or Mechanical, which are
+/// never kept in step with the schematic, so an update that finds no schematic part leaves it.
+fn only_on_board(c: &pcb::Component) -> bool {
+    c.kind().is_some_and(|k| !k.on_board())
+}
+
+/// Is `on` the net KiCad gives another pad of the unconnected pin whose net is `net`:
+/// `unconnected-(D8-Pad5)_1`?
+fn twin_of(on: &str, net: &str) -> bool {
+    net.starts_with("unconnected-(") && on.strip_prefix(net).and_then(|r| r.strip_prefix('_')).is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+}
+
 /// Give a footprint its schematic part's Type (Net Tie, Jumper, ...), kept as the `ComponentKind`
 /// parameter and dropped for a Standard part; returns 1 when it changed. The board check reads it
 /// to let the copper inside a net tie join its nets.
@@ -319,7 +331,7 @@ fn follow_kind(kind: sch::PartType, board: &mut Vec<Param>) -> usize {
     1
 }
 
-cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: give parts replaced with sch.component.replace their new footprint where they stand (`swapped_footprints`), add missing footprints (packed in rows to the right of the board, one block per sheet, their origins on `grid`, default 0.5 mm), remove ones no longer in the schematic, and set every pad's net. A part renamed, re-annotated or swapped with another on the schematic keeps its footprint, place, side, lock and routing and takes the new name (`renamed`). Refused, naming both, while two parts have one designator. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`). A net the schematic does not have and nothing on the board uses any more, such as the old name of a renamed one, is taken off the board (`nets_removed`). What it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are classes, pairs and rules that miss another net after a rename: the old name when other parts are on it, or a new channel's, and so are placed parts whose footprint is not the schematic's, and symbol pins with no pad of the same number on the board, which stay unconnected. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; parts that change name when a sheet symbol is added or removed are in `renamed` too. Parts with no footprint, or with one that no library has, are not added and are listed in `no_footprint`, and `no_footprint_fix` says how to choose one; one that is on the board already is kept, with a warning. `needs_footprint` gives each with its value, pin count and how many library footprints fit: fabrication files and vcs.release wait until that list is empty. Parts marked with sch.component.not_on_board (Type Graphical or Mechanical) are not added either, and are listed in `not_on_board`. A part whose Type is not Standard gives its footprint a `ComponentKind` parameter (Net Tie, Jumper, ...); pcb.drc lets the copper inside a Net Tie footprint join the nets on its pads. With `preview` true nothing is changed: `changes` lists every change (`id`, `kind`, `object`, `from`, `to`, the ids it `needs`, and a `problem` when it cannot be made). `leave_out` takes ids from that list, or a `kind` for all of that kind, and makes the rest; what needs a change left out is left out too, and `left_out` lists all of them.", edits: true,
+cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: give parts replaced with sch.component.replace their new footprint where they stand (`swapped_footprints`), add missing footprints (packed in rows to the right of the board, one block per sheet, their origins on `grid`, default 0.5 mm), remove ones no longer in the schematic (not those whose Type on the board is Graphical or Mechanical, such as a logo or a mounting hole), and set every pad's net. A part renamed, re-annotated or swapped with another on the schematic keeps its footprint, place, side, lock and routing and takes the new name (`renamed`). Refused, naming both, while two parts have one designator. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`). A net the schematic does not have and nothing on the board uses any more, such as the old name of a renamed one, is taken off the board (`nets_removed`). What it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are classes, pairs and rules that miss another net after a rename: the old name when other parts are on it, or a new channel's, and so are placed parts whose footprint is not the schematic's, and symbol pins with no pad of the same number on the board, which stay unconnected. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; parts that change name when a sheet symbol is added or removed are in `renamed` too. Parts with no footprint, or with one that no library has, are not added and are listed in `no_footprint`, and `no_footprint_fix` says how to choose one; one that is on the board already is kept, with a warning. `needs_footprint` gives each with its value, pin count and how many library footprints fit: fabrication files and vcs.release wait until that list is empty. Parts marked with sch.component.not_on_board (Type Graphical or Mechanical) are not added either, and are listed in `not_on_board`. A part whose Type is not Standard gives its footprint a `ComponentKind` parameter (Net Tie, Jumper, ...); pcb.drc lets the copper inside a Net Tie footprint join the nets on its pads. With `preview` true nothing is changed: `changes` lists every change (`id`, `kind`, `object`, `from`, `to`, the ids it `needs`, and a `problem` when it cannot be made). `leave_out` takes ids from that list, or a `kind` for all of that kind, and makes the rest; what needs a change left out is left out too, and `left_out` lists all of them.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -363,7 +375,7 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     }).collect();
     let parts: Vec<coppercraft_parts::Part> = wants.iter().zip(&found).map(|(w, p)| p.or_else(|| s.library.get(&w.part.lib_ref)).cloned().unwrap_or_default()).collect();
     let bare: HashSet<String> = wants.iter().zip(&found).filter(|(_, p)| p.is_none()).map(|(w, _)| w.part.designator.clone()).collect();
-    let no_footprint: Vec<String> = wants.iter().filter(|w| w.part.attrs.kind.on_board() && bare.contains(&w.part.designator)).map(|w| w.part.designator.clone()).collect();
+    let no_footprint: Vec<String> = wants.iter().filter(|w| w.part.attrs.kind.on_board() && bare.contains(&w.part.designator) && !lands.placed(board, &w.part)).map(|w| w.part.designator.clone()).collect();
     let sheet_of: Vec<(usize, usize)> = wants.iter().map(|w| w.block).collect();
     let (wanted, no_comment): (Vec<sch::Component>, Vec<Option<String>>) = wants.iter().map(|w| super::channels::with_shown_comment(&w.part)).unzip();
     // A chosen footprint is never quietly swapped for the part's own. A part whose footprint is
@@ -401,7 +413,7 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     // The parts left on the board although the schematic lost them wait in `held`.
     let (mut removed, mut held) = (vec![], vec![]);
     b.components.retain(|c| {
-        let keep = !gone.contains(&c.id) && wanted.iter().any(|w| w.designator == c.designator);
+        let keep = !gone.contains(&c.id) && (only_on_board(c) || wanted.iter().any(|w| w.designator == c.designator));
         if !keep && gate.may(Eco::RemoveComponent, &c.designator) { removed.push(c.designator.clone()) } else if !keep { held.push(c.clone()) }
         keep
     });
@@ -512,11 +524,15 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
     }
     let mut changed = 0;
     for comp in &mut b.components {
+        // What stands on the board only (a mounting hole, a logo) has the nets the board gave it.
+        if only_on_board(comp) && !wanted.iter().any(|w| w.designator == comp.designator) { continue }
         let of = comp.footprint.pins_of_pads(pins.get(&comp.designator).into_iter().flatten().map(String::as_str));
         // Work out the new nets first, so a component whose pads keep theirs is not copied.
         let want: Vec<(usize, Option<pcb::NetId>)> = comp.footprint.items.iter().enumerate().filter_map(|(k, item)| {
             let pcb::Kind::Pad(pad) = &item.kind else { return None };
-            let net = netlist.net_of(&comp.designator, of.get(pad.name.as_str()).copied().unwrap_or(&pad.name)).and_then(|n| b.nets.iter().position(|x| x.name == n)).map(|i| pcb::NetId(i as u32));
+            let name = netlist.net_of(&comp.designator, of.get(pad.name.as_str()).copied().unwrap_or(&pad.name));
+            if name.is_some_and(|n| pad.net.and_then(|on| b.nets.get(on.0 as usize)).is_some_and(|on| twin_of(&on.name, n))) { return None }
+            let net = name.and_then(|n| b.nets.iter().position(|x| x.name == n)).map(|i| pcb::NetId(i as u32));
             ((pad.net != net || item.net != net) && (pad.net.or(item.net) == net || gate.may(Eco::ChangePadNet, &format!("{}.{}", comp.designator, pad.name)))).then_some((k, net))
         }).collect();
         changed += want.len();
@@ -868,6 +884,26 @@ pub(super) fn project_dir(p: &std::path::Path) -> std::path::PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pad_on_a_net_the_board_does_not_have_is_put_right() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", serde_json::json!({"name": "B"})).unwrap();
+        s.run("sch.sheet.add", serde_json::json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", serde_json::json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("sch.place.wire", serde_json::json!({"sheet": 0, "points": [["800mil", "1000mil"], ["600mil", "1000mil"]]})).unwrap();
+        s.run("sch.place.net_label", serde_json::json!({"sheet": 0, "at": ["600mil", "1000mil"], "text": "VIN"})).unwrap();
+        s.run("pcb.update_from_schematic", serde_json::json!({})).unwrap();
+        let good = s.project.boards[0].components.clone();
+        for item in &mut s.project.boards[0].components[0].footprint.items {
+            if let pcb::Kind::Pad(pad) = &mut item.kind && pad.net.is_some() {
+                (pad.net, item.net) = (Some(pcb::NetId(99_999)), Some(pcb::NetId(99_999)));
+            }
+        }
+        assert!(s.project.boards[0].components != good);
+        s.run("pcb.update_from_schematic", serde_json::json!({})).unwrap();
+        assert!(s.project.boards[0].components == good);
+    }
+
     #[test]
     fn placing_a_locked_part_is_refused() {
         let mut s = crate::session();

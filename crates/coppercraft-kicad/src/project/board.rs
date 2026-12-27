@@ -1,0 +1,311 @@
+//! A KiCad board as one of ours.
+
+use super::footprint::cutout;
+use super::graphic::{Frame, edges};
+use super::layers::{self, names};
+use super::nets::Nets;
+use super::notes::Notes;
+use super::own::Own;
+use super::pad::{Margins, margins};
+use super::unused::{Ends, Unused};
+use super::zone::Pours;
+use super::{Imported, Origins, outline, routing, stack};
+use crate::import::child_text;
+use crate::sexpr::Node;
+use coppercraft_model::flip::Flip;
+use coppercraft_model::geom::{Coord, mm};
+use coppercraft_model::pcb::{Board, Edge, Item, KeepOutKinds, Sides, Union};
+use coppercraft_model::variant::{PartRef, StoredVariant};
+use coppercraft_model::{Id, Origin, Project};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// The files a board is read from.
+pub(super) struct Source<'a> {
+    /// The board file's name.
+    pub file: &'a str,
+    pub name: &'a str,
+    pub settings: &'a Value,
+    /// The text of the custom rules file.
+    pub rules: Option<&'a str>,
+}
+
+/// A board while it is read.
+pub(super) struct Cx<'a> {
+    pub file: &'a str,
+    pub project: &'a mut Project,
+    pub warnings: &'a mut Vec<String>,
+    /// The copper layers, top to bottom, by KiCad's names and by ours, which the user may have given.
+    pub copper: Vec<String>,
+    pub shown: Vec<String>,
+    pub flip: Flip,
+    pub nets: Nets,
+    pub notes: Notes,
+    pub own: Own,
+    /// Text variables by name in capitals: the project's, and those of the part being read.
+    pub vars: HashMap<String, String>,
+    pub part_vars: HashMap<String, String>,
+    /// The mechanical layers drawn on, with KiCad's names for them.
+    pub used: BTreeSet<(u8, String)>,
+    pub margins: Margins,
+    pub tented: Sides,
+    pub edge_clearance: Coord,
+    /// Locked objects other than parts.
+    pub locked: usize,
+    pub items: Vec<Item>,
+    pub pours: Pours,
+    pub keepouts: Vec<KeepOutKinds>,
+    pub unused: Vec<Unused>,
+    origins: Origins,
+}
+
+impl Cx<'_> {
+    /// Where the next piece of the KiCad object `uuid` came from.
+    pub fn origin(&mut self, uuid: &str) -> Origin {
+        self.origins.next(uuid)
+    }
+}
+
+/// The names of the copper layers here: KiCad's own inside, unless the user gave them others.
+fn shown(root: &Node, copper: &[String]) -> Vec<String> {
+    let table = root.find("layers");
+    let given = |name: &str| match table {
+        Some(Node::List(v)) => v.iter().find(|l| l.arg(0) == Some(name)).and_then(|l| l.arg(2)).filter(|n| !n.is_empty()).map(String::from),
+        _ => None,
+    };
+    let usual = |name: &str| match name {
+        "F.Cu" => "Top Layer".to_string(),
+        "B.Cu" => "Bottom Layer".to_string(),
+        n => n.to_string(),
+    };
+    copper.iter().map(|n| given(n).unwrap_or_else(|| usual(n))).collect()
+}
+
+/// The text variables of the title block and the project.
+pub(super) fn variables(root: &Node, name: &str, file: &str, settings: &Value) -> HashMap<String, String> {
+    let mut out: HashMap<String, String> = HashMap::new();
+    let title = root.find("title_block");
+    let mut set = |name: &str, value: &str| { out.insert(name.to_string(), value.to_string()); };
+    for (var, of) in [("TITLE", "title"), ("ISSUE_DATE", "date"), ("REVISION", "rev"), ("COMPANY", "company")] {
+        set(var, title.and_then(|t| child_text(t, of)).unwrap_or(""));
+    }
+    (1..=9).for_each(|i| set(&format!("COMMENT{i}"), ""));
+    for c in title.into_iter().flat_map(|t| t.find_all("comment")) {
+        set(&format!("COMMENT{}", c.arg(0).unwrap_or("")), c.arg(1).unwrap_or(""));
+    }
+    set("PROJECTNAME", name);
+    set("FILENAME", file);
+    for (k, v) in settings["text_variables"].as_object().into_iter().flatten() {
+        set(k, v.as_str().unwrap_or(""));
+    }
+    out
+}
+
+/// What a board holds that no place here has, by the head of its node.
+const LEFT_OUT: [(&str, &str); 4] = [
+    ("image", "a picture is left out"),
+    ("barcode", "a barcode is left out"),
+    ("target", "an alignment target is left out"),
+    ("gr_bbox", "a drawn frame is left out"),
+];
+
+/// Everything on the board but its shape and rules. Returns its parts with what they cut, the
+/// board's own edges, and the parts not fitted.
+struct Read {
+    parts: Vec<coppercraft_model::pcb::Component>,
+    part_edges: Vec<(usize, Vec<Edge>)>,
+    edges: Vec<Edge>,
+    not_fitted: Vec<String>,
+    ends: Ends,
+}
+
+impl Cx<'_> {
+    fn read(&mut self, root: &Node) -> Read {
+        let mut out = Read { parts: vec![], part_edges: vec![], edges: vec![], not_fitted: vec![], ends: Ends::new() };
+        let frame = Frame { place: Default::default(), flip: self.flip, part: false };
+        let Node::List(children) = root else { return out };
+        let mut uuids: HashSet<&str> = HashSet::new();
+        for n in children {
+            let Some(head) = n.head() else { continue };
+            let uuid = child_text(n, "uuid").unwrap_or("");
+            if !uuid.is_empty() && !uuids.insert(uuid) {
+                self.notes.note("objects have the same KiCad id, so they are told apart by their order", uuid);
+            }
+            match head {
+                "segment" | "arc" => {
+                    let made = self.track(n, &frame, &mut out.ends);
+                    self.items.extend(made);
+                }
+                "via" => {
+                    let made = self.via(n);
+                    self.items.extend(made);
+                }
+                "zone" => drop(self.zone(n, None, "no net")),
+                "footprint" | "module" => {
+                    let p = self.footprint(n);
+                    if p.not_fitted {
+                        out.not_fitted.push(p.component.designator.clone());
+                    }
+                    if !p.edges.is_empty() {
+                        out.part_edges.push((out.parts.len(), p.edges));
+                    }
+                    out.parts.push(p.component);
+                }
+                "gr_text" => {
+                    let made = self.text(n, n.arg(0).unwrap_or(""), None, &frame, uuid, n.arg(0).unwrap_or(""));
+                    self.items.extend(made);
+                }
+                "gr_text_box" => {
+                    let made = self.text_box(n, &frame, uuid, n.arg(0).unwrap_or(""));
+                    self.items.extend(made);
+                }
+                "table" => {
+                    let made = self.table(n, &frame, uuid, "");
+                    self.items.extend(made);
+                }
+                "dimension" => {
+                    let made = self.dimension(n);
+                    self.items.extend(made);
+                }
+                "generated" => self.notes.note("a tuning pattern is plain tracks here", ""),
+                "embedded_files" if matches!(n, Node::List(v) if v.len() > 1) => self.notes.note("files embedded in the board are left out", ""),
+                _ => match LEFT_OUT.iter().find(|(h, _)| *h == head) {
+                    Some((_, text)) => self.notes.fab(text, ""),
+                    None if !head.starts_with("gr_") => {}
+                    None if names(n).contains(&"Edge.Cuts") => out.edges.extend(edges(n, &|p| frame.local(p))),
+                    None => {
+                        let made = self.shape(n, &frame, uuid, "");
+                        self.items.extend(made);
+                    }
+                },
+            }
+        }
+        out
+    }
+
+    /// KiCad's groups as unions, a group in a group as part of the outer one.
+    fn unions(&mut self, root: &Node, made: &HashMap<String, Vec<Id>>) -> Vec<Union> {
+        let members = |g: &Node| match g.find("members") {
+            Some(Node::List(v)) => v.iter().skip(1).filter_map(Node::text).map(String::from).collect::<Vec<_>>(),
+            _ => vec![],
+        };
+        let groups: BTreeMap<String, Vec<String>> = root.find_all("group").map(|g| (child_text(g, "uuid").or_else(|| child_text(g, "id")).unwrap_or("").to_string(), members(g))).collect();
+        let inner: BTreeSet<&String> = groups.values().flatten().filter(|m| groups.contains_key(*m)).collect();
+        let mut out = vec![];
+        for (id, first) in groups.iter().filter(|(id, _)| !inner.contains(id)) {
+            let (mut open, mut done, mut ids) = (first.clone(), BTreeSet::from([id.clone()]), vec![]);
+            while let Some(m) = open.pop().filter(|_| done.len() <= 100_000) {
+                if !done.insert(m.clone()) {
+                    continue;
+                }
+                match groups.get(&m) {
+                    Some(more) => open.extend(more.iter().cloned()),
+                    None => ids.extend(made.get(&m).into_iter().flatten().copied()),
+                }
+            }
+            if ids.len() > 1 {
+                out.push(Union { id: self.project.new_id(), members: ids });
+            }
+        }
+        out
+    }
+}
+
+/// The ids of the objects each KiCad uuid became.
+fn made(b: &Board) -> HashMap<String, Vec<Id>> {
+    let mut out: HashMap<String, Vec<Id>> = HashMap::new();
+    let all = b.items.iter().map(|i| (i.id, &i.origin)).chain(b.components.iter().map(|c| (c.id, &c.origin)));
+    for (id, origin) in all {
+        if let Some(o) = origin.as_ref().filter(|o| !o.stream.is_empty()) {
+            out.entry(o.stream.clone()).or_default().push(id);
+        }
+    }
+    out
+}
+
+/// The parts whose designator is not theirs alone.
+fn shared_names(parts: &[coppercraft_model::pcb::Component]) -> Vec<String> {
+    let mut count: BTreeMap<&str, usize> = BTreeMap::new();
+    parts.iter().filter(|c| !c.designator.is_empty()).for_each(|c| *count.entry(&c.designator).or_default() += 1);
+    count.into_iter().filter(|(_, n)| *n > 1).map(|(d, n)| format!("{d} {n} times")).collect()
+}
+
+pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<(), String> {
+    let copper = layers::copper(root);
+    if copper.len() < 2 {
+        return Err(format!("{} has no copper layers: the file is damaged; open and save it in KiCad", src.file));
+    }
+    let shown = shown(root, &copper);
+    let stack = stack::stack(root, &copper, &shown, &mut out.warnings);
+    let id = out.project.new_id();
+    let setup = |name: &str| stack::setup(root, name).unwrap_or(0.0);
+    let default_edge = src.settings["board"]["design_settings"]["rules"]["min_copper_edge_clearance"].as_f64().unwrap_or(0.5);
+    let mut cx = Cx {
+        file: src.file, project: &mut out.project, warnings: &mut out.warnings,
+        flip: Flip::new(copper.len(), &layers::PAIRS), copper, shown,
+        nets: Nets::new(root), notes: Notes::default(), own: Own::default(), vars: variables(root, src.name, src.file, src.settings), part_vars: HashMap::new(), used: BTreeSet::new(),
+        margins: Margins { ratio: setup("pad_to_paste_clearance_ratio"), ..margins(root, Margins { mask: mm(setup("pad_to_mask_clearance")), paste: mm(setup("pad_to_paste_clearance")), ratio: 0.0 }) },
+        tented: routing::tented(root), edge_clearance: mm(default_edge), locked: 0,
+        items: vec![], pours: Pours::default(), keepouts: vec![], unused: vec![], origins: Origins::new(src.file),
+    };
+    let mut read = cx.read(root);
+    for how in root.find("setup").map(routing::closed_up).unwrap_or_default() {
+        cx.notes.fab(&format!("the board's vias are to be {how}, which files made here do not say; tell your fab"), "");
+    }
+    if let Some(w) = stack::setup(root, "solder_mask_min_width").filter(|w| *w > 0.0) {
+        cx.notes.fab(&format!("KiCad leaves out solder mask narrower than {w} mm between openings, and files made here keep it; tell your fab, or make the openings smaller"), "");
+    }
+    let shape = outline::shape(std::mem::take(&mut read.edges), std::mem::take(&mut read.part_edges));
+    for (part, edges) in shape.inner {
+        let id = cx.project.new_id();
+        let item = cutout(&read.parts[part], &edges, id);
+        read.parts[part].footprint.items.push(item);
+    }
+    if shape.outline.is_empty() {
+        cx.notes.fab("the board has no closed outline on Edge.Cuts; draw one (Design > Board Shape)", "");
+    }
+    if shape.open > 0 {
+        cx.notes.fab(&format!("{} lines on Edge.Cuts close no shape and are left out", shape.open), "");
+    }
+    if shape.apart > 0 {
+        cx.notes.note(&format!("{} more outlines are outside the biggest one, as on a panel", shape.apart), "");
+    }
+    let (rules, classes, pad_classes) = cx.rules(root, src.settings, src.rules)?;
+    for (name, other) in std::mem::take(&mut cx.nets.renamed) {
+        cx.notes.note("a net's name differs from another's only in capitals, which are one net here, so it is renamed", &format!("{name} to {other}"));
+    }
+    for d in shared_names(&read.parts) {
+        cx.notes.note("parts have the same designator; give each its own (Tools > Annotation)", &d);
+    }
+    let stripped = cx.stripped(&read.ends);
+    let mut items = std::mem::take(&mut cx.items);
+    items.extend(std::mem::take(&mut cx.pours).in_order());
+    let mut board = Board {
+        id, name: src.name.into(), file: format!("{}.ccpcb", src.name), stack, layer_pairs: layers::PAIRS.to_vec(),
+        outline: shape.outline, cutouts: shape.cutouts, nets: std::mem::take(&mut cx.nets.list), classes, pad_classes, rules,
+        components: read.parts.into_iter().map(Into::into).collect(), items: items.into_iter().map(Into::into).collect(),
+        fab: stack::fab(root), stripped, keepout_kinds: std::mem::take(&mut cx.keepouts), ..Default::default()
+    };
+    board.unions = cx.unions(root, &made(&board));
+    let sentences = cx.notes.sentences(src.file);
+    let (locked, used) = (cx.locked, std::mem::take(&mut cx.used));
+    board.not_held = sentences.iter().filter(|(_, fab)| *fab).map(|(s, _)| s.clone()).collect();
+    out.warnings.extend(sentences.into_iter().map(|(s, _)| s));
+    if locked > 0 {
+        out.warnings.push(format!("{}: {locked} locked tracks, vias and zones can be moved here: only parts are locked", src.file));
+    }
+    if !used.is_empty() {
+        let list: Vec<String> = used.iter().map(|(m, name)| format!("{name} is Mechanical {m}")).collect();
+        out.info.push(format!("KiCad's drawing layers: {}", list.join(", ")));
+    }
+    coppercraft_pour::adopt(&mut board);
+    out.project.boards.push(board.into());
+    if !read.not_fitted.is_empty() {
+        out.info.push(format!("{} parts marked Do not populate are not fitted in the variant {VARIANT}", read.not_fitted.len()));
+        out.project.variants.push(StoredVariant { name: VARIANT.into(), not_fitted: read.not_fitted.into_iter().map(PartRef::Legacy).collect(), overrides: vec![], active: true });
+    }
+    Ok(())
+}
+
+/// The variant that leaves out what KiCad marks Do not populate.
+pub(super) const VARIANT: &str = "KiCad";

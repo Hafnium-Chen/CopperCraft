@@ -27,7 +27,7 @@ const GROUPS: [(&str, &str); 8] = [
     ("Drawing", "Drawing (CopperCraft only, off by default)"),
 ];
 
-const SCOPES: [&str; 5] = ["Automatic", "Flat", "Hierarchical", "Strict Hierarchical", "Global"];
+const SCOPES: [&str; 6] = ["Automatic", "Flat", "Hierarchical", "Strict Hierarchical", "Global", "KiCad"];
 
 /// The options for net names: the parameter, what `sch.set_net_naming` calls it, the text of its
 /// box and what it does.

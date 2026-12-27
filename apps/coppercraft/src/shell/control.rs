@@ -340,6 +340,7 @@ mod tests {
             ("project.new", json!({"name": "Other"})),
             ("project.open", json!({"path": dir.join("Work.ccprj")})),
             ("project.import_altium", json!({"path": dir.join("Board.PrjPcb")})),
+            ("project.import_kicad", json!({"path": dir.join("Board.kicad_pro")})),
             ("project.recover", json!({})),
             ("vcs.open", json!({"rev": "HEAD"})),
             ("vcs.discard", json!({})),

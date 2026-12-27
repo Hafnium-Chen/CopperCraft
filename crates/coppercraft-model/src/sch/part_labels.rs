@@ -262,9 +262,15 @@ pub use crate::contact::junction_points;
 
 /// The designator as drawn: U1 for an ordinary part, U1A and U1B for the units of a multi-unit one.
 pub fn part_designator(c: &Component) -> String {
-    if c.part_count > 1 && c.part >= 1 && c.part <= 26 {
-        format!("{}{}", c.designator, (b'A' + (c.part - 1) as u8) as char)
-    } else {
-        c.designator.clone()
+    format!("{}{}", c.designator, unit_letters(c))
+}
+
+/// Which unit of its part `c` is: A, B, and AA after Z. Nothing for a part of one unit.
+pub fn unit_letters(c: &Component) -> String {
+    let (mut n, mut out) = (if c.part_count > 1 { c.part } else { 0 }, String::new());
+    while n > 0 {
+        out.insert(0, char::from(b'A' + ((n - 1) % 26) as u8));
+        n = (n - 1) / 26;
     }
+    out
 }
