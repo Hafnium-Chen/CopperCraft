@@ -1020,9 +1020,24 @@ fn a_kept_document_without_its_file_stays_listed_with_a_warning() {
     let ghost = "Ghost.ccsch";
     std::fs::write(&header, format!("{text}{{\"sheet\":{{\"id\":5000,\"path\":\"{ghost}\"}}}}\n")).unwrap();
     let saved = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap();
-    assert!(saved.warnings.iter().any(|w| w.contains(ghost) && w.contains("is in the project's list but its file is not there") && w.contains("stays in the list")), "{:?}", saved.warnings);
+    assert!(saved.warnings.iter().any(|w| w.contains(ghost) && w.contains("is missing") && w.contains(".ccprj") && w.contains("put it back")), "{:?}", saved.warnings);
     assert!(std::fs::read_to_string(&header).unwrap().contains(&format!("\"path\":\"{ghost}\"")));
     assert!(!dir.join(ghost).exists());
+}
+
+#[test]
+fn a_missing_sheet_file_is_ours_when_the_autosave_knows_nothing() {
+    let dir = scratch("recovered-missing-sheet");
+    let (mut p, header, files) = saved_project(&dir);
+    let sheet = doc_names(&p, Some(&header)).sheets[0].clone();
+    std::fs::remove_file(dir.join(&sheet)).unwrap();
+    let (known, _) = guess_known(&p, &header, &dir.join("autosave.ccprj"));
+    p.left.knew(&header, known);
+    let saved = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap();
+    assert!(saved.warnings.is_empty(), "{:?}", saved.warnings);
+    assert_eq!(document_names(&tree(&dir)), document_names(&files));
+    assert_eq!(std::fs::read_to_string(&header).unwrap().lines().filter(|l| l.contains(&format!("\"path\":\"{sheet}\""))).count(), 1);
+    assert_eq!(open(&header).unwrap(), p);
 }
 
 #[test]

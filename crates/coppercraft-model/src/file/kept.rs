@@ -52,7 +52,7 @@ impl Previous {
             .kept
             .iter()
             .filter(|e| !there(*e))
-            .map(|e| format!("{} is in the project's list but its file is not there: it stays in the list. Fetch the file, or remove the document from the project", dir.join(&e.rel).display()))
+            .map(|e| format!("{} is missing: put it back, or take its line out of the .ccprj file", dir.join(&e.rel).display()))
             .collect();
         // The first of two with one id, as `previous` has it.
         let own = |sheet: bool| self.order.iter().rev().filter(|e| e.sheet == sheet && known.contains(e)).map(|e| (e.id, e.rel.clone())).collect();
@@ -126,6 +126,9 @@ fn shared_with(project: &Project, header: &Path, at: Option<SystemTime>) -> BTre
     let dir = dir_of(header);
     let had = |e: &Entry| {
         let file = dir.join(super::relative(&e.rel).ok()?);
+        if !file.exists() {
+            return Some(if e.sheet { project.sheets.iter().any(|s| s.id == e.id) } else { project.boards.iter().any(|b| b.id == e.id) });
+        }
         let text = std::fs::read_to_string(&file).ok()?;
         let (same, ours) = if e.sheet {
             let (now, ours) = (parse_sheet(&text, &e.rel).ok()?, project.sheets.iter().find(|s| s.id == e.id)?);
