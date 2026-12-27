@@ -913,7 +913,7 @@ mod tests {
         for (designator, x) in [("R1", "1000mil"), ("R2", "2000mil")] {
             s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, "1000mil"], "designator": designator})).unwrap();
         }
-        s.run("sch.connect", json!({"sheet": 0, "from": "R1.2", "to": "R2.1"})).unwrap();
+        s.run("sch.connect", json!({"from": "R1.2", "to": "R2.1"})).unwrap();
         for item in &mut s.project.sheets[0].items {
             let sch::Kind::Component(c) = &mut item.kind else { continue };
             let pin = if c.designator == "R1" { "2" } else { "1" };

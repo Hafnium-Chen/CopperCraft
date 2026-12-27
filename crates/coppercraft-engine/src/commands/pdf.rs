@@ -141,7 +141,7 @@ mod tests {
         s.run("vcs.commit", json!({"message": "first"})).unwrap();
         let short = s.run("vcs.log", json!({})).unwrap()["commits"][0]["short"].as_str().unwrap().to_string();
         for (cmd, file, pages) in [("export.pdf.schematic", "Schematic", 1), ("export.pdf.assembly", "Assembly", 2), ("export.pdf.fab_drawing", "Fab-Drawing", 1), ("export.pdf.bom", "BOM", 1)] {
-            let r = s.run(cmd, json!({"board": 0})).unwrap();
+            let r = s.run(cmd, if cmd.ends_with("schematic") { json!({}) } else { json!({"board": 0}) }).unwrap();
             let path = std::path::PathBuf::from(r["path"].as_str().unwrap());
             assert!(path.ends_with(format!("Project Outputs/{}-{file}.pdf", s.project.name)), "{path:?}");
             assert_eq!(r["pages"], pages, "{cmd}");

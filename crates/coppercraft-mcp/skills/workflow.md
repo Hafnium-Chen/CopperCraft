@@ -406,7 +406,7 @@ A project imported by an older version keeps the pin's own name: import it again
    (skew tuning), give a track of the shorter net and `"match_to"` its partner. This is what the app's Route >
    Interactive Length Tuning (T,R), Interactive Diff Pair Length Tuning (T,I) and Interactive Skew Tuning do with
    the mouse (keys 1/2 lower/raise the amplitude, 3/4 the gap).
-   A track or via on the wrong net (or on none) moves with `pcb.set_net {"board": 0, "items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`
+   A track or via on the wrong net (or on none) moves with `pcb.set_net {"items": [{"in": "board", "board": 0, "id": 12}], "net": "GND"}`
    (`"net": null` for no net); footprint pads take their nets from the schematic instead.
    `pcb.place.via` without `net` takes the net of the copper it lands on; where it touches two or more nets it
    refuses ("the via at (5.00mm, 0.20mm) touches VIN and GND; pass \"net\" ..."), so give `"net": "GND"`, or
