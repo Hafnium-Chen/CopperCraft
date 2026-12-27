@@ -282,8 +282,10 @@ impl Touching {
     }
 
     /// Whether all that track `e` touches still reaches `to`, a node it leads to, without it.
-    fn holds(&self, joins: &[Vec<usize>], gone: &[bool], e: usize, to: Option<usize>) -> bool {
+    fn holds(&self, joins: &[Vec<usize>], gone: &[bool], e: usize, to: Option<usize>, jog: &dyn Fn(usize) -> bool) -> bool {
         let edges = self.nodes;
+        // A jog where `e` leads that touches only what leads there too is held by the pad or via there.
+        let held = |x: usize| x < edges + joins.len() && jog(x - edges) && joins[e].contains(&joins[x - edges][0]) && self.of[x - edges].iter().all(|&y| y < edges + joins.len() && joins[y - edges].contains(&joins[x - edges][0]));
         let left = |x: usize| x < edges || x >= edges + joins.len() || x - edges != e && !gone[x - edges];
         let mut parent: Vec<usize> = (0..self.count).collect();
         let mut join = |a: usize, b: usize| {
@@ -294,7 +296,7 @@ impl Touching {
         for (k, j) in joins.iter().enumerate().filter(|(k, _)| left(edges + k)) {
             j.iter().chain(self.of[k].iter().filter(|&&x| left(x))).for_each(|&x| join(edges + k, x));
         }
-        self.of[e].iter().filter(|&&x| left(x)).all(|&x| to.is_some_and(|to| find(&mut parent, x) == find(&mut parent, to)))
+        self.of[e].iter().filter(|&&x| left(x) && !held(x)).all(|&x| to.is_some_and(|to| find(&mut parent, x) == find(&mut parent, to)))
     }
 }
 
@@ -321,7 +323,7 @@ pub(super) fn loops(b: &pcb::Board, world: &World, net: pcb::NetId) -> Vec<u64> 
     let touching = std::cell::LazyCell::new(|| Touching::new(b, world, net, &g));
     let on = on_routes(b, world, net);
     let on = |e: usize| OLD_LINKS.get() || on.contains(&g.edges[e].0);
-    let gone = loops_in(&g, &joins, &on, &on, &|| &touching);
+    let gone = loops_in(&g, &joins, &on, &on, &|_| false, &|| &touching);
     g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| e.0).collect()
 }
 
@@ -353,8 +355,10 @@ fn around(count: usize, links: Vec<[usize; 2]>) -> Vec<bool> {
 
 /// Which edges of `g` go so that it has no loop, of those that `may`; the stubs that leaves hanging
 /// go too, of those that may be a `stub`.
-fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: &dyn Fn(usize) -> bool, touching: &dyn Fn() -> &'t Touching) -> Vec<bool> {
-    let degree = |gone: &[bool], n: usize| joins.iter().zip(gone).filter(|(j, x)| !**x && j.contains(&n)).count();
+fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: &dyn Fn(usize) -> bool, old: &dyn Fn(usize) -> bool, touching: &dyn Fn() -> &'t Touching) -> Vec<bool> {
+    // Pieces with both ends in one pad or via, which lead nowhere.
+    let jog = |e: usize| joins[e].len() == 1 && old(e);
+    let degree = |gone: &[bool], n: usize| (0..joins.len()).filter(|&e| !gone[e] && !jog(e) && joins[e].contains(&n)).count();
     let passing = |n: usize| matches!(g.nodes[n], Node::Free(..)) || g.loose.contains(&n);
     // The nodes of track `e` that lead somewhere: pads, vias, and meeting points with other tracks.
     let leads = |gone: &[bool], e: usize| -> Vec<usize> { joins[e].iter().copied().filter(|&n| !passing(n) || degree(gone, n) > 1).collect() };
@@ -374,7 +378,7 @@ fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, st
                 parent[ru] = rv;
             }
         }
-        if need.iter().all(|&n| find(&mut parent, n) == find(&mut parent, need[0])) && touching().holds(joins, &gone, e, need.first().copied()) {
+        if need.iter().all(|&n| find(&mut parent, n) == find(&mut parent, need[0])) && touching().holds(joins, &gone, e, need.first().copied(), &jog) {
             gone[e] = true;
         }
     }
@@ -392,11 +396,11 @@ fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, st
             if !passing(n) || degree(&gone, n) != 1 || had < 2 {
                 continue;
             }
-            if let Some(e) = (0..g.edges.len()).find(|&e| !gone[e] && joins[e].contains(&n))
+            if let Some(e) = (0..g.edges.len()).find(|&e| !gone[e] && !jog(e) && joins[e].contains(&n))
                 && stub(e)
                 && let need = leads(&gone, e)
                 && need.len() < 2
-                && touching().holds(joins, &gone, e, need.first().copied())
+                && touching().holds(joins, &gone, e, need.first().copied(), &jog)
             {
                 gone[e] = true;
                 changed = true;
@@ -405,6 +409,17 @@ fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, st
         if !changed {
             break;
         }
+    }
+    // The jogs that led only to what went.
+    let ends = |e: usize| [g.runs[e].line[0], g.runs[e].line[g.runs[e].line.len() - 1]];
+    let meet = |a: usize, p: Point, b: usize| g.runs[a].layer == g.runs[b].layer && ends(b).into_iter().any(|q| near(p, q));
+    while let Some(j) = (0..joins.len()).find(|&j| {
+        let n = joins[j][0];
+        let there = |went: bool, p: Point| (0..joins.len()).any(|o| o != j && old(o) && gone[o] == went && joins[o].contains(&n) && meet(j, p, o));
+        let bare = passing(n) && degree(&gone, n) == 0 && (0..joins.len()).any(|o| gone[o] && joins[o].contains(&n));
+        !gone[j] && jog(j) && (bare || ends(j).into_iter().any(|p| there(true, p) && !there(false, p))) && touching().holds(joins, &gone, j, Some(n), &jog)
+    }) {
+        gone[j] = true;
     }
     gone
 }
@@ -439,7 +454,7 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<(BTreeSet<Id>, Cuts)> {
     let may = replaceable(&g, &joins, &is_new);
     let on = on_routes(&work, &world, net);
     let on = |e: usize| on.contains(&g.edges[e].0);
-    let gone = loops_in(&g, &joins, &|e| may[e].0 || may[e].1 && on(e), &|e| may[e].0 || may[e].2 && on(e), &|| &touching);
+    let gone = loops_in(&g, &joins, &|e| may[e].0 || may[e].1 && on(e), &|e| may[e].0 || may[e].2 && on(e), &|e| !is_new[e], &|| &touching);
     if !gone.contains(&true) {
         return None;
     }
