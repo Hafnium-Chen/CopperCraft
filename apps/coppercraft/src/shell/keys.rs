@@ -280,7 +280,7 @@ impl Shell {
 
     /// One stroke typed as text (the dev hook): a resolved command, if any.
     pub(super) fn press_text(&mut self, stroke: &str) -> Option<String> {
-        if self.via_pick_key(stroke) || self.pair_offer_key(stroke) || self.size_pick_key(stroke) || self.pick_list_key(stroke) {
+        if self.via_pick_key(stroke) || self.size_pick_key(stroke) || self.pick_list_key(stroke) {
             return None;
         }
         if self.keys.pending.is_none() && self.tune_key(stroke) {
@@ -351,8 +351,8 @@ impl Shell {
         if self.search_keys(ctx) {
             return;
         }
-        // A list at the cursor (via net, pair offer, width or via size) has the keyboard while it is open.
-        if self.via_pick_keys(ctx) || self.pair_offer_keys(ctx) || self.size_pick_keys(ctx) || self.pick_list_keys(ctx) {
+        // A list at the cursor (via net, width or via size) has the keyboard while it is open.
+        if self.via_pick_keys(ctx) || self.size_pick_keys(ctx) || self.pick_list_keys(ctx) {
             return;
         }
         if let Some(text) = self.keys.to_system.take() {
@@ -903,6 +903,16 @@ mod tests {
         }
         let mut k = Keys::altium();
         assert_eq!(resolves(&mut k, "Ctrl+Shift+L", Context::Pcb).as_deref(), Some("edit.align.align_left"));
+    }
+
+    #[test]
+    fn pcb_single_and_pair_routing_keep_their_own_chords() {
+        let mut k = Keys::altium();
+        for (keys, command) in [(["U", "I"], "pcb.route.diff_pair"), (["P", "I"], "pcb.route.diff_pair"), (["U", "T"], "pcb.route.interactive"), (["P", "T"], "pcb.route.interactive")] {
+            assert_eq!(resolves(&mut k, keys[0], Context::Pcb), None);
+            assert_eq!(resolves(&mut k, keys[1], Context::Pcb).as_deref(), Some(command), "{},{}", keys[0], keys[1]);
+        }
+        assert_eq!(resolves(&mut k, "Ctrl+W", Context::Pcb).as_deref(), Some("pcb.route.interactive"));
     }
 
     #[test]
