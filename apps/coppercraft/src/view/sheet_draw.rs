@@ -196,6 +196,14 @@ pub(super) fn name_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb:
     }
 }
 
+/// Draw a port in `style`: its outline and its name.
+pub fn port(p: &egui::Painter, xf: &Xf, port: &sch::Port, style: &sch::Style) {
+    let outline: Vec<Pos2> = port.shape().iter().map(|q| xf.p(*q)).collect();
+    p.add(Shape::convex_polygon(outline, fill_rgb(style.fill.unwrap_or(PORT_FILL)), Stroke::new(1.0 + glow_px(), rgb(style.color.unwrap_or(PORT_LINE)))));
+    let (at, angle, anchor) = port.text_place(look::TEXT_GAP);
+    name_in(p, xf, &port.font.face, sch::LabelPlace { text: port.name.clone(), at, anchor: (anchor, 0.5), size: port.font.height(), angle, flipped: false }, rgb(port.text_color.unwrap_or(PORT_TEXT)));
+}
+
 /// Draw a net label.
 pub fn net_label(p: &egui::Painter, xf: &Xf, l: &sch::Label) {
     net_label_in(p, xf, l, rgb(NET_LABEL));
@@ -306,12 +314,7 @@ pub(super) fn sheet_items(
             sch::Kind::NoErc { at, violation } => no_erc(p, xf.p(*at), xf.len(NO_ERC_R), violation.is_some(), 1.5),
             sch::Kind::NetLabel(l) => net_label_in(p, xf, l, rgb(item.style.color.unwrap_or(NET_LABEL))),
             sch::Kind::PowerPort(pp) => power_port_in(p, xf, pp, rgb(item.style.color.unwrap_or(POWER))),
-            sch::Kind::Port(port) => {
-                let outline: Vec<Pos2> = port.shape().iter().map(|q| xf.p(*q)).collect();
-                p.add(Shape::convex_polygon(outline, fill_rgb(item.style.fill.unwrap_or(PORT_FILL)), Stroke::new(1.0 + glow_px(), rgb(item.style.color.unwrap_or(PORT_LINE)))));
-                let (at, angle, anchor) = port.text_place(look::TEXT_GAP);
-                name_in(p, xf, &port.font.face, sch::LabelPlace { text: port.name.clone(), at, anchor: (anchor, 0.5), size: port.font.height(), angle, flipped: false }, rgb(port.text_color.unwrap_or(PORT_TEXT)));
-            }
+            sch::Kind::Port(port) => self::port(p, xf, port, &item.style),
             sch::Kind::SheetSymbol(s) => {
                 let r = egui::Rect::from_two_pos(xf.p(s.at), xf.p(s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)));
                 p.rect(r, 0.0, fill_rgb(SHEET_FILL), Stroke::new(1.0 + glow_px(), rgb(SHEET_LINE)), egui::StrokeKind::Middle);
