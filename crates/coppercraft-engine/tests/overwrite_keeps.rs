@@ -221,6 +221,33 @@ fn save_as_onto_its_own_file_keeps_theirs() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Save Copy As onto the open project's own file is refused: the next save stays a save, keeping
+/// the other session's sheet instead of a copy of one.
+#[test]
+fn save_copy_onto_the_open_file_is_refused() {
+    let dir = temp("copy-own");
+    let (mut a, mut b, file) = two(&dir);
+    run(&mut b, "sch.sheet.add", json!({"name": "Extra"}));
+    part(&mut b, 1, "R1");
+    run(&mut b, "project.save", json!({}));
+    run(&mut a, "sch.sheet.add", json!({"name": "Extra"}));
+    part(&mut a, 1, "R2");
+    let held = on_disk(&dir);
+    for overwrite in [false, true] {
+        let e = a.run("project.save_copy", json!({"path": file, "overwrite": overwrite})).unwrap_err().to_string();
+        assert!(e.contains("open project") && e.contains("project.save") && e.contains("instead"), "{e}");
+    }
+    assert_eq!(on_disk(&dir), held, "a refused copy writes nothing");
+    assert_eq!(a.path.as_deref(), Some(file.as_path()));
+    let r = run(&mut a, "project.save", json!({"overwrite": true}));
+    assert!(r["warnings"].to_string().contains("Extra, which is new here, is now called Extra 2"), "{r}");
+    assert_eq!(sheets(&open(&file)).into_iter().map(|s| s.0).collect::<Vec<_>>(), ["Main", "Extra", "Extra 2"]);
+    let after = on_disk(&dir);
+    run(&mut a, "project.save", json!({}));
+    assert_eq!(on_disk(&dir), after);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// An id this session once saved and gave up can come back as somebody else's sheet or board.
 #[test]
 fn an_id_known_here_is_not_the_document_known_here() {

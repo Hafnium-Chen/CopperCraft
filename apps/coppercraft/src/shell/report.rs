@@ -150,7 +150,7 @@ fn body(ui: &mut Ui, kind: Kind, fields: &mut Fields) {
     let mut left = ui.new_child(UiBuilder::new().max_rect(egui::Rect::from_min_size(area.min, vec2(left_w, height))).id_salt("report_fields"));
     let mut right = ui.new_child(UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::pos2(right_x, area.top()), vec2(right_w, height))).id_salt("report_preview"));
     egui::ScrollArea::vertical().id_salt("report_fields_scroll").max_height(height).auto_shrink([false, false]).show(&mut left, |ui| fields_column(ui, kind, fields));
-    egui::ScrollArea::vertical().id_salt("report_preview_scroll").max_height(height).auto_shrink([false, false]).show(&mut right, |ui| preview(ui, kind, fields));
+    egui::ScrollArea::vertical().id_salt("report_preview_scroll").max_height(height).auto_shrink([false, false]).show(&mut right, |ui| preview(ui, kind, fields, height));
     ui.advance_cursor_after_rect(outer);
 }
 
@@ -173,12 +173,16 @@ fn multiline(ui: &mut Ui, text: &mut String) {
     ui.add(egui::TextEdit::multiline(text).desired_rows(ROWS).desired_width(f32::INFINITY).frame(frame));
 }
 
-fn preview(ui: &mut Ui, kind: Kind, fields: &Fields) {
+/// `height` is that of the column, which the box fills.
+fn preview(ui: &mut Ui, kind: Kind, fields: &Fields, height: f32) {
     let t = Tokens::get();
+    let bottom = ui.cursor().top() + height;
     ui.spacing_mut().item_spacing.y = 8.0;
     ui.label("Exactly what will be copied");
     Frame::NONE.fill(t.control_fill).stroke(Stroke::new(1.0, t.control_border)).corner_radius(6).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        // Less the margin and the line round it.
+        ui.set_min_height((bottom - ui.cursor().top() - 12.0).max(0.0));
         ui.spacing_mut().item_spacing.y = 6.0;
         let has_title = !fields.title.trim().is_empty();
         for (i, line) in report_text(kind, fields).lines().enumerate() {
