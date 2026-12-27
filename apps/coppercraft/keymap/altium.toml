@@ -301,6 +301,51 @@ command = "pcb.layer_stack"
 context = "pcb"
 
 [[bind]]
+keys = "D,S,R"
+command = "pcb.design.board_shape.redefine_board_shape"
+context = "pcb"
+
+[[bind]]
+keys = "D,S,D"
+command = "pcb.design.board_shape.define_from_selected_objects"
+context = "pcb"
+
+[[bind]]
+keys = "D,S,V"
+command = "pcb.design.board_shape.move_board_vertices"
+context = "pcb"
+
+[[bind]]
+keys = "D,S,M"
+command = "pcb.design.board_shape.move_board_shape"
+context = "pcb"
+
+[[bind]]
+keys = "D,S,P"
+command = "pcb.design.board_shape.create_primitives_from_board_shape"
+context = "pcb"
+
+[[bind]]
+keys = "D,S,B"
+command = "pcb.design.board_shape.define_from_3d_body"
+context = "pcb"
+
+[[bind]]
+keys = "D,S,E"
+command = "pcb.design.board_shape.edit_board_shape"
+context = "pcb"
+
+[[bind]]
+keys = "D,S,L"
+command = "pcb.design.board_shape.define_split_line"
+context = "pcb"
+
+[[bind]]
+keys = "D,S,A"
+command = "pcb.design.board_shape.auto_position_sheet"
+context = "pcb"
+
+[[bind]]
 keys = "V,D"
 command = "view.fit_document"
 
