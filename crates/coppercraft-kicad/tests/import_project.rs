@@ -162,7 +162,13 @@ fn plotted_apart(cli: &Path, board: &Path, dir: &Path) -> Vec<Apart> {
     let imported = import_project(board).unwrap();
     coppercraft_gerber::export(&imported.project.boards[0], &ours, &coppercraft_gerber::Options { absolute: true, ..Default::default() }).unwrap();
     let (drilled, drills) = (holes(&theirs), holes(&ours));
-    let (theirs, ours) = (layers(&theirs), layers(&ours));
+    let (mut theirs, ours) = (layers(&theirs), layers(&ours));
+    // Only the middle of an outline's line counts, and ours are 0.1 mm wide: a line of 1 um would miss every pixel.
+    for o in theirs.iter_mut().filter(|(_, l)| l.kind == coppercraft_gerber::read::Kind::Profile).flat_map(|(_, l)| &mut l.objs) {
+        if let coppercraft_gerber::read::Geom::Stroke { width, .. } = &mut o.geom {
+            *width = (*width).max(100_000);
+        }
+    }
     let letters = texts(&imported.project.boards[0]);
     let mut out = vec![];
     for (what, (n, some)) in [("holes we lack", missing(&drilled, &drills)), ("holes KiCad lacks", missing(&drills, &drilled))] {
