@@ -157,7 +157,7 @@ impl<'a> Sx<'a> {
     }
 
     pub(super) fn resolve(&mut self, text: &str, who: &str) -> String {
-        resolved(text, |v| self.field_vars.get(&v.to_uppercase()).or_else(|| self.vars.get(v)).cloned(), &mut self.notes, who)
+        resolve_vars(&self.field_vars, self.vars, text, &mut self.notes, who)
     }
 
     /// The same for the name of a net on the sheet of `file`. What differs by the use of that sheet
@@ -589,49 +589,175 @@ fn name_channels(tree: &Tree, placed: &[Vec<Placed>], ids: &HashMap<(usize, Stri
     }
 }
 
-/// A KiCad variant: which parts it fits or leaves out, and the values it changes.
+/// A KiCad variant: which parts it fits or leaves out, and the fields it changes.
 #[derive(Default)]
 struct Changes {
-    fitted: BTreeMap<String, bool>,
-    values: Vec<(PartRef, Param)>,
+    off: BTreeMap<String, bool>,
+    values: BTreeMap<(String, String), Param>,
+}
+
+/// `text` with the variables of a part's fields and its sheet filled in.
+fn resolve_vars(fields: &Vars, vars: &Vars, text: &str, notes: &mut Notes, who: &str) -> String {
+    resolved(text, |v| fields.get(&v.to_uppercase()).or_else(|| vars.get(v)).cloned(), notes, who)
+}
+
+/// What a variant changes that our overrides cannot hold.
+pub(super) const CANNOT: [(&str, &str); 4] = [
+    ("in_bom", "a variant changes whether a part is in the bill of materials, which it cannot here"),
+    ("on_board", "a variant changes whether a part is on the board, which it cannot here"),
+    ("in_pos_files", "a variant changes whether a part is in the position files, which it cannot here"),
+    ("exclude_from_sim", "a variant changes whether a part is excluded from simulation, which it cannot here"),
+];
+
+/// Note `text` of `who` once, so a part of several units or a designator used twice is not counted twice.
+fn told(notes: &mut Notes, seen: &mut BTreeSet<(String, String)>, text: &str, who: &str) {
+    if seen.insert((text.to_string(), who.to_string())) {
+        notes.note(text, who);
+    }
+}
+
+/// Whether a sheet symbol above `u` leaves this use out in `name`.
+fn sheet_off(u: &Use, name: &str) -> bool {
+    u.levels.iter().any(|(base, nodes)| {
+        let mut off = *base;
+        for v in nodes.iter().filter(|v| child_text(v, "name") == Some(name)) {
+            if let Some(dnp) = child_text(v, "dnp") {
+                off = dnp == "yes";
+            }
+        }
+        off
+    })
+}
+
+/// Whether unit `unit` of `p` is left out in `name`.
+fn unit_off(p: &Placed, unit: &Unit, u: &Use, name: &str) -> bool {
+    if sheet_off(u, name) {
+        return true;
+    }
+    let mut off = p.not_fitted;
+    for v in unit.variants.iter().filter(|v| child_text(v, "name") == Some(name)) {
+        if let Some(dnp) = child_text(v, "dnp") {
+            off = dnp == "yes";
+        }
+    }
+    off
 }
 
 /// What KiCad does not fit, and its own variants.
-fn variants(tree: &Tree, placed: &[Vec<Placed>], settings: &Value, out: &mut Imported) {
-    let mut off: BTreeSet<String> = BTreeSet::new();
-    let mut named: BTreeMap<String, Changes> = BTreeMap::new();
-    for v in settings["schematic"]["variants"].as_array().into_iter().flatten().filter_map(|v| v["name"].as_str().or(v.as_str())) {
-        named.entry(v.into()).or_default();
+fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Value, out: &mut Imported) {
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for v in settings["schematic"]["variants"].as_array().into_iter().flatten() {
+        if let Some(name) = v["name"].as_str().or(v.as_str()).filter(|n| !n.is_empty()) {
+            names.insert(name.into());
+        }
     }
-    let mut notes = Notes::default();
-    for (file, placed) in placed.iter().enumerate() {
+    for p in placed.iter().flatten() {
+        for unit in &p.units {
+            names.extend(unit.variants.iter().filter_map(|v| child_text(v, "name").filter(|n| !n.is_empty()).map(String::from)));
+        }
+    }
+    for u in &tree.uses {
+        for (_, nodes) in &u.levels {
+            names.extend(nodes.iter().filter_map(|v| child_text(v, "name").filter(|n| !n.is_empty()).map(String::from)));
+        }
+    }
+    let mut changes: BTreeMap<String, Changes> = names.into_iter().map(|name| (name, Changes::default())).collect();
+    let fields: HashMap<(usize, Id), Vars> = out.project.sheets.iter().enumerate().flat_map(|(file, sheet)| {
+        sheet.items.iter().filter_map(move |item| {
+            let Kind::Component(c) = &item.kind else { return None };
+            let vars: Vars = c.params.iter().map(|p| (p.name.to_uppercase(), p.value.clone())).collect();
+            Some(((file, item.id), vars))
+        })
+    }).collect();
+    let (mut off, mut occurrences) = (BTreeSet::new(), BTreeMap::<(String, u32), usize>::new());
+    let (mut notes, mut seen) = (Notes::default(), BTreeSet::new());
+    for (file, parts) in placed.iter().enumerate() {
         let uses: Vec<&Use> = tree.uses.iter().filter(|u| u.file == file).collect();
-        for p in placed.iter().filter(|p| !p.drawing) {
-            for (u, unit) in uses.iter().zip(&p.units) {
-                if p.not_fitted || u.not_fitted {
+        for p in parts.iter().filter(|p| !p.drawing) {
+            for (nth, (u, unit)) in uses.iter().zip(&p.units).enumerate() {
+                let designator = unit.designator.as_str();
+                if !designator.is_empty() {
+                    *occurrences.entry((unit.designator.clone(), unit.part)).or_default() += 1;
+                }
+                if (p.not_fitted || u.not_fitted) && !designator.is_empty() {
                     off.insert(unit.designator.clone());
                 }
+                for (name, Changes { off: fit, .. }) in changes.iter_mut() {
+                    let entry = fit.entry(unit.designator.clone()).or_insert(false);
+                    *entry |= unit_off(p, unit, u, name);
+                }
                 for v in &unit.variants {
-                    let Changes { fitted, values } = named.entry(child_text(v, "name").unwrap_or("").into()).or_default();
-                    if let Some(dnp) = child_text(v, "dnp") {
-                        fitted.insert(unit.designator.clone(), dnp != "yes");
-                    }
+                    let Some(name) = child_text(v, "name").filter(|n| !n.is_empty()) else { continue };
+                    let Some(Changes { values, .. }) = changes.get_mut(name) else { continue };
+                    // The part as it is in this use of its sheet and in this variant.
+                    let mut own = fields.get(&(file, p.id)).cloned().unwrap_or_default();
+                    own.insert("REFERENCE".into(), unit.designator.clone());
+                    let changed = |f: &Node| Some((child_text(f, "name")?.to_uppercase(), child_text(f, "value")?.to_string()));
+                    let new: Vars = v.find_all("field").filter_map(changed).filter(|(k, _)| k != "REFERENCE").collect();
+                    let sheet = texts[file].each.get(nth).unwrap_or(&texts[file].fixed);
                     for f in v.find_all("field") {
-                        let (name, value) = (child_text(f, "name").unwrap_or(""), child_text(f, "value").unwrap_or(""));
-                        if matches!(name, "Footprint" | "Reference") {
-                            notes.note(&format!("a variant changes the {name}, which it cannot here"), &unit.designator);
-                        } else {
-                            values.push((PartRef::Legacy(unit.designator.clone()), Param { name: name.into(), value: value.into() }));
+                        let field = child_text(f, "name").unwrap_or("");
+                        let value = child_text(f, "value").unwrap_or("");
+                        if ["Footprint", "Reference"].iter().any(|n| field.eq_ignore_ascii_case(n)) {
+                            told(&mut notes, &mut seen, &format!("a variant changes the {field}, which it cannot here"), designator);
+                        } else if !field.is_empty() {
+                            let this = field.to_uppercase();
+                            // A field that names itself has what it was before.
+                            let get = |v: &str| {
+                                let v = v.to_uppercase();
+                                new.get(&v).filter(|_| v != this).or_else(|| own.get(&v)).cloned()
+                            };
+                            let value = resolved(value, |v| get(v).or_else(|| sheet.get(v).cloned()), &mut notes, designator);
+                            values.insert((unit.designator.clone(), field.to_ascii_lowercase()), Param { name: field.into(), value });
                         }
                     }
-                    if ["in_bom", "on_board", "in_pos_files", "exclude_from_sim"].iter().any(|w| v.find(w).is_some()) {
-                        notes.note("a variant changes whether a part is in the bill of materials, on the board or in the position file, which it cannot here", &unit.designator);
+                    for (word, text) in CANNOT {
+                        if v.find(word).is_some() {
+                            told(&mut notes, &mut seen, text, designator);
+                        }
                     }
                 }
             }
         }
     }
+    for u in &tree.uses {
+        let who = u.names.last().map_or("", String::as_str);
+        for (_, nodes) in &u.levels {
+            for v in nodes {
+                if child_text(v, "name").is_none_or(|n| n.is_empty()) {
+                    continue;
+                }
+                for f in v.find_all("field") {
+                    let field = child_text(f, "name").unwrap_or("");
+                    if !field.is_empty() {
+                        told(&mut notes, &mut seen, &format!("a variant changes the {field} of a sheet, which it cannot here"), who);
+                    }
+                }
+                for (word, text) in CANNOT {
+                    if v.find(word).is_some() {
+                        told(&mut notes, &mut seen, &text.replace("a part", "a sheet"), who);
+                    }
+                }
+            }
+        }
+    }
+    let repeated: BTreeSet<String> = occurrences.iter().filter(|(_, n)| **n > 1).map(|((d, _), _)| d.clone()).collect();
+    for d in repeated {
+        told(&mut notes, &mut seen, "parts have the same designator; give each its own (Tools > Annotation)", &d);
+        if off.contains(&d) || changes.values().any(|c| c.off.get(&d) == Some(&true)) {
+            told(&mut notes, &mut seen, "parts marked Do not populate share a designator with another part, so they are fitted here; give each its own (Tools > Annotation)", &d);
+        }
+    }
     let refs = |list: &BTreeSet<String>| list.iter().cloned().map(PartRef::Legacy).collect::<Vec<_>>();
+    let known: BTreeSet<&str> = occurrences.keys().map(|(d, _)| d.as_str()).collect();
+    // What only the footprints say is left out: it is so in every variant.
+    let board_only: BTreeSet<String> = out.project.variants.iter().find(|v| v.name == VARIANT)
+        .map(|v| v.not_fitted.iter().map(|r| r.was().to_string()).filter(|d| !off.contains(d)).collect())
+        .unwrap_or_default();
+    // The fields of a part come from its symbol, when it has one.
+    for v in &mut out.project.variants {
+        v.overrides.retain(|(r, _)| !known.contains(r.was()));
+    }
     if !off.is_empty() {
         match out.project.variants.iter_mut().find(|v| v.name == VARIANT) {
             Some(v) => {
@@ -644,12 +770,23 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], settings: &Value, out: &mut Imp
             }
         }
     }
-    for (name, Changes { fitted, values: overrides }) in named {
-        let mut gone = off.clone();
-        for (d, yes) in fitted {
-            if yes { gone.remove(&d) } else { gone.insert(d) };
+    for (name, Changes { off: fit, values }) in changes {
+        let mut gone: BTreeSet<String> = fit.into_iter().filter(|(d, off)| *off && !d.is_empty()).map(|(d, _)| d).collect();
+        let overrides: Vec<(PartRef, Param)> = values.into_iter().map(|((d, _), p)| (PartRef::Legacy(d), p)).collect();
+        match out.project.variants.iter_mut().find(|v| v.name == name) {
+            Some(v) => {
+                // A part this variant fits on the schematic is fitted, though its footprint is not updated.
+                v.not_fitted.retain(|r| !off.contains(r.was()) || gone.contains(r.was()));
+                let more: Vec<PartRef> = refs(&gone).into_iter().filter(|r| !v.not_fitted.contains(r)).collect();
+                v.not_fitted.extend(more);
+                v.overrides.extend(overrides);
+            }
+            None => {
+                gone.extend(board_only.iter().cloned());
+                let active = name == VARIANT;
+                out.project.variants.push(StoredVariant { name, not_fitted: refs(&gone), overrides, active });
+            }
         }
-        out.project.variants.push(StoredVariant { name, not_fitted: refs(&gone), overrides, active: false });
     }
     out.warnings.extend(notes.sentences("the schematic").into_iter().map(|(s, _)| s));
 }
@@ -715,7 +852,7 @@ pub(super) fn import(dir: &Path, name: &str, tops: &[(PathBuf, String)], setting
     let ids = symbols(&tree, &out.project);
     out.project.params.extend(net_variables(&tree, &texts, &varying, &ids));
     name_channels(&tree, &placed, &ids, &mut out.project);
-    variants(&tree, &placed, settings, out);
+    variants(&tree, &placed, &texts, settings, out);
     link_board(&ids, out);
     Ok(())
 }
