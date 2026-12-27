@@ -31,7 +31,7 @@ pub use find::{anchors, board_item_box, board_selected, component_box, footprint
 use coppercraft_engine::Sel;
 use coppercraft_engine::commands::{self, Handle};
 use coppercraft_model::flip::Flip;
-use coppercraft_model::geom::{Coord, Point};
+use coppercraft_model::geom::{Coord, Point, Rect};
 use coppercraft_model::geom::pt;
 use coppercraft_model::outline as shape;
 use coppercraft_model::sch_look as look;
@@ -251,8 +251,9 @@ fn glow_text(p: &egui::Painter, xf: &Xf, of: impl FnOnce() -> coppercraft_model:
     }
 }
 
-/// A grip on a selected item `id`, at `at`: vertex `index` of a wire, bus or signal harness, or
-/// edge or corner `index` (in [`Handle::ALL`]) of a box such as a sheet symbol.
+/// A grip on a selected item `id`, at `at`: point `index` of an item with point grips (a wire,
+/// bus, signal harness, line, polyline, polygon, bezier or blanket), or edge or corner `index`
+/// (in [`Handle::ALL`]) of a box such as a sheet symbol.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grip {
     pub id: u64,
@@ -260,14 +261,48 @@ pub struct Grip {
     pub at: Point,
 }
 
-/// The grips of the items `ids` on `sheet`: one at each vertex of a wire, bus or signal harness,
-/// and on the corners and edges of a box, but not on top of an entry.
+/// The points of an item that moves by its vertices: a wire, bus or harness, a line, polyline,
+/// polygon or bezier, or a blanket that is not a plain rectangle.
+pub fn vertex_points(kind: &sch::Kind) -> Option<std::borrow::Cow<'_, [Point]>> {
+    match kind {
+        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => Some(points.as_slice().into()),
+        sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => Some(vec![*a, *b].into()),
+        sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::Polygon { points, .. } | sch::Shape::Bezier { points, .. }) => Some(points.as_slice().into()),
+        sch::Kind::Blanket(blanket) if !plain_rect(&blanket.points) => Some(blanket.points.as_slice().into()),
+        _ => None,
+    }
+}
+
+/// Whether `points` are the four corners of one level, upright rectangle.
+fn plain_rect(points: &[Point]) -> bool {
+    if points.len() != 4 {
+        return false;
+    }
+    let r: Rect = points.iter().copied().collect();
+    if r.width() <= 0 || r.height() <= 0 {
+        return false;
+    }
+    let corners = [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)];
+    corners.iter().all(|c| points.contains(c))
+}
+
+/// The box of an item that has edge and corner grips: [`commands::frame`], except that a blanket
+/// only has a box when its outline is one plain rectangle.
+pub fn grip_frame(kind: &sch::Kind) -> Option<Rect> {
+    match kind {
+        sch::Kind::Blanket(blanket) if !plain_rect(&blanket.points) => None,
+        _ => commands::frame(kind),
+    }
+}
+
+/// The grips of the items `ids` on `sheet`: one at each point of an item with point grips, and
+/// on the corners and edges of a box, but not on top of an entry.
 pub fn sheet_grips(sheet: &sch::Sheet, ids: &[u64]) -> Vec<Grip> {
     let mut out = vec![];
     for i in sheet.items.iter().filter(|i| ids.contains(&i.id.0)) {
-        if let sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } = &i.kind {
+        if let Some(points) = vertex_points(&i.kind) {
             out.extend(points.iter().enumerate().map(|(index, at)| Grip { id: i.id.0, index, at: *at }));
-        } else if let Some(r) = commands::frame(&i.kind) {
+        } else if let Some(r) = grip_frame(&i.kind) {
             let on = commands::edge_points(&i.kind);
             let spots = Handle::ALL.iter().enumerate().map(|(index, h)| Grip { id: i.id.0, index, at: h.0.at(r) });
             out.extend(spots.filter(|g| on.iter().all(|p| p.0 != g.at)));
