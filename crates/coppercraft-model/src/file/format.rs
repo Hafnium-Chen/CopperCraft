@@ -37,7 +37,7 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 ///
 /// `ccpcb 4`: tracks with settings of their own in the Altium file, how a via is closed up (IPC-4761), and the fonts of [`for_fonts`].
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
-    let closed = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Via(v) if v.mask.protection.is_some());
+    let closed = |i: &crate::Shared<pcb::Item>| matches!(&i.kind, pcb::Kind::Via(v) if v.mask.protection.is_some());
     if !b.own_settings.is_empty() || b.items.iter().chain(&b.shelved).any(closed) {
         return BOARD_FORMAT;
     }
