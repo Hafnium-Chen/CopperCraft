@@ -8,12 +8,19 @@ mod nets;
 
 use common::*;
 use coppercraft_kicad::project::Imported;
+use coppercraft_model::geom::{Point, mm, pt};
 use coppercraft_model::sch::{Component, Kind, PartType};
 use coppercraft_model::variant::PartRef;
 use nets::{apart, kicad_nets, our_nets};
 use page::{Page, pin, power, symbol};
 use coppercraft_kicad::project::import_project;
 use std::path::{Path, PathBuf};
+
+fn sheet_point(x: f64, y: f64) -> Point {
+    let grid = 2_540_000;
+    let flip = (mm(210.0) + grid / 2) / grid * grid;
+    pt(mm(x), flip - mm(y))
+}
 
 fn library() -> Vec<String> {
     vec![
@@ -195,4 +202,61 @@ fn sheets_that_cannot_be_opened_are_refused_or_told() {
     std::fs::write(dir.join("p.kicad_sch"), old).unwrap();
     let e = import_project(&dir.join("p.kicad_sch")).err().unwrap();
     assert!(e.contains("KiCad 7 or older") && e.contains("open it in KiCad 10, save it"), "{e}");
+}
+
+#[test]
+fn a_visible_field_of_a_label_is_a_text() {
+    let dir = temp_dir("label-field");
+    let mut top = Page::new();
+    top.add(&format!(
+        "(global_label \"SIG\" (shape input) (at 50.8 50.8 0) {} (uuid \"{}\") (property \"Note\" \"Keep this\" (at 63.5 38.1 0) (effects (font (size 2.54 2.54)))))",
+        page::FONT, page::uuid()
+    ));
+    top.save(&dir.join("p.kicad_sch"), &[]);
+    let got = import_project(&dir.join("p.kicad_sch")).unwrap();
+    let texts: Vec<_> = got.project.sheets[0].items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t) } else { None }).collect();
+    assert_eq!(texts.len(), 1);
+    assert_eq!((texts[0].text.as_str(), texts[0].at, texts[0].size), ("Keep this", sheet_point(63.5, 38.1), mm(3.6)));
+}
+
+#[test]
+fn a_hidden_field_of_a_label_is_left_out() {
+    let dir = temp_dir("label-hidden");
+    let mut top = Page::new();
+    top.add(&format!(
+        "(global_label \"SIG\" (shape input) (at 50.8 50.8 0) {} (uuid \"{}\") (property \"Note\" \"Secret\" (at 63.5 38.1 0) (hide yes) {}))",
+        page::FONT, page::uuid(), page::FONT
+    ));
+    top.save(&dir.join("p.kicad_sch"), &[]);
+    let got = import_project(&dir.join("p.kicad_sch")).unwrap();
+    assert!(!got.project.sheets[0].items.iter().any(|i| matches!(i.kind, Kind::Text(_))));
+    assert!(got.warnings.iter().any(|w| w.contains("the hidden field Note of a label is left out")), "{:?}", got.warnings);
+}
+
+#[test]
+fn a_shown_name_of_a_sheet_field_is_a_text() {
+    let dir = temp_dir("sheet-field");
+    let (mut top, sub) = (Page::new(), Page::new());
+    top.sheet("Sub", "sub.kicad_sch", (10.0, 10.0), "(property \"Note\" \"Keep\" (at 50.8 25.4 0) (show_name yes) (effects (font (size 1.27 1.27))))", &[]);
+    top.save(&dir.join("p.kicad_sch"), &[]);
+    sub.save(&dir.join("sub.kicad_sch"), &[]);
+    let got = import_project(&dir.join("p.kicad_sch")).unwrap();
+    let texts: Vec<_> = got.project.sheets[0].items.iter().filter_map(|i| if let Kind::Text(t) = &i.kind { Some(t.text.as_str()) } else { None }).collect();
+    assert_eq!(texts, ["Note: Keep"]);
+}
+
+#[test]
+fn a_netclass_field_still_makes_a_directive_and_no_text() {
+    let dir = temp_dir("label-netclass");
+    let mut top = Page::new();
+    top.add(&format!(
+        "(label \"SIG\" (at 50.8 50.8 0) {} (uuid \"{}\") (property \"Netclass\" \"Quick\" (at 50.8 50.8 0) {}))",
+        page::FONT, page::uuid(), page::FONT
+    ));
+    top.save(&dir.join("p.kicad_sch"), &[]);
+    let got = import_project(&dir.join("p.kicad_sch")).unwrap();
+    let sets: Vec<_> = got.project.sheets[0].items.iter().filter_map(|i| if let Kind::ParameterSet(s) = &i.kind { Some(s) } else { None }).collect();
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0].params[0].value, "Quick");
+    assert!(!got.project.sheets[0].items.iter().any(|i| matches!(i.kind, Kind::Text(_))));
 }
