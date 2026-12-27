@@ -126,7 +126,7 @@ fn folder_ending(name: &str, ending: &str) -> Option<String> {
 }
 
 fn bottom(name: &str) -> &str {
-    name.rsplit(['/', '\\']).next().unwrap_or(name)
+    name.rsplit(|c| c == '/' || c == '\\').next().unwrap_or(name)
 }
 
 fn stem(name: &str) -> &str {
@@ -191,7 +191,7 @@ pub struct Listing {
 /// Read the listing out of an export command's result.
 pub fn listing(result: &Value) -> Listing {
     let dir = result.get("dir").and_then(Value::as_str).map(PathBuf::from).unwrap_or_default();
-    let files = result
+    let files: Vec<File> = result
         .get("list")
         .and_then(Value::as_array)
         .map(|a| {
@@ -205,7 +205,7 @@ pub fn listing(result: &Value) -> Listing {
         })
         .unwrap_or_default();
     let warnings = strings(result.get("warnings"));
-    let unmapped = result
+    let unmapped: Vec<String> = result
         .get("unmapped_rules")
         .and_then(Value::as_array)
         .map(|a| {
