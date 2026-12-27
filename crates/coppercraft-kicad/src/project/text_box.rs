@@ -3,106 +3,28 @@
 use super::board::Cx;
 use super::graphic::Frame;
 use super::layers::names;
-use super::text::{hidden, inset, resolved, style, yes};
+use super::text::{hidden, resolved, style, yes};
 use crate::import::{child_text, num, p2, stroke_of, xy_list};
 use crate::sexpr::{Node, node};
-use coppercraft_model::geom::{Coord, Point, mm, pt};
-use coppercraft_model::pcb::{Item, Kind, Text, TextBox};
+use coppercraft_model::geom::{Coord, Rect, mm, pt};
+use coppercraft_model::pcb::{Item, Kind};
 use coppercraft_model::stroke_font;
-
-/// The distance between lines of text, in text heights.
-const LINE_PITCH: f64 = 1.61;
 
 type Xy = (f64, f64);
 
-/// A text box: its corners in the part's own coordinates, for tracks, and on the board, for its text.
-struct BoxShape {
-    local: [Point; 4],
-    board: [Point; 4],
-    width: Coord,
-    height: Coord,
-    /// Board degrees, from the box's left to its right.
-    angle: f64,
-}
-
-/// The four corners in KiCad's coordinates: start and end as top left to bottom left, or the
-/// points of a turned box as they are.
-fn file_corners(n: &Node) -> Option<([Xy; 4], bool)> {
-    let pts = xy_list(n);
-    if pts.len() >= 4 {
-        return Some(([pts[0], pts[1], pts[2], pts[3]], true));
+/// The four corners of a box in turn, in KiCad's coordinates.
+fn corners(n: &Node) -> Option<[Xy; 4]> {
+    if let [a, b, c, d, ..] = xy_list(n)[..] {
+        return Some([a, b, c, d]);
     }
-    if n.find("start").is_some() && n.find("end").is_some() {
-        let (s, e) = (p2(n, "start"), p2(n, "end"));
-        let (x0, x1, y0, y1) = (s.0.min(e.0), s.0.max(e.0), s.1.min(e.1), s.1.max(e.1));
-        return Some(([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], false));
-    }
-    None
-}
-
-/// Corners of a cycle put in the box's order: left top, right top, right bottom, left bottom. The
-/// angle picks the box's way along and which way it faces when it may be turned.
-fn order(points: [(Point, Point); 4], angle: Option<f64>) -> [(Point, Point); 4] {
-    let (p0, p1, p2) = (points[0].1, points[1].1, points[2].1);
-    let (e1, e2) = ((p1.x - p0.x, p1.y - p0.y), (p2.x - p1.x, p2.y - p1.y));
-    let (mut ux, mut uy) = match angle {
-        Some(a) => {
-            let (s, c) = a.to_radians().sin_cos();
-            let d1 = e1.0 as f64 * c + e1.1 as f64 * s;
-            let d2 = e2.0 as f64 * c + e2.1 as f64 * s;
-            let (x, y, d) = if d1.abs() >= d2.abs() { (e1.0, e1.1, d1) } else { (e2.0, e2.1, d2) };
-            if d < 0.0 { (-x as f64, -y as f64) } else { (x as f64, y as f64) }
-        }
-        None => (e1.0 as f64, e1.1 as f64),
-    };
-    let len = (ux * ux + uy * uy).sqrt();
-    if len == 0.0 {
-        return points;
-    }
-    (ux, uy) = (ux / len, uy / len);
-    let (vx, vy) = (-uy, ux);
-    let pos: Vec<(f64, f64)> = points.iter().map(|(_, p)| (p.x as f64 * ux + p.y as f64 * uy, p.x as f64 * vx + p.y as f64 * vy)).collect();
-    let mut by_along: Vec<usize> = (0..4).collect();
-    by_along.sort_by(|a, b| pos[*a].0.total_cmp(&pos[*b].0));
-    let (l0, l1) = (by_along[0], by_along[1]);
-    let (tl, bl) = if pos[l0].1 >= pos[l1].1 { (l0, l1) } else { (l1, l0) };
-    let (r0, r1) = (by_along[2], by_along[3]);
-    let (tr, br) = if pos[r0].1 >= pos[r1].1 { (r0, r1) } else { (r1, r0) };
-    [tl, tr, br, bl].map(|i| points[i])
-}
-
-/// The box of `n` in the part's coordinates and on the board.
-fn box_shape(n: &Node, frame: &Frame) -> Option<BoxShape> {
-    let (raw, turned) = file_corners(n)?;
-    let pairs = raw.map(|p| {
-        let local = frame.local(p);
-        (local, frame.place.apply(local))
-    });
-    let pairs = if turned { order(pairs, n.find("angle").map(|a| num(a, 0))) } else { pairs };
-    let board = pairs.map(|p| p.1);
-    let local = pairs.map(|p| p.0);
-    let [tl, tr, _, bl] = board;
-    let width = ((tr.x - tl.x) as f64).hypot((tr.y - tl.y) as f64).round() as Coord;
-    let height = ((bl.x - tl.x) as f64).hypot((bl.y - tl.y) as f64).round() as Coord;
-    let angle = ((tr.y - tl.y) as f64).atan2((tr.x - tl.x) as f64).to_degrees().rem_euclid(360.0);
-    Some(BoxShape { local, board, width, height, angle })
-}
-
-fn box_margins(n: &Node) -> [Coord; 4] {
-    let margins = n.find("margins");
-    [0, 1, 2, 3].map(|i| margins.map_or(0, |m| mm(num(m, i).max(0.0))))
+    n.find("start").and(n.find("end"))?;
+    let (s, e) = (p2(n, "start"), p2(n, "end"));
+    Some([s, (e.0, s.1), e, (s.0, e.1)])
 }
 
 fn line_width(n: &Node) -> Coord {
     let width = mm(stroke_of(n).max(0.0));
     if width == 0 { mm(0.1) } else { width }
-}
-
-fn text_stroke(n: &Node, height: Coord) -> Coord {
-    let font = n.find("effects").and_then(|e| e.find("font"));
-    let bold = font.is_some_and(|f| yes(f, "bold"));
-    font.and_then(|f| child_text(f, "thickness")).and_then(|t| t.parse::<f64>().ok()).filter(|t| *t > 0.0)
-        .map_or(mm(height as f64 / 1e6 * if bold { 0.2 } else { 0.15 }), mm)
 }
 
 impl Cx<'_> {
@@ -117,77 +39,42 @@ impl Cx<'_> {
             self.notes.note(&what, who);
             return vec![];
         };
-        let Some(shape) = box_shape(n, frame) else { return vec![] };
+        let Some(local) = corners(n).map(|c| c.map(|p| frame.local(p))) else { return vec![] };
         let text = resolved(n.arg(0).unwrap_or(""), &[&self.part_vars, &self.vars], &mut self.notes, who);
-        let s = style(n);
-        let stroke = text_stroke(n, s.height);
-        let justify = n.find("effects").and_then(|e| e.find("justify"));
-        let mirrored = justify.is_some_and(|j| yes(j, "mirror"));
-        let [left, top, right, bottom] = box_margins(n);
-        let no_wrap = yes(n, "no_wrap") || n.find("wrap").is_some_and(|w| w.arg(0) == Some("no"));
-        let inner_width = (shape.width - left - right).max(1);
-        let lines: Vec<String> = if no_wrap {
-            text.split('\n').map(str::to_string).collect()
-        } else {
-            coppercraft_model::sch::wrap_by(&text, inner_width, |l| stroke_font::width(l, s.height))
-        };
         let mut out = vec![];
         if !text.trim().is_empty() {
-            let [tl, tr, _, bl] = shape.board;
-            let (ux, uy) = ((tr.x - tl.x) as f64 / shape.width.max(1) as f64, (tr.y - tl.y) as f64 / shape.width.max(1) as f64);
-            let (dx, dy) = ((bl.x - tl.x) as f64 / shape.height.max(1) as f64, (bl.y - tl.y) as f64 / shape.height.max(1) as f64);
-            let (upx, upy) = (-dx, -dy);
-            let hx = match s.across {
-                -1 => left,
-                0 => left + (shape.width - left - right).max(0) / 2,
-                _ => (shape.width - right).max(0),
+            let s = style(n);
+            // The angle of a box in a part is from the part's own direction.
+            let [from, to] = [(0.0, 0.0), (1000.0, 0.0)].map(|p| frame.place.apply(frame.local(p)));
+            let part = ((to.y - from.y) as f64).atan2((to.x - from.x) as f64).to_degrees();
+            let angle = (((part + n.find("angle").map_or(0.0, |a| num(a, 0))) * 1000.0).round() / 1000.0).rem_euclid(360.0);
+            self.note_upside_down(&s, angle, who);
+            // The box as the text lies in it.
+            let area = {
+                let [a, b, c, d] = local.map(|p| frame.place.apply(p).rotated(-angle));
+                Rect::new(a, b).union(Rect::new(c, d))
             };
-            let vy = match s.up {
-                -1 => top,
-                0 => top + (shape.height - top - bottom).max(0) / 2,
-                _ => (shape.height - bottom).max(0),
+            let [left, top, right, bottom] = [0, 1, 2, 3].map(|i| n.find("margins").map_or(0, |m| mm(num(m, i))));
+            let (x0, x1, y0, y1) = (area.min.x + left, area.max.x - right, area.min.y + bottom, area.max.y - top);
+            let x = match if s.mirror { -s.across } else { s.across } {
+                -1 => x0,
+                0 => x0.midpoint(x1),
+                _ => x1,
             };
-            let ax = tl.x as f64 + ux * hx as f64 + dx * vy as f64;
-            let ay = tl.y as f64 + uy * hx as f64 + dy * vy as f64;
-            let pitch = (s.height as f64 * LINE_PITCH).round() as i64;
-            let below = pitch * (lines.len() as i64 - 1).max(0);
-            let Point { x: indent, y: raised } = inset(s.height, stroke, s.up);
-            let base = match s.up {
-                1 => below,
-                0 => (below - s.height) / 2,
-                _ => -s.height,
-            } + raised;
-            let boxed = left == 0 && top == 0 && right == 0 && bottom == 0 && !no_wrap && !mirrored && lines.len() == 1 && shape.width > 0 && shape.height > 0;
-            let text_box = if boxed { Some(TextBox { width: shape.width, height: shape.height, justify: ((s.across + 1) * 3 + s.up + 2) as u8 }) } else { None };
-            let turn = frame.place.xf().rotation;
-            let local_angle = if frame.place.mirror { turn - shape.angle } else { shape.angle - turn };
-            let mirror = mirrored != frame.place.mirror;
-            for (i, line) in lines.iter().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-                let width = stroke_font::width(line, s.height);
-                let along = (-width * (s.across + 1) / 2 - s.across * indent) * if mirrored { -1 } else { 1 };
-                let vert = base - pitch * i as i64;
-                let x = ax + ux * along as f64 + upx * vert as f64;
-                let y = ay + uy * along as f64 + upy * vert as f64;
-                let at = frame.place.unapply(pt(x.round() as i64, y.round() as i64));
-                let t = Text {
-                    layer: frame.layer(layer),
-                    at,
-                    text: line.clone(),
-                    height: s.height,
-                    stroke,
-                    angle: local_angle.rem_euclid(360.0),
-                    mirror,
-                    font: s.font.clone(),
-                    text_box,
-                };
-                out.push(self.item(uuid, Kind::Text(t), None));
-            }
+            let y = match s.up {
+                -1 => y1,
+                0 => y0.midpoint(y1),
+                _ => y0,
+            };
+            let lines = coppercraft_model::sch::wrap_by(&text, (x1 - x0).max(1), |l| stroke_font::width(l, s.height));
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            out = self.lines(&lines, &s, (pt(x, y).rotated(angle), angle), None, frame, layer, uuid);
         }
         if yes(n, "border") {
             let width = line_width(n);
             let layer = frame.layer(layer);
             for i in 0..4 {
-                let (a, b) = (shape.local[i], shape.local[(i + 1) % 4]);
+                let (a, b) = (local[i], local[(i + 1) % 4]);
                 if a != b {
                     out.push(self.item(uuid, Kind::Track { layer, a, b, width }, None));
                 }
@@ -342,7 +229,9 @@ fn boundaries(lo: f64, hi: f64, sizes: &[f64], given: &[f64]) -> Vec<f64> {
             x += size;
             out.push(x);
         }
-        out[out.len() - 1] = hi;
+        if let Some(last) = out.last_mut() {
+            *last = hi;
+        }
         return out;
     }
     let mut out = given.to_vec();

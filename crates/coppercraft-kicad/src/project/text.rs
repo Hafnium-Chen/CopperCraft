@@ -35,7 +35,7 @@ pub(super) struct Style {
     pub across: i64,
     /// 1 above the point, 0 centred, -1 below.
     pub up: i64,
-    mirror: bool,
+    pub mirror: bool,
 }
 
 pub(super) fn yes(n: &Node, name: &str) -> bool {
@@ -98,6 +98,12 @@ fn drawn_letters(n: &Node, text: &str, layer: Layer, s: &Style) -> Option<Vec<Po
 }
 
 impl Cx<'_> {
+    pub(super) fn note_upside_down(&mut self, s: &Style, angle: f64, who: &str) {
+        if matches!((if s.mirror { -angle } else { angle }).rem_euclid(360.0).round() as i64, 91..=270) {
+            self.notes.note("a text that KiCad prints upside down is turned in its place to read, as all texts here are", who);
+        }
+    }
+
     /// The items of one text: a line of text each. `special` is what our text says when it is a
     /// field of the part.
     pub fn text(&mut self, n: &Node, text: &str, special: Option<&str>, frame: &Frame, uuid: &str, who: &str) -> Vec<Item> {
@@ -129,8 +135,8 @@ impl Cx<'_> {
         if upside_down && frame.part && !yes(n, "unlocked") {
             // KiCad keeps the texts of parts readable, turned about their point.
             angle = (angle + 180.0).rem_euclid(360.0);
-        } else if matches!((if s.mirror { -angle } else { angle }).rem_euclid(360.0).round() as i64, 91..=270) {
-            self.notes.note("a text that KiCad prints upside down is turned in its place to read, as all texts here are", who);
+        } else {
+            self.note_upside_down(&s, angle, who);
         }
         let point = at.map_or((0.0, 0.0), |a| (num(a, 0), num(a, 1)));
         if special.is_none()
@@ -144,7 +150,13 @@ impl Cx<'_> {
         }
         // On the board, where the text's own directions are plain.
         let anchor = frame.place.apply(frame.local(point));
-        let lines: Vec<&str> = text.split('\n').collect();
+        let shown = special.map(|s| self.part_vars.get(if s == ".Comment" { "VALUE" } else { "REFERENCE" }).cloned().unwrap_or_default());
+        self.lines(&text.split('\n').collect::<Vec<_>>(), &s, (anchor, angle), shown.as_deref(), frame, layer, uuid)
+    }
+
+    /// Lines of text set as `s` says about a point on the board, at an angle there. `shown` is what
+    /// a field says, for its width.
+    pub(super) fn lines(&mut self, lines: &[&str], s: &Style, (anchor, angle): (Point, f64), shown: Option<&str>, frame: &Frame, layer: Layer, uuid: &str) -> Vec<Item> {
         let pitch = (s.height as f64 * LINE_PITCH).round() as i64;
         let below = pitch * (lines.len() as i64 - 1);
         let Point { x: indent, y: raised } = inset(s.height, s.stroke, s.up);
@@ -156,10 +168,9 @@ impl Cx<'_> {
         let turn = frame.place.xf().rotation;
         let mirror = s.mirror != frame.place.mirror;
         let local = if frame.place.mirror { turn - angle } else { angle - turn };
-        let shown = special.map(|s| self.part_vars.get(if s == ".Comment" { "VALUE" } else { "REFERENCE" }).cloned().unwrap_or_default());
         let mut out = vec![];
         for (i, line) in lines.iter().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-            let width = stroke_font::width(shown.as_deref().unwrap_or(line), s.height);
+            let width = stroke_font::width(shown.unwrap_or(line), s.height);
             let along = (-width * (s.across + 1) / 2 - s.across * indent) * if s.mirror { -1 } else { 1 };
             let at: Point = anchor + pt(along, base - pitch * i as i64).rotated(angle);
             let t = Text {

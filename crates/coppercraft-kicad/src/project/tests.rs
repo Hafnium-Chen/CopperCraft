@@ -1,7 +1,7 @@
 //! Files that are damaged, odd or not what they say, each made here.
 
 use super::{Imported, import_project};
-use coppercraft_model::pcb::{Kind, Layer, TextBox};
+use coppercraft_model::pcb::{Kind, Layer};
 use coppercraft_model::geom::{mm, pt};
 use coppercraft_model::rules::RuleKind;
 use std::path::PathBuf;
@@ -265,14 +265,13 @@ fn text_boxes_are_drawn_with_their_border() {
 }
 
 #[test]
-fn text_boxes_on_the_back_keep_their_layer_and_box() {
+fn text_boxes_on_the_back_keep_their_layer() {
     let r = one(r#"(gr_text_box "REV B" (start 5 5) (end 15 9) (margins 0 0 0 0) (angle 0) (layer "B.SilkS") (uuid "00000000-0000-4000-8000-000000000012") (effects (font (size 1 1) (thickness 0.15)) (justify left top)) (border yes) (stroke (width 0.1) (type solid)))"#);
     let b = &r.project.boards[0];
     let tracks: Vec<_> = b.items.iter().filter_map(|i| if let Kind::Track { layer, .. } = &i.kind { Some(*layer) } else { None }).collect();
     assert!(tracks.len() == 4 && tracks.iter().all(|l| *l == Layer::BottomOverlay));
     let t = b.items.iter().find_map(|i| if let Kind::Text(t) = &i.kind { Some(t) } else { None }).unwrap();
     assert_eq!((t.text.as_str(), t.layer), ("REV B", Layer::BottomOverlay));
-    assert_eq!(t.text_box, Some(TextBox { width: mm(10.0), height: mm(4.0), justify: 1 }));
     assert!(t.at.x >= mm(5.0) && t.at.x <= mm(15.0) && t.at.y >= mm(-9.0) && t.at.y <= mm(-5.0), "{:?}", t.at);
 }
 
@@ -315,4 +314,22 @@ fn tables_are_drawn_cell_by_cell_and_rule_by_rule() {
     assert_eq!(tracks.len(), 6, "{tracks:?}");
     let vertical = tracks.iter().find(|t| t.0.x == mm(15.0) && t.1.x == mm(15.0)).unwrap();
     assert_eq!((vertical.0.y.max(vertical.1.y), vertical.0.y.min(vertical.1.y)), (mm(-9.0), mm(-13.0)));
+}
+
+/// A box's angle turns its text, mirrored text starts at the other side, and in a part the angle is
+/// from the part's own direction.
+#[test]
+fn text_in_a_box_turns_with_it_and_is_mirrored_in_it() {
+    let text = |body: &str| {
+        one(body).project.boards[0].items.iter().find_map(|i| if let Kind::Text(t) = &i.kind { Some(t.clone()) } else { None }).unwrap()
+    };
+    let make = |angle: i32, layer: &str, justify: &str| text(&format!(r#"(gr_text_box "AB" (start 10 10) (end 30 20) (margins 0.5 0.5 0.5 0.5) (angle {angle}) (layer "{layer}") (uuid "00000000-0000-4000-8000-000000000031") (effects (font (size 1 1) (thickness 0.15)) (justify {justify})))"#));
+    let t = make(0, "F.SilkS", "left top");
+    assert!(t.at.x < mm(12.0) && t.at.y > mm(-12.5) && t.angle == 0.0, "{t:?}");
+    // It reads upward from the bottom left.
+    let t = make(90, "F.SilkS", "left top");
+    assert!(t.at.x < mm(12.5) && t.at.y < mm(-18.0) && t.angle == 90.0, "{t:?}");
+    // It reads leftward from the top right.
+    let t = make(0, "B.SilkS", "left top mirror");
+    assert!(t.at.x > mm(28.0) && t.at.y > mm(-12.5) && t.mirror, "{t:?}");
 }
