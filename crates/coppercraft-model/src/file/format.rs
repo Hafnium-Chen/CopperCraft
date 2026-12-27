@@ -8,8 +8,13 @@
 //! A new field on a saved type belongs here: add it to the newest number while no release writes
 //! that, and to a new number after.
 
-use super::{BOARD_FORMAT, SHEET_FORMAT};
-use crate::{pcb, sch};
+use super::{BOARD_FORMAT, PROJECT_FORMAT, SHEET_FORMAT};
+use crate::{Project, pcb, sch};
+
+/// `ccprj 2`: the font new text starts with.
+pub(super) fn of_project(p: &Project) -> &'static str {
+    if p.font.is_default() { "ccprj 1" } else { PROJECT_FORMAT }
+}
 
 /// `ccsch 2`: a symbol whose other display modes have their own pins, and the
 /// types of a parameter set's parameters.
