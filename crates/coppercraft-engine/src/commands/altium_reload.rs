@@ -138,18 +138,18 @@ pub fn keep_originals(s: &Session) -> Option<String> {
 /// about saving go by this too.
 pub const OVER_ORIGINALS: bool = false;
 
-cmd!(PROJECT_ALTIUM_CHANGES, "project.altium_changes", "Changes In Altium", "What changed in the Altium files this design was imported from, since the import. `state` is \"none\" (the design has no Altium files), \"same\", \"changed\" (`files` names them) or \"missing\" (`why` says which, and project.find_altium says where they are). When changed: `theirs` lists what changed in Altium, `here` what changed in this design since the import (null when that cannot be told, and `why` says so), and `both` what was changed in both and cannot be put together. `can_keep` says whether project.reload_altium can take Altium's changes and keep the ones here. For this a copy of the imported files is kept on this computer: those of the last 10 imports, up to 500 MB together, and of any used in the last hour. Changes nothing.", edits: false, effect: Reads,
+cmd!(PROJECT_ALTIUM_CHANGES, "project.altium_changes", "Changes In Altium", "What changed in the Altium files this design was imported from, since the import. `state` is \"none\" (the design has no Altium files), \"same\", \"changed\" (`files` names them) or \"missing\" (`why` says which, and project.find_altium says where they are). When changed: `theirs` lists what changed in Altium, `here` what changed in this design since the import (null when that cannot be told, and `why` says so), and `both` what was changed in both and cannot be put together. `asks` lists each object made here that may be one Altium's files have elsewhere, with what it is and its place here and there: project.reload_altium needs `from_export` for those. `can_keep` says whether project.reload_altium can take Altium's changes and keep the ones here. For this a copy of the imported files is kept on this computer: those of the last 10 imports, up to 500 MB together, and of any used in the last hour. Changes nothing.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _v| changes(s));
 
 /// What project.altium_changes says.
 fn changes(s: &Session) -> crate::Result<Value> {
     let Some(link) = &s.project.altium else {
-        return Ok(json!({"state": "none", "next": "project.import_altium opens an Altium project"}));
+        return Ok(json!({"state": "none", "asks": [], "next": "project.import_altium opens an Altium project"}));
     };
     let files = match differs(link) {
-        Err(why) => return Ok(json!({"state": "missing", "path": link.path, "why": why, "next": find(link)})),
-        Ok(f) if f.is_empty() => return Ok(json!({"state": "same", "path": link.path, "warnings": Vec::from_iter(keep_originals(s))})),
+        Err(why) => return Ok(json!({"state": "missing", "path": link.path, "why": why, "asks": [], "next": find(link)})),
+        Ok(f) if f.is_empty() => return Ok(json!({"state": "same", "path": link.path, "asks": [], "warnings": Vec::from_iter(keep_originals(s))})),
         Ok(f) => f,
     };
     let look = Look::at(&s.project, link, s.altium_originals.as_deref(), None)?;
@@ -159,7 +159,8 @@ fn changes(s: &Session) -> crate::Result<Value> {
         _ if look.asks() => FROM_EXPORT,
         _ => "project.reload_altium {\"keep\": false} loads Altium's version and drops the changes here; or leave it, and nothing changes",
     };
-    Ok(json!({"state": "changed", "path": link.path, "files": files, "can_keep": look.can_keep(), "both": listed(look.clashes().to_vec()), "theirs": listed(look.theirs), "here": look.here.map(listed), "why": look.why, "next": next}))
+    let asks: Vec<Value> = look.sides.as_ref().map_or_else(Vec::new, |(s, _)| s.asks.iter().map(|a| json!({"object": a.object.as_str(), "here": a.here.as_str(), "there": a.there.as_str()})).collect());
+    Ok(json!({"state": "changed", "path": link.path, "files": files, "can_keep": look.can_keep(), "both": listed(look.clashes().to_vec()), "theirs": listed(look.theirs), "here": look.here.map(listed), "asks": asks, "why": look.why, "next": next}))
 }
 
 /// Keep where the originals were said to be. What to say when it does not last without a save.

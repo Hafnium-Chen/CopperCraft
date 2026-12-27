@@ -20,6 +20,8 @@ pub const BUILT: &[&str] = &[
     "view.flip_board",
     "app.export.altium",
     "help.about",
+    "help.report_bug",
+    "help.request_feature",
     "app.smart_pdf",
     "app.new.output_job_file",
     "project.add_new_to_project.output_job_file",

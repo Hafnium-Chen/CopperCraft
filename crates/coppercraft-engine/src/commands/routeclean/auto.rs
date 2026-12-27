@@ -109,7 +109,7 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     let on = if old.iter().any(|o| o.between && !o.only) { on_routes(&g, &joins, net, &quick) } else { vec![false; joins.len()] };
     let may = |e: usize| old[e].between && (old[e].only || old[e].direct && on[e]);
     let stub = |e: usize| old[e].between && (old[e].only || on[e]);
-    let gone = loops_in(&g, &joins, &may, &stub, &|| Touching::new(&work, &whole, net, &g));
+    let gone = loops_in(&g, &joins, &may, &stub, &|e| !is_new[e], &|| Touching::new(&work, &whole, net, &g));
     if !gone.contains(&true) {
         return None;
     }
@@ -479,6 +479,31 @@ mod tests {
             }
         }
         assert_eq!(tried, 189);
+    }
+
+    /// Tracks that end a little beside the middle of a pad or via, with a short piece on to it.
+    #[test]
+    fn a_route_replaced_takes_the_short_pieces_in_its_pads_and_vias_along() {
+        for (jog, at) in [0, 50, 100, 200, 250, 300, 400].into_iter().flat_map(|j| (0..5).map(move |at| (j, at))) {
+            let mut s = crate::session();
+            s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+            s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+            pad(&mut s, "J", [5000, 10000]);
+            pad(&mut s, "R", [35000, 10000]);
+            // Off the middle: where the first via is reached or left, the second one, or a pad.
+            let off = |k: usize| 10000 - if at == k { jog } else { 0 };
+            line(&mut s, 0, &[[5000, 10000], [5000, off(0)], [15000, off(1)], [15000, 10000]]);
+            line(&mut s, 1, &[[15000, 10000], [15000, off(2)], [25000, off(3)], [25000, 10000]]);
+            line(&mut s, 0, &[[25000, 10000], [25000, off(4)], [35000, 10000]]);
+            [[15000, 10000], [25000, 10000]].into_iter().for_each(|p| via(&mut s, p));
+            let was = s.project.clone();
+            let r = route(&mut s, &[[5000, 10000], [5000, 40000], [35000, 40000], [35000, 10000]]);
+            let left: Vec<u64> = s.project.boards[0].items.iter().filter(|i| !matches!(i.kind, pcb::Kind::Pad(_))).map(|i| i.id.0).collect();
+            assert_eq!(json!(left), r["ids"], "{jog} {at}: {r}");
+            assert_eq!(unrouted(&mut s), 0, "{jog} {at}");
+            s.undo();
+            assert!(s.project == was, "{jog} {at}: one undo step brings all of it back");
+        }
     }
 
     #[test]
