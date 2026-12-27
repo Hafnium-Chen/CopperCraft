@@ -383,6 +383,13 @@ impl Shell {
 
     /// Close these documents, asking first when one has changes to save.
     pub(super) fn dt_close_docs(&mut self, docs: Vec<DocKey>) {
+        if self.typing() {
+            return self.close_after_typing(docs);
+        }
+        self.dt_close_now(docs);
+    }
+
+    pub(super) fn dt_close_now(&mut self, docs: Vec<DocKey>) {
         if self.dt_need_save(&docs) && !super::recovery::automated() {
             self.guard(super::recovery::After::Tabs(docs));
         } else {
@@ -390,18 +397,27 @@ impl Shell {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn dt_close_others_for_test(&mut self, i: usize) {
+        self.dt_close_requested(CloseTabs::Others, i);
+    }
+
+    #[cfg(test)]
+    pub(super) fn dt_close_type_for_test(&mut self, i: usize) {
+        self.dt_close_requested(CloseTabs::Type, i);
+    }
+
     pub(in crate::shell) fn dt_request_single_close(&mut self, i: usize) {
         self.dt_close_requested(CloseTabs::One, i);
     }
 
-    fn dt_is_dirty(&self, doc: &Doc) -> bool {
+    pub(super) fn dt_is_dirty(&self, doc: &Doc) -> bool {
         self.document_changed(doc.kind, doc.index)
             || matches!(&doc.key, DocKey::Part(_, part) if self.closed_part_tabs.iter().any(|(id, kind)| id == part && self.document_changed(*kind, doc.index)))
     }
 
     pub(super) fn dt_need_save(&mut self, keys: &[DocKey]) -> bool {
-        self.update_document_changes();
-        self.docs.iter().any(|doc| keys.contains(&doc.key) && self.dt_is_dirty(doc))
+        !self.closing_changed(keys).is_empty()
     }
 
     /// Save what the tabs `keys` show, then `then`: what could not be saved is still changed.
@@ -409,12 +425,11 @@ impl Shell {
         if self.job_refuses("Save") {
             return self.not_saved();
         }
-        self.update_document_changes();
         let mut save_project = false;
         let mut parts = std::collections::BTreeSet::new();
-        for doc in self.docs.iter().filter(|doc| keys.contains(&doc.key) && self.dt_is_dirty(doc)) {
-            match &doc.key {
-                DocKey::Design(..) => save_project = true,
+        for i in self.closing_changed(keys) {
+            match &self.docs[i].key {
+                DocKey::Design(..) | DocKey::Stack(_) => save_project = true,
                 DocKey::Part(_, id) => { parts.insert(id.clone()); }
                 _ => {}
             }

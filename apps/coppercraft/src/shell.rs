@@ -19,6 +19,7 @@ mod stack_doc;
 mod back_annotate;
 mod board_open;
 mod clean_check;
+mod closing;
 mod board_panel;
 mod project_open;
 mod param_manager;

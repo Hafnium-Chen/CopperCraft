@@ -134,6 +134,20 @@ impl Shell {
         true
     }
 
+    /// Whether a field of the main window had the keyboard when the frame began.
+    pub(super) fn typing(&self) -> bool {
+        self.windows.typing
+    }
+
+    /// Take the keyboard from it when the next frame begins, so its panel takes what was typed.
+    pub(super) fn end_edit_next_frame(&mut self) {
+        self.windows.end_edit = true;
+    }
+
+    pub(super) fn edit_ending(&self) -> bool {
+        self.windows.end_edit
+    }
+
     /// Take the keyboard from the field of the main window, before its panel draws.
     fn end_edit(&mut self, ctx: &Context) {
         // In the main window the panels come after the document; another window is drawn after them.

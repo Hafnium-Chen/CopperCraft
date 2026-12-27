@@ -140,7 +140,7 @@ pub struct State {
     /// Text of the table cell being edited, by cell key.
     pub(super) cells: HashMap<String, String>,
     /// Sheets and boards (by Id) whose tabs the user closed.
-    closed: std::collections::HashSet<u64>,
+    pub(super) closed: std::collections::HashSet<u64>,
     /// The project file the tabs are of.
     pub(super) path: Option<std::path::PathBuf>,
     /// The document being renamed in the Projects tree, and the name typed so far.

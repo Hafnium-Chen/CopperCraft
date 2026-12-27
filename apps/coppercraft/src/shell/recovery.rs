@@ -16,11 +16,15 @@ pub struct State {
     /// An autosave to offer back: the project path it belongs to (None: never saved), and it.
     offer: Option<(Option<PathBuf>, autosave::Pending)>,
     /// What to do once unsaved changes are dealt with (asking first when there are some).
-    closing: Option<After>,
+    pub(super) closing: Option<After>,
     /// The user chose; let the window close.
     may_close: bool,
     /// Why the last Save from the question failed.
-    problem: Option<String>,
+    pub(super) problem: Option<String>,
+    /// The second question, after Don't Save for tabs.
+    pub(super) sure: Option<super::closing::Sure>,
+    /// Tabs to close once the field being typed in has given up its text.
+    pub(super) typed: Option<Vec<DocKey>>,
     /// Checked for an autosave of a never-saved project at start-up.
     pub(super) started: bool,
     title: String,
@@ -67,7 +71,7 @@ pub(super) enum After {
 }
 
 #[derive(Clone, Copy)]
-enum Choice {
+pub(super) enum Choice {
     Recover,
     Discard,
     Save,
@@ -122,7 +126,7 @@ impl Shell {
     /// Close the project, open another, or quit: first asking about unsaved changes (not in automated runs).
     pub(super) fn guard(&mut self, after: After) {
         self.rec.closing = Some(after);
-        self.rec.problem = None;
+        (self.rec.problem, self.rec.sure) = (None, None);
     }
 
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -131,8 +135,9 @@ impl Shell {
     }
 
     pub(super) fn cancel_pending_tab_close(&mut self) {
+        self.rec.typed = None;
         if matches!(self.rec.closing, Some(After::Tabs(_))) {
-            self.rec.closing = None;
+            (self.rec.closing, self.rec.sure) = (None, None);
         }
     }
 
@@ -364,6 +369,7 @@ impl Shell {
 
     /// Once a frame, after everything else is drawn.
     pub(super) fn recovery(&mut self, ctx: &egui::Context) {
+        self.close_typed(ctx);
         self.finish_guard_if_ready(ctx);
         if automated() {
             return self.title(ctx);
@@ -382,7 +388,9 @@ impl Shell {
         if self.job_writing() || self.pn.fp_save.is_some() {
             return;
         }
-        let choice = if let Some(after) = &self.rec.closing {
+        let choice = if let Some(tabs) = self.closing_tabs() {
+            self.ask_closing(ctx, &tabs)
+        } else if let Some(after) = &self.rec.closing {
             let name = self.display_name();
             let doing = match after {
                 After::Window => "quitting",
@@ -393,7 +401,7 @@ impl Shell {
                 After::Create => "creating the new project",
                 After::Import(_) => "importing the Altium project",
                 After::Copy(_) => "opening a copy",
-                After::Tabs(_) => "closing the selected tabs",
+                After::Tabs(_) => "closing the tabs",
             };
             let mut text = format!("{name} has changes that are not saved. Save them before {doing}?");
             if let Some(problem) = &self.rec.problem {
@@ -418,10 +426,10 @@ impl Shell {
                 self.guard_save(ctx);
             }
             Some(Choice::DontSave) => {
-                if let Some(after) = self.rec.closing.take() {
-                    if !matches!(after, After::Tabs(_)) {
-                        autosave::clear(&self.session);
-                    }
+                if let Some(tabs) = self.closing_tabs() {
+                    self.dont_save_tabs(tabs);
+                } else if let Some(after) = self.rec.closing.take() {
+                    autosave::clear(&self.session);
                     self.carry_out(ctx, after);
                 }
             }
@@ -486,7 +494,7 @@ impl Shell {
 }
 
 /// A small modal question; returns the button pressed this frame. Esc answers Cancel, if asked.
-fn ask(ctx: &egui::Context, title: &str, text: &str, buttons: &[(&str, Choice)]) -> Option<Choice> {
+pub(super) fn ask(ctx: &egui::Context, title: &str, text: &str, buttons: &[(&str, Choice)]) -> Option<Choice> {
     use crate::shell::dialog::{button, main_button, Part, Popup, Size};
     let mut picked = None;
     // The first button is the main action.

@@ -117,6 +117,8 @@ impl Sel {
     }
 }
 
+mod discard;
+pub use discard::{DISCARD, DiscardPlan};
 mod document_changes;
 mod make_way;
 pub use make_way::{Fate, Way, rename};
@@ -624,7 +626,7 @@ impl Session {
         self.editing_now = within;
         match ran {
             Ok(mut v) => {
-                if self.project_replacement == replacement {
+                if self.project_replacement == replacement && id != DISCARD {
                     // A via or pad that copper has come to join gets its pad back, however the copper came.
                     (self.hooks.restore_joined_pads)(&before, &mut self.project);
                     (self.hooks.after_edit)(&before, &mut self.project, &mut v);
@@ -639,6 +641,9 @@ impl Session {
                         self.redo.clear();
                         self.edits += 1;
                     }
+                }
+                if id == DISCARD {
+                    self.settle_dirty();
                 }
                 Ok(said(v))
             }

@@ -30,6 +30,7 @@ mod component_classes;
 mod contribute;
 mod copper_text;
 mod diff_pair;
+mod discard_changes;
 mod dot_text;
 mod drag_needed;
 mod drag_pair_bumps;
