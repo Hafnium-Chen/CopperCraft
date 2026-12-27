@@ -1044,3 +1044,41 @@ fn dense_artwork_is_poured_round_quickly() {
     assert!(inside(&fill, pt(-1_500_000, 0)));
     assert!(!inside(&fill, pt(7_625_000, 7_625_000)));
 }
+
+#[test]
+fn opposite_spokes_are_one_piece() {
+    let c = Cu { ..flat::flatten(&led(), 5000).into_iter().find(|c| c.role == Role::Pad).unwrap() };
+    let bars = spoke_bars(&c, 0.0, 4, mm(0.3) as f64, mm(0.3) as f64, |_| c.at);
+    assert_eq!(bars.len(), 4);
+    let near = geo::bounds(bars.iter().flatten());
+    // The quick engine does not join what only touches.
+    let two = [bars[0].clone(), bars[2].clone()];
+    assert_eq!(cross::shapes(cross::sure(&two, &[near.grow(1000).contour()], cross::Keep::Both, true, &near.grow(1000))).len(), 1);
+}
+
+#[test]
+fn only_pours_apart_are_filled_side_by_side() {
+    let mut b = plain();
+    let layer = Copper::of(&b).0[0];
+    let at = |x: f64| (pt(mm(x), mm(0.0)), pt(mm(x + 5.0), mm(5.0)));
+    for x in [0.0, 50.0, 4.0, 100.0] {
+        let (lo, hi) = at(x);
+        add_pour(&mut b, layer, None, lo, hi);
+    }
+    let pours: Vec<usize> = (0..b.items.len()).filter(|i| matches!(b.items[*i].kind, Kind::Pour(_))).collect();
+    let (book, s) = (Book::of(&b), Settings::from_board(&b));
+    let [p, q, r, t] = pours[..] else { panic!() };
+    assert_eq!(waves(&book, &pours, &s, false), [vec![p, q, t], vec![r]]);
+    assert_eq!(waves(&book, &pours, &s, true), [[p], [q], [r], [t]]);
+}
+
+#[test]
+fn the_quick_way_to_hash_a_number_gives_what_its_bytes_do() {
+    use std::hash::Hasher;
+    for n in [0, 1, 255, 256, 65_536, 0x0100_0001, 1 << 56, u64::MAX, -5i64 as u64, 0xff00_ff00_ff00_ff00] {
+        let (mut quick, mut slow) = (Fnv(0xcbf2_9ce4_8422_2325), Fnv(0xcbf2_9ce4_8422_2325));
+        quick.write_u64(n);
+        slow.write(&n.to_le_bytes());
+        assert_eq!(quick.finish(), slow.finish(), "{n:#x}");
+    }
+}

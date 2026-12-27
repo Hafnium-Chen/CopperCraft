@@ -337,6 +337,9 @@ pub fn ring_contains(ring: &[Point], p: Point) -> bool {
     let mut inside = false;
     for i in 0..n {
         let (a, b) = (ring[i], ring[(i + 1) % n]);
+        if (a.y > p.y && b.y > p.y) || (a.y < p.y && b.y < p.y) {
+            continue;
+        }
         if distance_to_segment(p, a, b) == 0.0 {
             return true;
         }
