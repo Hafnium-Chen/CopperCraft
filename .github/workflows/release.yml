@@ -52,6 +52,13 @@ jobs:
             echo "::error::A release needs the repository variable SPARKLE_PUBLIC_KEY, so that installed copies can update."
             exit 1
           fi
+          # The release is named after this tag, and GitHub offers the tag's source beside the packages.
+          tags=$(git ls-remote origin "refs/tags/v$version" "refs/tags/v$version^{}")
+          tagged=$(awk 'END { print $1 }' <<<"$tags")
+          if [ "$new" = true ] && [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::The tag v$version is already on another commit, $tagged. Raise the version in Cargo.toml, or delete that tag, then run this again."
+            exit 1
+          fi
           # Installed copies take a build only when its number is higher than theirs. Releases made before
           # this repository are numbered below 100000.
           build="$(date -u +%Y.%m.%d).$((100000 + GITHUB_RUN_NUMBER))"
