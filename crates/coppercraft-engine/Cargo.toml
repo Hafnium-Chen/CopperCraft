@@ -16,6 +16,7 @@ coppercraft-parts = { path = "../coppercraft-parts" }
 coppercraft-connect = { path = "../coppercraft-connect" }
 coppercraft-gerber = { path = "../coppercraft-gerber" }
 coppercraft-drc = { path = "../coppercraft-drc" }
+coppercraft-shapes = { path = "../coppercraft-shapes" }
 coppercraft-3d = { path = "../coppercraft-3d" }
 coppercraft-models = { path = "../coppercraft-models" }
 coppercraft-route = { path = "../coppercraft-route" }

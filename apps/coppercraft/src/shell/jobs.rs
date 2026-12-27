@@ -391,18 +391,29 @@ impl Shell {
             return;
         }
         let Some(running) = &self.jobs.running else { return };
+        if self.export.is_some() {
+            return;
+        }
         if running.view.popup(ctx, running.can_cancel) {
             self.job_cancel();
         }
     }
 
+    /// Drop the running task without saying anything in Messages.
+    pub(super) fn job_drop(&mut self) {
+        if self.jobs.running.take().is_some() {
+            (self.drag_view, self.poly.held) = (None, None);
+        }
+    }
+
     /// Drop the running task. Nothing has changed yet: that is what `then` would have done.
     pub(super) fn job_cancel(&mut self) {
+        let title = self.jobs.running.as_ref().map(|r| r.view.title().to_string());
         self.home.resuming = false;
         self.reloaded(std::path::Path::new(""), false);
-        if let Some(running) = self.jobs.running.take() {
-            (self.drag_view, self.poly.held) = (None, None);
-            self.messages.push(format!("{}: cancelled, nothing was changed", running.view.title()));
+        self.job_drop();
+        if let Some(title) = title {
+            self.messages.push(format!("{title}: cancelled, nothing was changed"));
         }
     }
 

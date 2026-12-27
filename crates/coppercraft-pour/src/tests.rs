@@ -700,6 +700,38 @@ fn add_via(b: &mut Board, x: f64, net: u32) {
     b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(v) }.into());
 }
 
+/// Copper of either net stays whole on a layer a blind via does not reach.
+#[test]
+fn a_blind_via_cuts_only_the_layers_it_is_drilled_through() {
+    // A drill of the pour's own net is never cut out of it, so only another net tells the two apart.
+    for (net, to, whole) in [(0, 1, true), (1, 1, true), (1, 2, false)] {
+        let mut b = plane_board();
+        // Top, an inner signal layer, the plane, bottom: the plane is third.
+        let mut inner = b.stack.layers[0].clone();
+        inner.layer = Some(Layer::Copper(1));
+        b.stack.layers.insert(1, inner);
+        let plane = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        let bottom = add_pour(&mut b, Layer::Copper(2), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        add_via(&mut b, 5.0, net);
+        let mut at = pt(0, 0);
+        if let Kind::Via(v) = &mut b.items.last_mut().unwrap().kind {
+            at = v.at;
+            v.to = if to == 1 { Layer::Copper(1) } else { Layer::Copper(2) };
+        }
+        // Nothing joins the pours, so none of their copper may go as an island.
+        for it in b.items.iter_mut() {
+            if let Kind::Pour(p) = &mut it.kind {
+                p.remove_islands = false;
+            }
+        }
+        repour_all(&mut b).unwrap();
+        for id in [plane, bottom] {
+            // The centre of the drill: bare where the via is drilled, copper where it is not.
+            assert_eq!(inside(stored(&b, id), at), whole, "net {net}, to {to}, {id:?}");
+        }
+    }
+}
+
 /// A split of a plane belongs to its own net whichever pour fills first: the plane around it stays
 /// out of the split and never touches the split net's holes, by relief or directly.
 #[test]
@@ -875,6 +907,23 @@ fn a_polygon_rule_joins_through_hole_pads_smd_pads_and_vias_apart() {
         assert_eq!(joined(scope, 0.1, &[("CONNECTSTYLE", "Direct"), ("SMDPAD.CONNECTSTYLE", "Relief")]), [true, false, true], "{scope}: its own value goes first");
     }
     assert_eq!(joined("All", 0.1, &[("CONNECTSTYLE", "Relief")]), [false, false, true], "one value for the whole board leaves vias direct");
+}
+
+/// A rule with `OVERPOUR` is a pad's own word, as in KiCad: it goes before the pour's setting,
+/// which decides what the rule leaves open.
+#[test]
+fn a_rule_over_the_pour_goes_before_its_own_setting() {
+    let relief = PourConnect::Relief { spokes: 4, angle: 0.0, width: mm(0.3), air_gap: mm(0.3) };
+    let pour = |pads| coppercraft_model::pcb::PourSettings { pads: Some(pads), ..Default::default() };
+    let joins = |values: &[(&str, &str)], pads| {
+        let mut r = Rule::new(RuleKind::PolygonConnect, "Pad", 1);
+        values.iter().for_each(|(k, v)| r.set(k, *v));
+        matches!(polygon_connection(&Settings::default().with_pour(&pour(pads)), &pour(pads), Some(&r), coppercraft_model::rules::values::Joins::Pad), Connect::Direct)
+    };
+    assert!(!joins(&[("CONNECTSTYLE", "Direct")], relief));
+    assert!(joins(&[("CONNECTSTYLE", "Direct"), ("OVERPOUR", "TRUE")], relief));
+    assert!(!joins(&[("CONNECTSTYLE", "Relief"), ("OVERPOUR", "TRUE")], PourConnect::Direct));
+    assert!(joins(&[("AIRGAPWIDTH", "0.5mm"), ("OVERPOUR", "TRUE")], PourConnect::Direct));
 }
 
 /// A plane rule for a net class reaches a hole through its net's class, so putting the net in

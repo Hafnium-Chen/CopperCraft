@@ -124,6 +124,21 @@ impl Connect {
         }
     }
 
+    /// How `rule` joins `what` in a pour that joins others by `pour`, which says what the rule leaves out.
+    fn over(rule: &Rule, what: Joins, pour: Connect, clearance: Coord) -> Connect {
+        let p = PolygonConnect::of(rule, what);
+        match (Connect::from_rule(rule, what, clearance), pour) {
+            (Connect::Relief { .. }, Connect::Direct | Connect::None) if p.style.is_none() => pour,
+            (Connect::Relief { spokes, angle, conductor_width, air_gap }, Connect::Relief { spokes: s, angle: a, conductor_width: w, air_gap: g }) => Connect::Relief {
+                spokes: if p.entries.is_some() { spokes } else { s },
+                angle: if p.angle.is_some() { angle } else { a },
+                conductor_width: if p.conductor_width.is_some() { conductor_width } else { w },
+                air_gap: if p.air_gap.is_some() { air_gap } else { g },
+            },
+            (own, _) => own,
+        }
+    }
+
     fn from_model(c: PourConnect) -> Connect {
         match c {
             PourConnect::Direct => Connect::Direct,
@@ -181,12 +196,17 @@ pub fn grown(p: &Polygon, by: Coord) -> Vec<Polygon> {
     shapes.into_iter().map(to_polygon).collect()
 }
 
+/// The areas a ring encloses, where it may touch itself: a slit in to a hole and back becomes the hole.
+pub fn unslit(ring: &[Point]) -> Vec<Polygon> {
+    geo::union(&geo::polygon(&[ring.to_vec()])).into_iter().map(to_polygon).collect()
+}
+
 /// Connection style for a target with the effective pour settings already applied.
 pub fn polygon_connection(settings: &Settings, overrides: &PourSettings, rule: Option<&Rule>, what: Joins) -> Connect {
     let via = what == Joins::Via;
     let (explicit, fallback) = if via { (overrides.vias, settings.vias) } else { (overrides.pads, settings.pads) };
     if explicit.is_some() {
-        return fallback;
+        return rule.filter(|r| PolygonConnect::of(r, what).over_pour == Some(true)).map_or(fallback, |r| Connect::over(r, what, fallback, settings.clearance));
     }
     // Keep the default direct via connection unless a rule explicitly scopes a via or has a style for vias.
     rule.filter(|rule| !via || !rule.queries().0.is_all() || rule.get("VIA.CONNECTSTYLE").is_some())
@@ -408,6 +428,45 @@ pub fn stale_of(board: &Board, count: &dyn Fn(Id) -> bool) -> Vec<Id> {
     }
     let s = Settings::from_board(board);
     stale_among(board, &s, &flat::flatten(board, s.tolerance.max(100)), count)
+}
+
+/// Keep the pours on `layers` that were up to date on `before` up to date on `after`, whose copper
+/// is the same but lies in other pieces, such as two tracks that became one.
+pub fn same_copper(before: &Board, after: &mut Board, layers: &[Layer]) {
+    let pos = |l: Layer| coppercraft_model::copper::position(&coppercraft_model::copper::layers(before), l);
+    let on: BTreeSet<Option<usize>> = layers.iter().map(|l| pos(*l)).collect();
+    let mut ids: BTreeSet<Id> = before.items.iter().filter(|i| matches!(&i.kind, Kind::Pour(p) if p.poured != 0 && on.contains(&pos(p.layer)))).map(|i| i.id).collect();
+    if ids.is_empty() {
+        return;
+    }
+    for id in stale_of(before, &|id| ids.contains(&id)) {
+        ids.remove(&id);
+    }
+    let s = Settings::from_board(after);
+    let pours: Vec<usize> = (0..after.items.len()).filter(|i| ids.contains(&after.items[*i].id)).collect();
+    let now = stamps(&Book::of(after), &pours, &s, &flat::flatten(after, s.tolerance.max(100)));
+    for (i, h) in now {
+        if let Kind::Pour(p) = &mut after.items[i].kind {
+            p.poured = h;
+        }
+    }
+}
+
+/// The [`stale`] pours of `board` that what changed since `was` has a part in: not those that were
+/// out of date before and are poured from the same things now. Their fills are to be as in `was`.
+pub fn stale_since(board: &Board, was: &Board) -> Vec<Id> {
+    let mut old = stale(board);
+    // Looking at the board before takes as long again, so only for these.
+    if !old.is_empty() {
+        let of = |b: &Board| {
+            let s = Settings::from_board(b);
+            let pours: Vec<usize> = (0..b.items.len()).filter(|i| old.contains(&b.items[*i].id)).collect();
+            stamps(&Book::of(b), &pours, &s, &flat::flatten(b, s.tolerance.max(100))).into_iter().map(|(i, h)| (b.items[i].id, h)).collect::<BTreeMap<_, _>>()
+        };
+        let (now, before) = (of(board), of(was));
+        old.retain(|id| now.get(id) != before.get(id));
+    }
+    old
 }
 
 /// [`stale`], with the board's copper `cu` flattened already.
@@ -831,7 +890,7 @@ fn edge_points(e: &Edge, tol: Coord) -> Vec<Point> {
 }
 
 /// Edges into closed loops, joining ends that meet within a micron.
-fn loops(edges: &[Edge], tol: Coord) -> Vec<Vec<Point>> {
+pub fn loops(edges: &[Edge], tol: Coord) -> Vec<Vec<Point>> {
     let near = |a: Point, b: Point| (a.x - b.x).abs() <= 1000 && (a.y - b.y).abs() <= 1000;
     let mut rest: Vec<Vec<Point>> = edges.iter().map(|e| edge_points(e, tol)).filter(|p| p.len() >= 2).collect();
     let mut out = vec![];

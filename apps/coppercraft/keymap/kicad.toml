@@ -463,3 +463,7 @@ context = "pcb"
 [[bind]]
 keys = "Ctrl+F4"
 command = "window.close_document"
+
+[[bind]]
+keys = "/"
+command = "app.search_tools"

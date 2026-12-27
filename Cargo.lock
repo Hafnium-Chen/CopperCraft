@@ -969,6 +969,7 @@ dependencies = [
  "coppercraft-pour",
  "coppercraft-render",
  "coppercraft-route",
+ "coppercraft-shapes",
  "coppercraft-vcs",
  "i_overlay",
  "jiff",
@@ -1035,6 +1036,7 @@ dependencies = [
  "coppercraft-parts",
  "coppercraft-pour",
  "coppercraft-shapes",
+ "image",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -1075,6 +1077,7 @@ dependencies = [
  "cad-values",
  "coppercraft-3d",
  "coppercraft-model",
+ "earcutr",
  "sha2 0.10.9",
  "solidcraft-kernel",
 ]
