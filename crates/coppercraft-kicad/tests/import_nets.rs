@@ -9,7 +9,7 @@ mod page;
 use common::*;
 use coppercraft_kicad::project::import_project;
 use nets::{apart, kicad_nets, our_nets};
-use page::{Page, pin, power, symbol};
+use page::{FONT, Page, pin, power, symbol};
 use std::path::{Path, PathBuf};
 
 /// The projects of the corpus that have a schematic.
@@ -92,7 +92,15 @@ fn the_corpus_has_the_nets_kicad_finds() {
         };
         let took = start.elapsed();
         let (kicad, ours) = (kicad_nets(&cli, &here.with_extension("kicad_sch"), &dir.join("k.net")), our_nets(&got.project));
-        let (pins, names) = apart(&kicad, &ours);
+        let (pins, mut names) = apart(&kicad, &ours);
+        // Parts without a number: KiCad tells them apart in names by a hash that is in none of its
+        // files, and here their nets are numbered. The pins are the same.
+        let all_names = names.len();
+        names.retain(|n| !has_hash(n));
+        let hashed = all_names - names.len();
+        if hashed != if here.file_stem().is_some_and(|n| n == "JustTheLEDs") { 2 } else { 0 } {
+            failed.push(format!("{what}: {hashed} names with a hash"));
+        }
         nets += kicad.len();
         println!("{what}: {} nets, {} sheets, {took:?}, {} groups differ, {} names differ", kicad.len(), got.project.sheets.len(), pins.len(), names.len());
         got.warnings.iter().filter(|w| !w.contains(".kicad_pcb") && !w.starts_with("3D model")).for_each(|w| println!("    warning: {w}"));
@@ -107,6 +115,11 @@ fn the_corpus_has_the_nets_kicad_finds() {
     }
     println!("projects compared {}, nets {nets}", all.len());
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Whether KiCad's name is of a part without a number: `Net-(D?-0123abcd-Pad4)`.
+fn has_hash(name: &str) -> bool {
+    name.split_once("?-").and_then(|n| n.1.split_once("-Pad")).is_some_and(|(hash, _)| hash.len() == 8 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// What Update PCB would do to the nets right after the import: how many changes of each kind, and
@@ -124,7 +137,7 @@ fn updates(pro: &Path, kicad: &std::collections::BTreeMap<String, nets::Pins>) -
         let mut kind = text("kind");
         if kind == "change_pad_net" {
             let (part, pad) = c["object"].as_str().unwrap().split_once('.').unwrap();
-            let theirs = kicad.iter().find(|n| n.1.contains(&(part.into(), pad.into()))).map_or("-", |n| n.0);
+            let theirs = kicad.iter().find(|n| n.1.contains(&(part.into(), pad.into()))).map_or("No Net", |n| n.0);
             kind += if theirs == text("to") { " (as KiCad)" } else { " WRONG" };
         }
         kinds.entry(kind).or_default().push(format!("{} {}>{}", text("object"), text("from"), text("to")));
@@ -210,7 +223,122 @@ fn several_tops(dir: &Path) {
     sub.part("R", (10.0, 10.0), 1, "", &[(&ua, "R31", ""), (&ub, "R41", "")]);
     sub.part("R", (14.0, 10.0), 1, "", &[(&ua, "R32", ""), (&ub, "R42", "")]);
     sub.label("hierarchical_label", "X", (10.0, 10.0), 180).label("label", "IN", (18.0, 10.0), 0);
-    save(dir, &[("p", &one), ("two", &two), ("sub", &sub)], &format!("{{\"schematic\": {{\"top_level_sheets\": [{{\"filename\": \"p.kicad_sch\", \"name\": \"First\", \"uuid\": \"{}\"}}, {{\"filename\": \"two.kicad_sch\", \"name\": \"Second\", \"uuid\": \"{}\"}}]}}}}", one.id, two.id));
+    save(dir, &[("p", &one), ("two", &two), ("sub", &sub)], &two_tops(&one, &two));
+}
+
+/// The settings of a project whose top sheets are `one`, called First, and `two`, called Second.
+fn two_tops(one: &Page, two: &Page) -> String {
+    format!("{{\"schematic\": {{\"top_level_sheets\": [{{\"filename\": \"p.kicad_sch\", \"name\": \"First\", \"uuid\": \"{}\"}}, {{\"filename\": \"two.kicad_sch\", \"name\": \"Second\", \"uuid\": \"{}\"}}]}}}}", one.id, two.id)
+}
+
+/// Variables on two top sheets, and on a sheet that both open.
+fn variables_of_tops(dir: &Path) {
+    let (mut one, mut two, mut sub) = (Page::new(), Page::new(), Page::new());
+    let mut uses = vec![];
+    for (p, n) in [(&mut one, 1), (&mut two, 2)] {
+        let root = format!("/{}", p.id);
+        uses.push(format!("{root}/{}", p.sheet("Sub", "sub.kicad_sch", (30.0, 10.0), &fields(&[("CH", &format!("{n}ch"))]), &[])));
+        for (i, (kind, text)) in [("global_label", "${SHEETNAME}_EN"), ("global_label", "P${SHEETPATH}G"), ("label", "${SHEETNAME}_L"), ("global_label", "${SHEETFILE}_F"), ("global_label", "${FILENAME}_N"), ("global_label", "${#}_P")].into_iter().enumerate() {
+            let y = 5.0 + 2.0 * i as f64;
+            r(p, &format!("R{n}5{i}"), (10.0, y), "", &root);
+            p.label(kind, text, (10.0, y), 180);
+        }
+    }
+    texts(&mut sub, &uses, &["${SHEETNAME}_SG", "P${SHEETPATH}SG", "${CH}_SG", "${#}_SG", "${FILENAME}_SN", "${##}_SG"]);
+    save(dir, &[("p", &one), ("two", &two), ("sub", &sub)], &two_tops(&one, &two));
+}
+
+fn fields(all: &[(&str, &str)]) -> String {
+    all.iter().map(|(name, value)| format!("(property \"{name}\" \"{value}\" (at 0 0 0) {FONT})")).collect()
+}
+
+/// A part `R{use}{row}` on a global label of each of `all`, on a sheet with these uses.
+fn texts(p: &mut Page, uses: &[String], all: &[&str]) {
+    for (i, text) in all.iter().enumerate() {
+        let y = 5.0 + 2.0 * i as f64;
+        let names: Vec<String> = (1..=uses.len()).map(|u| format!("R{u}{i:02}")).collect();
+        p.part("R", (10.0, y), 1, "", &uses.iter().zip(&names).map(|(u, n)| (u.as_str(), n.as_str(), "")).collect::<Vec<_>>()).label("global_label", text, (10.0, y), 180);
+    }
+}
+
+/// What differs in each use of a sheet, in every kind of name, on a sheet with `count` uses. A sheet
+/// with a second one below it, which has the fields of the first.
+fn variables_by_use(dir: &Path, count: usize) {
+    let (mut top, mut sub, mut deep) = (Page::new(), Page::new(), Page::new());
+    let root = format!("/{}", top.id);
+    let mut uses = vec![];
+    for (i, name) in ["One", "Two"].into_iter().take(count).enumerate() {
+        let more = fields(&[("CH", &format!("{name}ch")), ("Mixed", name), ("NEST", "${SHEETNAME}n${CH}"), ("WHAT", &format!("{name}{{slash}}w"))]) + &format!("(instances (project \"p\" (path \"{root}\" (page \"{}\"))))", 7 + i);
+        let y = 10.0 + 10.0 * i as f64;
+        uses.push(format!("{root}/{}", top.sheet(name, "sub.kicad_sch", (30.0, y), &more, &["${CH}_H", "${SHEETNAME}_H", "D${#}[0..1]"])));
+        r(&mut top, &format!("R{}90", i + 1), (30.0, y + 1.0), "", &root);
+        r(&mut top, &format!("R{}91", i + 1), (30.0, y + 2.0), "", &root);
+        top.line("bus", (26.0, y + 3.0), (30.0, y + 3.0)).label("label", &format!("B{i}[0..1]"), (26.0, y + 3.0), 0);
+        r(&mut top, &format!("R{}92", i + 1), (10.0, y), "", &root);
+        top.label("label", &format!("B{i}1"), (10.0, y), 180);
+    }
+    let all = ["${SHEETNAME}_G", "${sheetname}_G", "${#}_G", "${CH}_G", "${ch}_G", "${Mixed}_G", "${MIXED}_G", "${NEST}_G", "${WHAT}_G", "${SHEETFILE}_G", "${##}_G", "${lower}_G", "${LOWER}_G", "${NONE}_G", "${FILENAME}_G"];
+    texts(&mut sub, &uses, &all);
+    let id = sub.sheet("Deep", "deep.kicad_sch", (50.0, 10.0), "", &[]);
+    let below: Vec<String> = uses.iter().map(|u| format!("{u}/{id}")).collect();
+    let names: Vec<[String; 6]> = (1..=count).map(|u| [format!("R{u}80"), format!("R{u}81"), format!("R{u}82"), format!("#PWR{u}1"), format!("#PWR{u}2"), format!("R{u}83")]).collect();
+    let part = |i: usize| uses.iter().zip(&names).map(|(u, n)| (u.as_str(), n[i].as_str(), "")).collect::<Vec<_>>();
+    for (i, text) in ["${CH}_H", "${SHEETNAME}_H"].iter().enumerate() {
+        let y = 5.0 + 2.0 * i as f64;
+        sub.part("R", (20.0, y), 1, "", &part(i)).label("hierarchical_label", text, (20.0, y), 180);
+    }
+    sub.line("bus", (20.0, 12.0), (24.0, 12.0)).label("hierarchical_label", "D${#}[0..1]", (20.0, 12.0), 180);
+    sub.part("R", (20.0, 9.0), 1, "", &part(2)).label("label", "D${#}1", (20.0, 9.0), 180);
+    // Power symbols, one of them on its own sheet only.
+    sub.part("VCC", (24.0, 9.0), 1, &fields(&[("Value", "${CH}_V")]), &part(3)).part("R", (24.0, 15.0), 1, "", &part(5)).part("LOC", (24.0, 15.0), 1, &fields(&[("Value", "${#}_V")]), &part(4));
+    let deeper: Vec<String> = (1..=count).map(|u| format!("{}5", u + 2)).collect();
+    for (i, text) in ["${CH}_DG", "${#}_DG", "${SHEETPATH}_DG", "${SHEETNAME}_DG"].iter().enumerate() {
+        let y = 5.0 + 2.0 * i as f64;
+        let names: Vec<String> = deeper.iter().map(|d| format!("R{d}{i}")).collect();
+        deep.part("R", (10.0, y), 1, "", &below.iter().zip(&names).map(|(u, n)| (u.as_str(), n.as_str(), "")).collect::<Vec<_>>()).label("global_label", text, (10.0, y), 180);
+    }
+    save(dir, &[("p", &top), ("sub", &sub), ("deep", &deep)], "{\"text_variables\": {\"WHAT\": \"SPI\", \"lower\": \"low\"}}");
+}
+
+fn variables_twice(dir: &Path) {
+    variables_by_use(dir, 2);
+}
+
+fn variables_once(dir: &Path) {
+    variables_by_use(dir, 1);
+}
+
+/// Sheets whose page numbers are missing, or the same as another's.
+fn page_numbers(dir: &Path) {
+    let (mut top, mut sub) = (Page::new(), Page::new());
+    let root = format!("/{}", top.id);
+    let pages = ["5", "", "5", "A", "A"].iter().enumerate().map(|(i, page)| {
+        let more = if page.is_empty() { String::new() } else { format!("(instances (project \"p\" (path \"{root}\" (page \"{page}\"))))") };
+        format!("{root}/{}", top.sheet(&format!("S{i}"), "sub.kicad_sch", (30.0, 10.0 * (i + 1) as f64), &more, &[]))
+    });
+    let uses: Vec<String> = pages.collect();
+    texts(&mut sub, &uses, &["${#}_G"]);
+    save(dir, &[("p", &top), ("sub", &sub)], "{}");
+}
+
+/// Units of one part on two sheets, and in both uses of a sheet, with local power and hidden pins.
+fn units(dir: &Path) {
+    let (mut top, mut sub, mut one) = (Page::new(), Page::new(), Page::new());
+    let root = format!("/{}", top.id);
+    let a = format!("{root}/{}", top.sheet("A", "sub.kicad_sch", (30.0, 10.0), "", &["X"]));
+    let b = format!("{root}/{}", top.sheet("B", "sub.kicad_sch", (30.0, 20.0), "", &["X"]));
+    let c = format!("{root}/{}", top.sheet("C", "one.kicad_sch", (50.0, 20.0), "", &[]));
+    top.wire((30.0, 11.0), (26.0, 11.0)).wire((26.0, 11.0), (26.0, 21.0)).wire((26.0, 21.0), (30.0, 21.0));
+    top.part("IC", (26.0, 15.0), 1, "", &[(&root, "U1", "")]).add(&format!("(junction (at 66.04 38.1) (diameter 0) (color 0 0 0 0) (uuid \"{}\"))", page::uuid()));
+    one.part("IC", (10.0, 5.0), 2, "", &[(&c, "U1", "")]);
+    r(&mut one, "R9", (10.0, 5.0), "", &c);
+    sub.part("IC", (10.0, 10.0), 1, "", &[(&a, "U2", ""), (&b, "U3", "")]).label("hierarchical_label", "X", (10.0, 10.0), 180);
+    sub.part("IC", (10.0, 20.0), 2, "", &[(&a, "U2", ""), (&b, "U3", "")]);
+    for (n, y) in [(2, 20.0), (3, 30.0), (4, 34.0)] {
+        sub.part("R", (10.0, y), 1, "", &[(&a, &format!("R{n}0"), ""), (&b, &format!("R{n}1"), "")]);
+    }
+    sub.part("LOC", (10.0, 30.0), 1, "", &[(&a, "#PWR01", ""), (&b, "#PWR02", "")]).label("label", "VDD", (10.0, 34.0), 180);
+    save(dir, &[("p", &top), ("sub", &sub), ("one", &one)], "{}");
 }
 
 /// Names made of text variables, also of ones that differ in each use of a sheet.
@@ -358,10 +486,15 @@ fn meetings(dir: &Path) {
 /// A project, and the net KiCad 10 gives some of its pins.
 type Case = (&'static str, fn(&Path), &'static [(&'static str, &'static str)]);
 
-const CASES: [Case; 8] = [
+const CASES: [Case; 13] = [
     ("off the board", off_the_board, &[("R2.1", "Net-(R2-~-Pad1)"), ("R4.1", "Net-(R4-~-Pad1)"), ("R7.1", "Net-(R7-~-Pad1)"), ("R9.1", "Net-(A8-~-Pad2)"), ("R10.2", "/Off/X")]),
     ("several tops", several_tops, &[("R15.1", "/First/SIG"), ("R25.1", "/Second/SIG"), ("R17.1", "ALL"), ("R27.1", "ALL"), ("R31.1", "/First/Sub/X"), ("R42.2", "/Second/Sub/IN")]),
     ("variables", variables, &[("R1.1", "/SPI_CLK"), ("R2.1", "One_EN"), ("R10.1", "One_EN"), ("R3.1", "Two_EN"), ("R20.1", "Two_EN"), ("R11.1", "/One/One_L"), ("R21.1", "/Two/Two_L")]),
+    ("variables of tops", variables_of_tops, &[("R150.1", "First_EN"), ("R250.1", "Second_EN"), ("R151.1", "P/First/G"), ("R152.1", "/First/First_L"), ("R252.1", "/Second/Second_L"), ("R102.1", "1ch_SG"), ("R202.1", "2ch_SG")]),
+    ("variables of a sheet used twice", variables_twice, &[("R102.1", "7_G"), ("R202.1", "8_G"), ("R103.1", "Onech_G"), ("R203.1", "Twoch_G"), ("R182.2", "Onech_V"), ("R282.2", "Twoch_V"), ("R190.1", "/One/Onech_H"), ("R180.1", "/One/Onech_H"), ("R350.1", "Onech_DG"), ("R450.1", "Twoch_DG")]),
+    ("variables of a sheet used once", variables_once, &[("R101.1", "${sheetname}_G"), ("R103.1", "Onech_G"), ("R109.1", "sub.kicad_sch_G")]),
+    ("page numbers", page_numbers, &[("R100.1", "5_G"), ("R200.1", "3_G"), ("R300.1", "2_G")]),
+    ("units", units, &[]),
     ("pins", pins, &[("U1.2", "Net-(U1A-~{RST}/A_B)"), ("U2.2", "unconnected-(U2A-~{RST}/A_B-Pad2)")]),
     ("supplies", supplies, &[("U1.1", "AAA"), ("U1.2", "ZZZ"), ("U2.1", "PZ"), ("U3.1", "ZY"), ("U4.1", "PM"), ("U5.1", "PM")]),
     ("names", names, &[]),

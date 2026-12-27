@@ -1,17 +1,18 @@
 //! A KiCad schematic as our sheets: one for each sheet file, however often KiCad uses it.
 
-use super::board::{VARIANT, variables};
+use super::board::VARIANT;
 use super::nets::unescaped;
 use super::notes::Notes;
 use super::sheets::{Tree, Use, sheet_name};
 use super::symbol::{colour, shape};
 use super::text::{Style as TextStyle, hidden, resolved, style, yes};
+use super::variables::{Texts, Vars, of_sheets};
 use super::{Imported, Origins};
 use crate::import::{child_text, num, p2, stroke_of, xy_list};
 use crate::sexpr::Node;
 use crate::symbols::KICAD_TEXT;
 use coppercraft_connect::channels::{self, key_board_by_path};
-use coppercraft_connect::kicad::{ALIAS_PARAM, TOP_PARAM};
+use coppercraft_connect::kicad::{ALIAS_PARAM, TEXT_PARAM, TOP_PARAM};
 use coppercraft_connect::{NetScope, SCOPE_PARAM};
 use coppercraft_model::contact::{Lines, entry_point, port_ends};
 use coppercraft_model::frame::{Orientation, paper_named, paper_size};
@@ -51,22 +52,29 @@ pub(super) struct Placed {
     pub drawing: bool,
 }
 
+type Varying = BTreeSet<(usize, String)>;
+
 /// A sheet while it is read.
 pub(super) struct Sx<'a> {
     pub project: &'a mut Project,
     pub notes: Notes,
     origins: Origins,
-    pub vars: HashMap<String, String>,
-    /// The fields of the symbol being read.
-    pub field_vars: HashMap<String, String>,
+    /// The variables of every sheet file, which one this is, and those that are the same in all its uses.
+    texts: &'a [Texts],
+    pub file: usize,
+    vars: &'a Vars,
+    /// The variables in the names of nets that differ by the use of a sheet, with its file.
+    varying: &'a mut Varying,
+    /// The fields of the symbol being read, by their names in capitals.
+    pub field_vars: Vars,
     flip: Coord,
     /// The drawings of the symbols, by the name the placed ones give.
     pub lib: HashMap<&'a str, &'a Node>,
     pub uses: Vec<&'a Use>,
     /// The KiCad project's name.
     pub name: &'a str,
-    /// Our sheet file for each sheet symbol, by its uuid.
-    below: HashMap<&'a str, String>,
+    /// The file each sheet symbol opens, by its uuid, and our sheet file for it.
+    below: HashMap<&'a str, (usize, String)>,
     pub placed: Vec<Placed>,
     /// Where each port has its label's point.
     near: HashMap<Id, Point>,
@@ -149,13 +157,24 @@ impl<'a> Sx<'a> {
     }
 
     pub(super) fn resolve(&mut self, text: &str, who: &str) -> String {
-        resolved(text, &[&self.vars], &mut self.notes, who)
+        resolved(text, |v| self.field_vars.get(&v.to_uppercase()).or_else(|| self.vars.get(v)).cloned(), &mut self.notes, who)
     }
 
-    /// The name on a label or sheet pin.
-    fn net_name(&mut self, n: &Node) -> String {
-        let text = n.arg(0).unwrap_or("").to_string();
-        unescaped(&self.resolve(&text, &text))
+    /// The same for the name of a net on the sheet of `file`. What differs by the use of that sheet
+    /// stays a variable, for the netlist to fill in.
+    pub(super) fn net_text(&mut self, text: &str, file: usize, who: &str) -> String {
+        let of = &self.texts[file];
+        let mut varying = |v: &str| {
+            self.varying.insert((file, v.into()));
+            format!("${{{v}}}")
+        };
+        resolved(text, |v| self.field_vars.get(&v.to_uppercase()).or_else(|| of.fixed.get(v)).cloned().or_else(|| of.varies(v).then(|| varying(v))), &mut self.notes, who)
+    }
+
+    /// The name on a label, or on a sheet pin, which KiCad reads as on the sheet `file` below.
+    fn net_name(&mut self, n: &Node, file: usize) -> String {
+        let text = n.arg(0).unwrap_or("");
+        unescaped(&self.net_text(text, file, text))
     }
 
     /// The direction of a label or pin, to a quarter turn.
@@ -204,7 +223,7 @@ impl<'a> Sx<'a> {
     }
 
     fn label(&mut self, n: &Node) {
-        let (text, s) = (self.net_name(n), style(n));
+        let (text, s) = (self.net_name(n, self.file), style(n));
         let angle = Self::turn(n).rem_euclid(360) as f64;
         let look = Style { color: n.find("effects").and_then(|e| e.find("font")).and_then(colour), ..Default::default() };
         self.push(n, Kind::NetLabel(Label { at: self.point(p2(n, "at")), text, angle, size: text_size(s.height), font: s.font, justify: Justify::default() }), look);
@@ -213,7 +232,7 @@ impl<'a> Sx<'a> {
 
     /// A global or hierarchical label.
     fn port(&mut self, n: &Node, global: bool) {
-        let (name, s, at) = (self.net_name(n), style(n), self.point(p2(n, "at")));
+        let (name, s, at) = (self.net_name(n, self.file), style(n), self.point(p2(n, "at")));
         let kind = io(child_text(n, "shape"));
         let width = Port::fit_width(&name) + OFF_GRID;
         let turn = Self::turn(n).rem_euclid(360);
@@ -243,6 +262,7 @@ impl<'a> Sx<'a> {
         let name = unescaped(sheet_name(n));
         let (at, size) = (self.point(p2(n, "at")), p2(n, "size"));
         let size = pt(mm(size.0), mm(size.1));
+        let (below, file) = self.below.get(child_text(n, "uuid").unwrap_or("")).cloned().unwrap_or_else(|| (self.file, super::sheets::sheet_field(n, "Sheetfile", "Sheet file").into()));
         let mut entries = vec![];
         for p in n.find_all("pin") {
             let to = self.point(p2(p, "at"));
@@ -252,7 +272,7 @@ impl<'a> Sx<'a> {
                 180 => (Side::Left, at.y - to.y),
                 _ => (Side::Bottom, to.x - at.x),
             };
-            entries.push(SheetEntry { name: self.net_name(p), side, offset, io: io(p.arg(1)), font: font(&style(p)) });
+            entries.push(SheetEntry { name: self.net_name(p, below), side, offset, io: io(p.arg(1)), font: font(&style(p)) });
         }
         for p in n.find_all("property") {
             let (of, value) = (p.arg(0).unwrap_or(""), p.arg(1).unwrap_or(""));
@@ -265,7 +285,6 @@ impl<'a> Sx<'a> {
                 self.field(p, of, value);
             }
         }
-        let file = self.below.get(child_text(n, "uuid").unwrap_or("")).cloned().unwrap_or_else(|| super::sheets::sheet_field(n, "Sheetfile", "Sheet file").into());
         let look = Style { color: n.find("stroke").and_then(colour), fill: n.find("fill").and_then(colour), ..Default::default() };
         self.push(n, Kind::SheetSymbol(SheetSymbol { at, size, name, file, entries, ..Default::default() }), look);
     }
@@ -491,23 +510,15 @@ fn joins_more(items: &[Item], flip: Coord, notes: &mut Notes) {
 }
 
 /// Read file `i` as a sheet. Returns its placed parts.
-fn sheet(tree: &Tree, i: usize, name: &str, settings: &Value, out: &mut Imported) -> Vec<Placed> {
+fn sheet(tree: &Tree, i: usize, name: &str, texts: &[Texts], varying: &mut Varying, out: &mut Imported) -> Vec<Placed> {
     let f = &tree.files[i];
     let uses: Vec<&Use> = tree.uses.iter().filter(|u| u.file == i).collect();
-    let file = f.name.rsplit('/').next().unwrap_or(&f.name);
-    let mut vars = variables(&f.root, name, file, settings);
-    if let [only] = uses[..] {
-        vars.insert("SHEETNAME".into(), only.names.last().cloned().unwrap_or_else(|| "Root".into()));
-        vars.insert("SHEETPATH".into(), format!("/{}", only.names.iter().map(|n| format!("{n}/")).collect::<String>()));
-        vars.insert("#".into(), (tree.uses.iter().position(|u| u.path == only.path).unwrap_or(0) + 1).to_string());
-    }
-    vars.insert("##".into(), tree.uses.len().to_string());
     let (size, flip) = page(&f.root);
     let lib = f.root.find("lib_symbols").map(|l| l.find_all("symbol").filter_map(|s| Some((s.arg(0)?, s))).collect()).unwrap_or_default();
-    let below = f.root.find_all("sheet").filter_map(|s| { let id = child_text(s, "uuid")?; Some((id, tree.sheet_file(*tree.below.get(&(i, id.to_string()))?))) }).collect();
+    let below = f.root.find_all("sheet").filter_map(|s| { let id = child_text(s, "uuid")?; let file = *tree.below.get(&(i, id.to_string()))?; Some((id, (file, tree.sheet_file(file)))) }).collect();
     let id = out.project.new_id();
     let tilde = child_text(&f.root, "version").and_then(|v| v.parse::<i64>().ok()).is_none_or(|v| v < 20250318);
-    let mut sx = Sx { project: &mut out.project, notes: Notes::default(), origins: Origins::new(&f.name), vars, field_vars: HashMap::new(), flip, lib, uses, name, below, placed: vec![], near: HashMap::new(), items: vec![], tilde };
+    let mut sx = Sx { project: &mut out.project, notes: Notes::default(), origins: Origins::new(&f.name), texts, file: i, vars: &texts[i].fixed, varying, field_vars: Vars::new(), flip, lib, uses, name, below, placed: vec![], near: HashMap::new(), items: vec![], tilde };
     if let Node::List(children) = &f.root {
         children.iter().for_each(|n| sx.object(n));
     }
@@ -532,6 +543,23 @@ fn symbols(tree: &Tree, project: &Project) -> HashMap<(usize, String), Id> {
     out
 }
 
+/// The ids of the sheet symbols that lead to a use, as the netlist has them.
+fn use_path(u: &Use, ids: &HashMap<(usize, String), Id>) -> String {
+    u.above.iter().map(|a| ids.get(a).map_or(0, |i| i.0).to_string()).collect::<Vec<_>>().join("/")
+}
+
+/// What the variables that are left in the names of nets stand for in each use of their sheet. The
+/// netlist knows the names of the sheets itself.
+fn net_variables(tree: &Tree, texts: &[Texts], varying: &Varying, ids: &HashMap<(usize, String), Id>) -> Vec<Param> {
+    let mut out = vec![];
+    for (file, name) in varying.iter().filter(|v| !matches!(v.1.as_str(), "SHEETNAME" | "SHEETPATH")) {
+        for (u, vars) in tree.uses.iter().filter(|u| u.file == *file).zip(&texts[*file].each) {
+            out.extend(vars.get(name).map(|v| Param { name: format!("{TEXT_PARAM}{}.{name}", use_path(u, ids)), value: unescaped(v) }));
+        }
+    }
+    out
+}
+
 /// Give each channel's parts their KiCad designators. The compiler says which use of a sheet is
 /// its first, and that one's designators are the drawn ones.
 fn name_channels(tree: &Tree, placed: &[Vec<Placed>], ids: &HashMap<(usize, String), Id>, project: &mut Project) {
@@ -542,7 +570,7 @@ fn name_channels(tree: &Tree, placed: &[Vec<Placed>], ids: &HashMap<(usize, Stri
         }
     }
     for (file, placed) in placed.iter().enumerate() {
-        let paths: Vec<String> = tree.uses.iter().filter(|u| u.file == file).map(|u| u.above.iter().map(|a| ids.get(a).map_or(0, |i| i.0).to_string()).collect::<Vec<_>>().join("/")).collect();
+        let paths: Vec<String> = tree.uses.iter().filter(|u| u.file == file).map(|u| use_path(u, ids)).collect();
         if paths.len() < 2 {
             continue;
         }
@@ -677,13 +705,15 @@ pub(super) fn import(dir: &Path, name: &str, tops: &[(PathBuf, String)], setting
     }
     out.project.params.push(Param { name: SCOPE_PARAM.into(), value: NetScope::KiCad.name().into() });
     out.project.params.extend(aliases(&tree, settings));
-    let placed: Vec<Vec<Placed>> = (0..tree.files.len()).map(|i| sheet(&tree, i, name, settings, out)).collect();
+    let (texts, mut varying) = (of_sheets(&tree, name, tops, settings), Varying::new());
+    let placed: Vec<Vec<Placed>> = (0..tree.files.len()).map(|i| sheet(&tree, i, name, &texts, &mut varying, out)).collect();
     if tops.len() > 1 {
         for (u, (_, name)) in tree.uses.iter().filter(|u| u.above.is_empty()).zip(tops).filter(|t| !t.1.1.is_empty()) {
             out.project.sheets[u.file].params.push(Param { name: TOP_PARAM.into(), value: unescaped(name) });
         }
     }
     let ids = symbols(&tree, &out.project);
+    out.project.params.extend(net_variables(&tree, &texts, &varying, &ids));
     name_channels(&tree, &placed, &ids, &mut out.project);
     variants(&tree, &placed, settings, out);
     link_board(&ids, out);

@@ -52,7 +52,7 @@ impl Cx<'_> {
         let (designator, value) = (take("Reference"), take("Value"));
         params.retain(|p| p.name != "Footprint" && !p.value.is_empty() && !p.name.starts_with("ki_"));
         params.insert(0, Param { name: "Value".into(), value: value.clone() });
-        self.part_vars = params.iter().map(|p| (p.name.to_uppercase(), p.value.clone())).collect();
+        self.part_vars = params.iter().map(|p| (p.name.clone(), p.value.clone())).collect();
         self.part_vars.insert("REFERENCE".into(), designator.clone());
         self.part_vars.insert("VALUE".into(), value);
         let who = if designator.is_empty() { name.clone() } else { designator.clone() };

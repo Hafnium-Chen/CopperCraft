@@ -2,7 +2,7 @@
 
 use super::nets::unescaped;
 use super::schematic::{Placed, Sx, Unit, justify, text_size};
-use super::text::{hidden, resolved, style, yes};
+use super::text::{hidden, style, yes};
 use crate::import::{MAX_UNITS, child_text, fill_type, filled, num, p2, pin_hidden, pin_type, stroke_of, symbol_pin, symbol_shape, unit_style};
 use crate::sexpr::Node;
 use coppercraft_model::Param;
@@ -184,12 +184,12 @@ impl Sx<'_> {
                         let (s, at) = (style(c), p2(c, "at"));
                         // The angle of a text in a symbol is in tenths of a degree.
                         let angle = c.find("at").map_or(0.0, |a| num(a, 2)) / 10.0;
-                        let text = resolved(c.arg(0).unwrap_or(""), &[&self.field_vars, &self.vars], &mut self.notes, who);
+                        let text = self.resolve(c.arg(0).unwrap_or(""), who);
                         out.styles.resize(out.shapes.len(), Style::default());
                         out.shapes.push(Shape::Text(Text { at: pt(mm(at.0), mm(at.1)), text, size: text_size(s.height), angle, justify: justify(&s), font: s.font }));
                     }
                     Some("text_box") if u == 0 || u == unit => {
-                        let text = resolved(c.arg(0).unwrap_or(""), &[&self.field_vars, &self.vars], &mut self.notes, who);
+                        let text = self.resolve(c.arg(0).unwrap_or(""), who);
                         for (shape, look) in text_box(c, text) {
                             out.styles.resize(out.shapes.len(), Style::default());
                             out.shapes.push(shape);
@@ -222,7 +222,7 @@ impl Sx<'_> {
             if name.starts_with("ki_") || value.is_empty() || self.tilde && value == "~" {
                 continue;
             }
-            let value = resolved(value, &[&self.field_vars, &self.vars], &mut self.notes, who);
+            let value = self.resolve(value, who);
             let called = match name {
                 "Reference" => "Designator",
                 n => n,
@@ -253,12 +253,15 @@ impl Sx<'_> {
         let place = placement(n, self.point(p2(n, "at")));
         let (mut symbol, part_count) = self.drawn(n, def, first.part, &who);
         let power = def.find("power");
-        let value = resolved(field("Value"), &[&self.field_vars, &self.vars], &mut self.notes, &who);
         if let Some(p) = power {
-            let net = unescaped(&value);
+            if self.uses.len() > 1 && field("Value").contains("${REFERENCE}") {
+                self.notes.note("the net of a power symbol has ${REFERENCE} in its name, which KiCad fills in for each use of the sheet: here it is one net for all the uses, so give each its own name", &who);
+            }
+            let net = unescaped(&self.net_text(field("Value"), self.file, &who));
             let inputs = symbol.pins.iter().filter(|p| p.electrical == PinType::Power).count();
             if inputs == 1 && symbol.pins.len() == 1 {
                 let label = n.find_all("property").find(|p| p.arg(0) == Some("Value")).is_some_and(|p| !hidden(p));
+                self.field_vars.clear();
                 return self.power(n, &symbol, &place, net, label, p.arg(0) == Some("local"));
             }
             // The inputs of a power symbol are on the net of its value, whatever they are called.

@@ -151,6 +151,11 @@ impl Tree {
         below.into_iter().try_for_each(|u| self.place(u))
     }
 
+    /// The sheet symbol with this file and uuid.
+    pub fn symbol(&self, (file, id): &(usize, String)) -> Option<&Node> {
+        self.files[*file].root.find_all("sheet").find(|s| child_text(s, "uuid") == Some(id))
+    }
+
     /// The name of file `i` for its sheet here: without folders where no other sheet has it.
     pub fn sheet_file(&self, i: usize) -> String {
         let last = |n: &str| n.rsplit('/').next().unwrap_or(n).to_string();

@@ -22,6 +22,7 @@ mod table;
 pub(crate) mod text;
 mod text_box;
 mod unused;
+mod variables;
 mod zone;
 
 use crate::sexpr::{Doc, Node};

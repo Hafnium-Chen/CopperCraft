@@ -2,7 +2,7 @@
 //! KiCad 10; `coppercraft-kicad` compares whole projects with it.
 
 use super::*;
-use crate::kicad::TOP_PARAM;
+use crate::kicad::{TEXT_PARAM, TOP_PARAM};
 use coppercraft_model::geom::{mil, pt};
 use coppercraft_model::sch::{ChannelPart, Component, Item, Label, PartAttrs, PartType, Pin, PinType, Port, PortIo, PowerPort, PowerStyle, Sheet, Side, Symbol};
 use coppercraft_model::{Id, Param};
@@ -158,9 +158,39 @@ fn one_of_several_top_sheets_is_the_first_step_of_a_path() {
     for (p, name, r) in [(&mut one, "First", "R1"), (&mut two, "Second", "R2")] {
         p.sheet.params.push(Param { name: TOP_PARAM.into(), value: name.into() });
         p.net(&[r], &[Local("SIG")]);
+        p.net(&[&format!("{r}0")], &[Global("${SHEETNAME}_EN")]);
     }
     let n = nets([one, two]);
     assert_eq!((n.net_of("R1", "1"), n.net_of("R2", "1")), (Some("/First/SIG"), Some("/Second/SIG")));
+    assert_eq!((n.net_of("R10", "1"), n.net_of("R20", "1")), (Some("First_EN"), Some("Second_EN")));
+}
+
+/// Every kind of name on a sheet used twice, with a variable that the project's parameters give.
+#[test]
+fn a_variable_can_differ_in_each_use_of_a_sheet() {
+    let (mut top, mut low) = (Page::new("top"), Page::new("low"));
+    let mut params = vec![];
+    for (name, r) in [("One", "R1"), ("Two", "R2")] {
+        let end = top.net(&[r], &[]);
+        let id = top.below(name, "low", "${CH}_IN", end);
+        params.push(Param { name: format!("{TEXT_PARAM}{}.CH", id.0), value: format!("{name}ch") });
+    }
+    for (r, name) in [("R3", Global("Onech_G")), ("R4", Global("Twoch_G")), ("R5", Global("Onech_V")), ("R6", Global("Twoch_V")), ("R7", Global("Onech_P")), ("R8", Global("Twoch_P"))] {
+        top.net(&[r], &[name]);
+    }
+    low.net(&["C1"], &[Global("${CH}_G")]);
+    low.net(&["C2"], &[Power("${CH}_V")]);
+    low.net(&["C3"], &[Below("${CH}_IN")]);
+    let here = low.net(&["C4"], &[]);
+    low.add(Kind::Component(part("U1", vec![Pin { hidden: true, electrical: PinType::Power, hidden_net: Some("${CH}_P".into()), ..pin("1", "P", here) }])));
+    let mut p = Project { sheets: [top, low].into_iter().map(|p| p.sheet.into()).collect(), params, ..Default::default() };
+    p.params.push(Param { name: SCOPE_PARAM.into(), value: NetScope::KiCad.name().into() });
+    let n = netlist(&p);
+    for (a, b, one, two) in [("R3", "R4", "Onech_G", "Twoch_G"), ("R5", "R6", "Onech_V", "Twoch_V"), ("R7", "R8", "Onech_P", "Twoch_P"), ("R1", "R2", "/One/Onech_IN", "/Two/Twoch_IN")] {
+        assert_eq!((n.net_of(a, "1"), n.net_of(b, "1")), (Some(one), Some(two)));
+        let pins = |net: &str| n.nets.iter().find(|n| n.name == net).unwrap().pins.len();
+        assert!(pins(one) >= 2 && pins(one) == pins(two), "{one}");
+    }
 }
 
 #[test]

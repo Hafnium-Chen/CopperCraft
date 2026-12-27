@@ -3,7 +3,7 @@
 use super::board::Cx;
 use super::graphic::Frame;
 use super::layers::names;
-use super::text::{hidden, resolved, style, yes};
+use super::text::{hidden, style, yes};
 use crate::import::{child_text, num, p2, stroke_of, xy_list};
 use crate::sexpr::{Node, node};
 use coppercraft_model::geom::{Coord, Rect, mm, pt};
@@ -40,7 +40,7 @@ impl Cx<'_> {
             return vec![];
         };
         let Some(local) = corners(n).map(|c| c.map(|p| frame.local(p))) else { return vec![] };
-        let text = resolved(n.arg(0).unwrap_or(""), &[&self.part_vars, &self.vars], &mut self.notes, who);
+        let text = self.resolve(n.arg(0).unwrap_or(""), who);
         let mut out = vec![];
         if !text.trim().is_empty() {
             let s = style(n);

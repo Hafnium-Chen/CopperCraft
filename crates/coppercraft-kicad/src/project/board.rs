@@ -83,7 +83,7 @@ fn shown(root: &Node, copper: &[String]) -> Vec<String> {
 pub(super) fn variables(root: &Node, name: &str, file: &str, settings: &Value) -> HashMap<String, String> {
     let mut out: HashMap<String, String> = HashMap::new();
     let title = root.find("title_block");
-    let mut set = |name: &str, value: &str| { out.insert(name.to_uppercase(), value.to_string()); };
+    let mut set = |name: &str, value: &str| { out.insert(name.to_string(), value.to_string()); };
     for (var, of) in [("TITLE", "title"), ("ISSUE_DATE", "date"), ("REVISION", "rev"), ("COMPANY", "company")] {
         set(var, title.and_then(|t| child_text(t, of)).unwrap_or(""));
     }

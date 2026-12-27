@@ -9,7 +9,6 @@ use crate::sexpr::Node;
 use coppercraft_model::geom::{Point, Polygon, mm, pt};
 use coppercraft_model::pcb::{Item, Kind, Layer, RegionKind, Text, TextFont};
 use coppercraft_model::stroke_font;
-use std::collections::HashMap;
 
 // Measured from KiCad's plots, in text heights.
 /// The distance between lines of text.
@@ -66,24 +65,32 @@ pub(super) fn hidden(n: &Node) -> bool {
     pin_hidden(n) || n.find("effects").is_some_and(pin_hidden)
 }
 
-/// `text` with KiCad's `${NAME}` replaced by what the first of `vars` that knows NAME says it is.
-pub(super) fn resolved(text: &str, vars: &[&HashMap<String, String>], notes: &mut Notes, who: &str) -> String {
+/// `text` with each `${NAME}` of KiCad's that `get` knows replaced. Capitals count in NAME.
+pub(super) fn fill(text: &str, mut get: impl FnMut(&str) -> Option<String>) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(i) = rest.find("${") {
         let Some(len) = rest[i..].find('}') else { break };
         let name = &rest[i + 2..i + len];
         out.push_str(&rest[..i]);
-        match vars.iter().find_map(|v| v.get(&name.to_uppercase())) {
-            Some(v) => out.push_str(v),
-            None => {
-                notes.note(&format!("a text has the KiCad variable ${{{name}}}, which is shown as it is"), who);
-                out.push_str(&rest[i..=i + len]);
-            }
+        match get(name) {
+            Some(v) => out.push_str(&v),
+            None => out.push_str(&rest[i..=i + len]),
         }
         rest = &rest[i + len + 1..];
     }
     out + rest
+}
+
+/// The same, with a note of those that `get` does not know.
+pub(super) fn resolved(text: &str, mut get: impl FnMut(&str) -> Option<String>, notes: &mut Notes, who: &str) -> String {
+    fill(text, |name| {
+        let value = get(name);
+        if value.is_none() {
+            notes.note(&format!("a text has the KiCad variable ${{{name}}}, which is shown as it is"), who);
+        }
+        value
+    })
 }
 
 /// The letters of `text` as KiCad stored them, on the board: for a text in an outline font on a
@@ -98,6 +105,11 @@ fn drawn_letters(n: &Node, text: &str, layer: Layer, s: &Style) -> Option<Vec<Po
 }
 
 impl Cx<'_> {
+    /// `text` with the variables of the part being read and of the board filled in.
+    pub(super) fn resolve(&mut self, text: &str, who: &str) -> String {
+        resolved(text, |v| self.part_vars.get(v).or_else(|| self.vars.get(v)).cloned(), &mut self.notes, who)
+    }
+
     pub(super) fn note_upside_down(&mut self, s: &Style, angle: f64, who: &str) {
         if matches!((if s.mirror { -angle } else { angle }).rem_euclid(360.0).round() as i64, 91..=270) {
             self.notes.note("a text that KiCad prints upside down is turned in its place to read, as all texts here are", who);
@@ -115,7 +127,7 @@ impl Cx<'_> {
         });
         let text = match special {
             Some(s) => s.to_string(),
-            None => resolved(text, &[&self.part_vars, &self.vars], &mut self.notes, who),
+            None => self.resolve(text, who),
         };
         if text.trim().is_empty() {
             return vec![];

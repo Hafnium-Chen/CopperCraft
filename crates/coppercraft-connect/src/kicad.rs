@@ -34,6 +34,11 @@ pub const ALIAS_PARAM: &str = "BusAlias.";
 /// The sheet parameter with KiCad's name of a top sheet, where the project has more than one.
 pub const TOP_PARAM: &str = "TopSheetName";
 
+/// The project parameters that say what a text variable in the name of a net stands for in one use of
+/// a sheet: `SheetText.12/34.CH`, where 12 and 34 are the sheet symbols that lead to it. Only for
+/// what differs by use, and not for `SHEETNAME` and `SHEETPATH`, which are known here.
+pub const TEXT_PARAM: &str = "SheetText.";
+
 /// What a name is on, weakest first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Rank {
@@ -201,14 +206,15 @@ struct Compiler<'a> {
 struct Place {
     /// `/` for the top, `/Power/Buck/` below it.
     path: String,
-    name: String,
+    /// The text variables that differ in each use of a sheet, as `${NAME}`, and what they are here.
+    vars: Vec<(String, String)>,
 }
 
 impl Place {
-    /// A name with the variables that differ in each use of a sheet filled in.
+    /// A name with those variables filled in.
     fn fill<'b>(&self, text: &'b str) -> Cow<'b, str> {
-        if !text.contains("${SHEET") { return text.into() }
-        text.replace("${SHEETNAME}", &self.name).replace("${SHEETPATH}", &self.path).into()
+        if !text.contains("${") { return text.into() }
+        self.vars.iter().fold(text.to_string(), |t, (name, value)| t.replace(name, value)).into()
     }
 }
 
@@ -278,7 +284,8 @@ impl<'a> Compiler<'a> {
             let called = if bare || same[name] > 1 { whole.clone() } else { format!("{r}{unit}-{said}") };
             self.pins.push(AtPin { node: n, pin: PinRef { designator: r.clone(), pin: pin.number.clone() }, called, whole, drawing, on_board });
             if let Some(net) = pin.power_net() {
-                self.call(n, Rank::Pin, si, net, false);
+                let net = self.places[si].fill(net).into_owned();
+                self.call(n, Rank::Pin, si, &net, false);
             }
             // A pin of the kind that is never connected stays alone, whatever is drawn to it.
             if pin.no_connect {
@@ -299,13 +306,15 @@ impl<'a> Compiler<'a> {
             let n = self.uf.add();
             self.entry_nodes.push(((si, id, k), n));
             d.points.push((n, entry_point(ss, e), false));
-            let b = bus(&e.name, &self.aliases);
+            // Its variables are those of the sheet below.
+            let name = self.places[child.unwrap_or(si)].fill(&e.name).into_owned();
+            let b = bus(&name, &self.aliases);
             match &b {
-                Some(b) => d.bus_names.push((n, Rank::Entry, b.clone(), e.name.clone())),
-                None => self.names.push(Name { node: n, rank: Rank::Entry, text: e.name.clone(), sheet: si, drawn: false, bus: false, near: 0 }),
+                Some(b) => d.bus_names.push((n, Rank::Entry, b.clone(), name.clone())),
+                None => self.names.push(Name { node: n, rank: Rank::Entry, text: name.clone(), sheet: si, drawn: false, bus: false, near: 0 }),
             }
             if let Some(child) = child {
-                self.entries.push(Way { sheet: si, node: n, name: e.name.clone(), child, bus: b });
+                self.entries.push(Way { sheet: si, node: n, name, child, bus: b });
             }
         }
     }
@@ -330,7 +339,8 @@ impl<'a> Compiler<'a> {
                 Kind::PowerPort(p) => {
                     let n = self.uf.add();
                     d.points.push((n, p.at, false));
-                    self.call(n, Rank::Power, si, &p.net, true);
+                    let net = self.places[si].fill(&p.net).into_owned();
+                    self.call(n, Rank::Power, si, &net, true);
                     self.items.push((si, item.id, n));
                 }
                 Kind::Port(p) => {
@@ -338,7 +348,8 @@ impl<'a> Compiler<'a> {
                     let n = self.named(&mut d, if off { Rank::Global } else { Rank::Port }, si, &p.name, &port_ends(p));
                     self.port_nodes.push((si, item.id, n));
                     if !off {
-                        self.ports.push(Way { sheet: si, node: n, name: p.name.clone(), child: 0, bus: bus(&p.name, &self.aliases) });
+                        let name = self.places[si].fill(&p.name).into_owned();
+                        self.ports.push(Way { sheet: si, node: n, child: 0, bus: bus(&name, &self.aliases), name });
                     }
                 }
                 Kind::SheetSymbol(ss) => self.symbol(project, &mut d, si, item.id, ss),
@@ -468,11 +479,21 @@ fn places(design: &channels::Design) -> Vec<Place> {
         let (name, on) = id.parse().ok().and_then(|id: u64| symbols.get(&id).copied())?;
         Some((format!("{name}{number}"), on))
     };
+    let mut texts: HashMap<&str, Vec<(&str, &str)>> = HashMap::new();
+    for p in &design.project.params {
+        if let Some((path, name)) = p.name.strip_prefix(TEXT_PARAM).and_then(|n| n.split_once('.')) {
+            texts.entry(path).or_default().push((name, &p.value));
+        }
+    }
     design.instances.iter().enumerate().map(|(si, i)| {
         let steps: Vec<(String, usize)> = i.path.split('/').filter_map(step).collect();
         let top = coppercraft_model::param(&sheets[steps.first().map_or(si, |s| s.1)].params, TOP_PARAM);
         let path = top.into_iter().chain(steps.iter().map(|s| s.0.as_str())).map(|s| format!("{s}/")).collect::<String>();
-        Place { path: format!("/{path}"), name: steps.last().map_or("Root", |s| &s.0).into() }
+        let path = format!("/{path}");
+        let name = steps.last().map(|s| s.0.as_str()).or(top).unwrap_or("Root");
+        let mut vars = vec![("${SHEETNAME}".to_string(), name.to_string()), ("${SHEETPATH}".to_string(), path.clone())];
+        vars.extend(texts.get(i.path.as_str()).into_iter().flatten().map(|(name, value)| (format!("${{{name}}}"), (*value).to_string())));
+        Place { path, vars }
     }).collect()
 }
 
