@@ -687,7 +687,7 @@ fn theirs(file: &Path, what: &str) -> Vec<String> {
 
 /// A sheet file and the parts on it.
 fn sheet_parts(text: &str) -> (u64, Vec<String>) {
-    let sheet = coppercraft_model::file::read_sheet(text, "").unwrap();
+    let sheet = coppercraft_model::file::read_sheet(text).unwrap();
     let parts = sheet.items.iter().filter_map(|i| if let coppercraft_model::sch::Kind::Component(c) = &i.kind { Some(c.designator.clone()) } else { None }).collect();
     (sheet.id.0, parts)
 }
