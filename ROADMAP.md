@@ -11,4 +11,6 @@ What each release is about, in order. There are no dates: a release goes out whe
 | **0.4** | More parts, help from AI agents, and review comments on schematics and boards. | `0.4` |
 | **Later** | Good ideas without a release: simulation, designs with several boards. | `Later` |
 
+The bigger goals are [epics](https://github.com/Impedance-Works/CopperCraft/issues?q=is%3Aopen+label%3Aepic): each lists the smaller issues that make it up.
+
 **Want to help?** Look for [`help-wanted`](https://github.com/Impedance-Works/CopperCraft/issues?q=is%3Aopen+label%3Ahelp-wanted) and read [CONTRIBUTING.md](CONTRIBUTING.md). **Missing something?** [Open an issue](https://github.com/Impedance-Works/CopperCraft/issues/new/choose) and say what you need it for. A thumbs up on an issue helps us choose.

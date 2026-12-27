@@ -35,6 +35,8 @@ Every open issue has one status tag:
 
 Other tags say what it is (`bug`, `enhancement`) and which part of the program it touches (`board`, `routing`, `schematic`, `import-export` and so on). `good first issue` marks small ones that need little knowledge of the code. The [roadmap](ROADMAP.md) shows what each release is about.
 
+**Epics** (`epic`) are bigger goals with a list of smaller issues. Pick an epic you care about, then claim one issue from its list. To lead a whole epic, say so in it and agree on a plan with a maintainer first.
+
 ## Claiming an issue
 
 - Claim one issue at a time, and only what you mean to start now.
