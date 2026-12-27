@@ -738,7 +738,8 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], settings: &Value, out: &mut Imp
         let overrides: Vec<(PartRef, Param)> = values.into_iter().map(|((d, _), p)| (PartRef::Legacy(d), p)).collect();
         match out.project.variants.iter_mut().find(|v| v.name == name) {
             Some(v) => {
-                v.not_fitted.extend(refs(&gone).into_iter().filter(|r| !v.not_fitted.contains(r)));
+                let more: Vec<PartRef> = refs(&gone).into_iter().filter(|r| !v.not_fitted.contains(r)).collect();
+                v.not_fitted.extend(more);
                 v.overrides.extend(overrides);
             }
             None => {
