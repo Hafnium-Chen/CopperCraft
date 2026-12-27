@@ -65,6 +65,21 @@ impl Command {
     pub fn effect(&self) -> Effect {
         self.stated.unwrap_or(if self.edits { Effect::Edits } else { Effect::Files })
     }
+
+    /// Whether the command throws away the design that is open, so that unsaved work goes with it.
+    /// A front end with a window asks first, and an agent answers it with `discard_unsaved`.
+    pub fn drops_unsaved(&self) -> bool {
+        self.effect() == Effect::Replaces || self.id == "vcs.discard"
+    }
+
+    /// `params` without `discard_unsaved`, where the command [`drops_unsaved`](Self::drops_unsaved):
+    /// it is for the front end, and with no window there is nothing for it to do.
+    fn own_params(&self, mut params: Value) -> Value {
+        if self.drops_unsaved() && let Some(p) = params.as_object_mut() {
+            p.remove("discard_unsaved");
+        }
+        params
+    }
 }
 
 /// Define a command as a static: `cmd!(NAME, "id", "Title", "help", edits: bool, example: json, run: |s, v| ...)`.
@@ -119,6 +134,8 @@ impl Sel {
 }
 
 mod discard;
+mod options;
+pub use options::{Unknown, unknown};
 pub use discard::{DISCARD, DiscardPlan};
 mod document_changes;
 mod make_way;
@@ -273,6 +290,7 @@ impl Session {
     /// A session on `project` that runs the commands of `registry`. coppercraft-engine's `session()`
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
+        options::learn(registry.iter().map(|c| ((c.example)(), c.help)));
         let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
         s.refresh_stamp();
         s
@@ -602,7 +620,7 @@ impl Session {
     pub fn run_within(&mut self, id: &str, params: Value) -> Result<Value> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
         by_name(cmd, &params)?;
-        (cmd.run)(self, params)
+        (cmd.run)(self, cmd.own_params(params))
     }
 
     /// Run one command. On error the project is left as it was. An editing command that another
@@ -610,6 +628,7 @@ impl Session {
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
         by_name(cmd, &params)?;
+        let params = cmd.own_params(params);
         // Each result gets a `message` sentence for the Messages panel (messages.rs).
         let said = if messages::wants_params(id) { params.clone() } else { Value::Null };
         let picked = params.get("items").and_then(Value::as_array).map_or(self.selection.len(), Vec::len);
@@ -804,9 +823,33 @@ fn by_name(cmd: &Command, params: &Value) -> Result<()> {
     Err(Error::Params { command: cmd.id.into(), msg: format!("give each parameter by name in an object, such as {}, not as a list or a single value. Nothing was run", (cmd.example)()) })
 }
 
-/// Parse a command's params into its own type, with a message that names the command.
+/// Parse a command's params into its own type, with a message that names the command. An option
+/// the type does not read is refused, naming the one probably meant.
 pub fn params<T: DeserializeOwned>(command: &str, v: Value) -> Result<T> {
-    serde_json::from_value(v).map_err(|e| Error::Params { command: command.into(), msg: e.to_string() })
+    let out = parse(command, &v)?;
+    match options::unknown::<T>(&v) {
+        u if u.is_empty() => Ok(out),
+        u => Err(Error::Refused(u.iter().map(|u| options::refusal(command, &u.path, u.meant.as_deref())).collect::<Vec<_>>().join("; "))),
+    }
+}
+
+/// [`params`] for a command that reads some of its options here and hands the rest on to code
+/// that calls [`params`] on them, which is where an unknown one is refused.
+pub fn params_part<T: DeserializeOwned>(command: &str, v: &Value) -> Result<T> {
+    parse(command, v)
+}
+
+/// For a command that takes no options.
+pub fn no_params(command: &str, v: Value) -> Result<()> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct None {}
+    if v.is_null() { return Ok(()) }
+    params::<None>(command, v).map(drop)
+}
+
+fn parse<T: DeserializeOwned>(command: &str, v: &Value) -> Result<T> {
+    T::deserialize(v).map_err(|e| options::explain(command, v, e.to_string()))
 }
 
 /// Every .cclib file under `dir` (not inside `.git`), in path order. A link to a folder is not

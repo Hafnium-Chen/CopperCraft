@@ -2,7 +2,7 @@
 //! and pull to a remote). Commit saves first, so a revision is always what is on disk; diff
 //! compares objects, not lines.
 
-use crate::{Command, Error, Result, Session, params};
+use crate::{no_params, Command, Error, Result, Session, params};
 use coppercraft_model::Project;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -83,7 +83,8 @@ cmd!(VCS_INIT, "vcs.init", "Start Version Control", "Make the project's folder (
 
 cmd!(VCS_STATUS, "vcs.status", "Changes", "List the files in the project's folder that differ from the last revision (added, modified, deleted): what vcs.commit would record. Other files in the same git repository are left out. `unsaved` is true when there are edits not yet saved to disk, open parts and footprints included.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("vcs.status", v)?;
         let r = repo(s)?;
         Ok(json!({"root": r.root(), "branch": r.branch(), "files": r.status().map_err(refused)?, "unsaved": s.dirty || !s.unsaved_parts().is_empty()}))
     });
@@ -174,7 +175,8 @@ cmd!(VCS_OPEN, "vcs.open", "Open a Copy", "Open the project as it was at revisio
 
 cmd!(VCS_DISCARD, "vcs.discard", "Discard Changes", "Throw away every change since the last revision: modified and deleted files are put back as they were and the project is reopened. New files are left alone. Only files in the project's folder; other files in the same git repository are left alone. This cannot be undone. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Files,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("vcs.discard", v)?;
         let (r, file) = (repo(s)?, project_file(s)?);
         let restored = r.discard().map_err(refused)?;
         let mut p = coppercraft_model::file::open(&file).map_err(refused)?;
@@ -214,7 +216,8 @@ cmd!(VCS_REMOTE_SET, "vcs.remote.set", "Set Remote", "Say where the shared copy 
 
 cmd!(VCS_PUSH, "vcs.push", "Push", "Send this branch's revisions to the remote (vcs.remote.set) so others can pull them. Only committed revisions go; `uncommitted` counts the changed files that stay here until vcs.commit. Refused, with the fix, when the remote has revisions you have not pulled yet.", edits: false, effect: Files,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("vcs.push", v)?;
         let p = repo(s)?.push().map_err(refused)?;
         Ok(serde_json::to_value(p).unwrap_or_default())
     });
@@ -342,6 +345,7 @@ cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab
 
 cmd!(VCS_RELEASES, "vcs.releases", "Releases", "Every release made with vcs.release, newest first: its name, tag, revision, date, notes and the folder its outputs are in (`exists` is false when that folder was deleted; its files are still in the tagged revision).", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("vcs.releases", v)?;
         Ok(json!({"releases": releases(&repo(s)?, &project_file(s)?)?}))
     });

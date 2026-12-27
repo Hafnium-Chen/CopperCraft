@@ -408,6 +408,11 @@ pub(super) fn erc_json(p: &Project, v: &[ErcViolation]) -> Value {
 cmd!(SCH_ERC, "sch.erc", "Electrical Rules Check", "Check the schematic: unnumbered or repeated designators, input pins connected to nothing, inputs and power pins nobody drives, outputs fighting, a net with two names or two nets with one, parts with no footprint; net labels, power ports, wire ends and directives on nothing; bus names, sheet symbols, ports and harnesses that do not add up; differential pairs with a side missing. The levels are the project's (sch.erc.options), Altium's to begin with (but an unwired supply pin warns), so some checks are off: to hear of every open pin give `unconnected_pin` a level with sch.erc.set_level, and `overlapping_text` and `overlapping_objects` to find things drawn on top of each other. Each violation has its `kind`, that kind in words (`title`), the items, where it is (`at`) and how to fix it. `show_suppressed: true` adds `suppressed`: what No ERC markers waive, so a waiver that hides a real mistake can be found. `show_not_reported: true` adds `not_reported`: what the checks and the pairs of types at No Report would say, so you can see what turning one on would bring. `types` on a violation names the row and column of the connection matrix that gave its level.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(rename = "show_not_reported")] _quiet: Option<Value>, #[serde(rename = "show_suppressed")] _suppressed: Option<Value> }
+        if !v.is_null() {
+            params::<A>("sch.erc", v.clone())?;
+        }
         let opts = ErcOptions::from_params(&s.project.params);
         let quiet = v["show_not_reported"].as_bool().unwrap_or(false);
         let mut found = erc_at(s, &if quiet { opts.all_reported() } else { opts.clone() });
@@ -932,7 +937,7 @@ mod tests {
         for (designator, x) in [("R1", "1000mil"), ("R2", "2000mil")] {
             s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, "1000mil"], "designator": designator})).unwrap();
         }
-        s.run("sch.connect", json!({"sheet": 0, "from": "R1.2", "to": "R2.1"})).unwrap();
+        s.run("sch.connect", json!({"from": "R1.2", "to": "R2.1"})).unwrap();
         for item in &mut s.project.sheets[0].items {
             let sch::Kind::Component(c) = &mut item.kind else { continue };
             let pin = if c.designator == "R1" { "2" } else { "1" };

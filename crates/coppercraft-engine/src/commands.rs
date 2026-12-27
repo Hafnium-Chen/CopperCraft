@@ -2,7 +2,7 @@
 //! ("100mil", "2.54mm", "0.1in"); points are `[x, y]` pairs of lengths.
 
 use coppercraft_commands_reports::{bom, navigator, netreports, schquery};
-use crate::{Command, Error, Result, Sel, Session, params};
+use crate::{no_params, Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{BoardPlacement, Coord, Point, pt};
 use coppercraft_model::{Id, pcb, sch};
 use serde::Deserialize;
@@ -454,7 +454,8 @@ pub(crate) fn name_from_path(s: &mut Session, path: &std::path::Path) {
 
 cmd!(PROJECT_SUMMARY, "project.summary", "Summary", "Counts of everything in the project.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("project.summary", v)?;
         let p = &s.project;
         let sheets: Vec<Value> = p.sheets.iter().map(|sh| {
             let count = |f: fn(&sch::Kind) -> bool| sh.items.iter().filter(|i| f(&i.kind)).count();

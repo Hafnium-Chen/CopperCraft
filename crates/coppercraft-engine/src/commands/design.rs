@@ -3,7 +3,7 @@
 use super::eco::Kind as Eco;
 use coppercraft_model::change_order::Direction;
 use super::{Len, P, board_mut, push_sch};
-use crate::{Command, Error, Result, Session, params};
+use crate::{no_params, Command, Error, Result, Session, params};
 use coppercraft_model::geom::{Coord, Placement, Point, Rect, mm, pt};
 use coppercraft_model::{Param, pcb, sch};
 use serde::Deserialize;
@@ -283,7 +283,10 @@ cmd!(SCH_CONNECT, "sch.connect", "Connect", "Wire one pin (\"R1.2\") to another 
 
 cmd!(DESIGN_NETLIST, "design.netlist", "Netlist", "The schematic's nets and the pins on each.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _| Ok(serde_json::to_value(coppercraft_connect::netlist(&s.project)).expect("netlists serialize")));
+    run: |s, v| {
+        no_params("design.netlist", v)?;
+        Ok(serde_json::to_value(coppercraft_connect::netlist(&s.project)).expect("netlists serialize"))
+    });
 
 /// Around the pads and tracks of a footprint; just its origin when it has none.
 fn footprint_bbox(f: &pcb::Footprint) -> Rect {

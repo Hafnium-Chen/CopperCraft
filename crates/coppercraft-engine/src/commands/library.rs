@@ -1,9 +1,10 @@
 //! Making parts that are not in the library yet.
 
-use crate::{Command, Error, Result, Session, params};
+use crate::{no_params, Command, Error, Result, Session, params};
 use coppercraft_model::Param;
 use coppercraft_parts::make::{self, PinSpec, Recipe};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
@@ -49,6 +50,13 @@ struct CreatePart {
     pins_csv: Option<String>,
     #[serde(default)]
     footprint: Option<FootprintArg>,
+    /// Where the part goes, read by library.create_part itself.
+    #[serde(default, rename = "replace")]
+    _replace: Option<IgnoredAny>,
+    #[serde(default, rename = "library")]
+    _library: Option<IgnoredAny>,
+    #[serde(default, rename = "file")]
+    _file: Option<IgnoredAny>,
 }
 
 /// The names of `pins` or `pins_csv` are missing: a symbol of bare numbers cannot be wired safely.
@@ -447,8 +455,11 @@ cmd!(LIB_IMPORT_PINS, "library.import_pins", "Import Pin Table", "Parse a pin ta
 
 cmd!(LIB_FOOTPRINTS, "library.footprints", "Footprint Generators", "List the footprint generators library.create_part knows and the params each takes: the quick ones (`generator`) and the IPC-7351B ones from datasheet numbers (`ipc`, with the `dims` they read and an example).", edits: false, effect: Reads,
     example: json!({}),
-    run: |_, _| Ok(Value::Array(coppercraft_parts::generate::GENERATORS.iter().map(|(n, p)| json!({"generator": n, "params": p}))
-        .chain(coppercraft_parts::ipc::KINDS.iter().map(|(k, d, ex)| json!({"ipc": k, "dims": d, "example": serde_json::from_str::<Value>(ex).unwrap_or(Value::Null)}))).collect())));
+    run: |_, v| {
+        no_params("library.footprints", v)?;
+        Ok(Value::Array(coppercraft_parts::generate::GENERATORS.iter().map(|(n, p)| json!({"generator": n, "params": p}))
+        .chain(coppercraft_parts::ipc::KINDS.iter().map(|(k, d, ex)| json!({"ipc": k, "dims": d, "example": serde_json::from_str::<Value>(ex).unwrap_or(Value::Null)}))).collect()))
+    });
 
 /// Which kind of part id a verification change may touch: only parts kept in the project's library can change.
 fn project_part(s: &Session, id: &str) -> Result<coppercraft_parts::Part> {
