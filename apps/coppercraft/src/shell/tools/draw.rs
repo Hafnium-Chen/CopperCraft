@@ -230,6 +230,8 @@ impl Shell {
             let layers = self.route_layers();
             let mut via = self.size_rows(true);
             let posture = self.route_posture();
+            // Drawn under the grid, where a sentence wraps.
+            let mut hint = None;
             egui::Grid::new("tool_props").num_columns(2).show(ui, |ui| {
                 match &mut self.tool {
                     Tool::Power { net, style } => {
@@ -326,13 +328,13 @@ impl Shell {
                         ui.text_edit_singleline(&mut self.opts.via_hole);
                     }
                     Tool::Track { op, from } => {
-                        ui.weak(op.prompt(from.is_some()));
+                        hint = Some(op.prompt(from.is_some()));
                     }
                     Tool::Lasso { points } => {
-                        ui.weak(if points.len() < 3 { "Click around the objects" } else { "Click to add a corner, right-click to close the lasso" });
+                        hint = Some(if points.len() < 3 { "Click around the objects" } else { "Click to add a corner, right-click to close the lasso" });
                     }
                     Tool::Pick { area, corner } => {
-                        ui.weak(match (super::super::selmore::AREAS[*area].2, corner.is_some()) {
+                        hint = Some(match (super::super::selmore::AREAS[*area].2, corner.is_some()) {
                             (false, _) => "Click an object to select it or take it out of the selection",
                             (true, false) => "Click two opposite corners, or drag from one to the other",
                             (true, true) => "Click the opposite corner",
@@ -352,11 +354,14 @@ impl Shell {
                         ui.add(if ok { edit } else { edit.text_color(egui::Color32::LIGHT_RED) });
                     }
                     _ => {
-                        ui.weak("Click to place, Esc to finish");
+                        hint = Some("Click to place, Esc to finish");
                     }
                 }
                 ui.end_row();
             });
+            if let Some(hint) = hint {
+                super::super::prop_rows::note(ui, hint);
+            }
             ui.add_space(8.0);
             if typed_width {
                 self.route_width_typed();
