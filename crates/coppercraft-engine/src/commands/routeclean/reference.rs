@@ -5,7 +5,7 @@
 use coppercraft_drc::ItemRef;
 use coppercraft_drc::world::{Shape, World};
 use coppercraft_model::geom::{Coord, Point, Rect, distance_to_segment};
-use coppercraft_model::{Id, copper, pcb};
+use coppercraft_model::{Id, pcb};
 use std::collections::{BTreeMap, BTreeSet};
 
 thread_local!(
@@ -326,21 +326,23 @@ fn on_routes(b: &pcb::Board, world: &World, net: pcb::NetId) -> BTreeSet<u64> {
     let mut g = super::graph(b, net, &pads);
     let mids = super::part_way(world, net, &mut g);
     let joins = super::joins_of(&g, &mids);
-    let around = |count: usize, links: Vec<[usize; 2]>| {
-        let mut on = vec![true; count];
-        for cut in links.iter().flatten().copied().filter(|v| *v != count - 1).collect::<BTreeSet<_>>() {
-            let mut parent: Vec<usize> = (0..count).collect();
-            for [a, b] in links.iter().filter(|l| !l.contains(&cut)) {
-                let (a, b) = (find(&mut parent, *a), find(&mut parent, *b));
-                parent[a] = b;
-            }
-            let hub = find(&mut parent, count - 1);
-            (0..count).filter(|v| *v != cut).for_each(|v| on[v] &= find(&mut parent, v) == hub);
-        }
-        on
-    };
     let on = super::routes::on_routes(&g, &joins, net, &around);
     g.edges.iter().zip(on).filter(|(_, on)| *on).map(|(e, _)| e.0).collect()
+}
+
+/// `routes::quick`, the long way.
+fn around(count: usize, links: Vec<[usize; 2]>) -> Vec<bool> {
+    let mut on = vec![true; count];
+    for cut in links.iter().flatten().copied().filter(|v| *v != count - 1).collect::<BTreeSet<_>>() {
+        let mut parent: Vec<usize> = (0..count).collect();
+        for [a, b] in links.iter().filter(|l| !l.contains(&cut)) {
+            let (a, b) = (find(&mut parent, *a), find(&mut parent, *b));
+            parent[a] = b;
+        }
+        let hub = find(&mut parent, count - 1);
+        (0..count).filter(|v| *v != cut).for_each(|v| on[v] &= find(&mut parent, v) == hub);
+    }
+    on
 }
 
 /// Which edges of `g` go so that it has no loop, of those that `may`; the stubs that leaves hanging
@@ -427,11 +429,11 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<(BTreeSet<Id>, Cuts)> {
         return None;
     }
     let touching = Touching::new(&work, &world, net, &g);
-    g.loose = loose_vias(&work, net, &g, &fresh);
+    g.loose = loose_vias(b, net, &g, &fresh);
     let may = replaceable(&g, &joins, &is_new);
     let on = on_routes(&work, &world, net);
     let on = |e: usize| on.contains(&g.edges[e].0);
-    let gone = loops_in(&g, &joins, &|e| may[e] && on(e), &|e| !is_new[e] && on(e), &|| &touching);
+    let gone = loops_in(&g, &joins, &|e| may[e].0 || may[e].1 && on(e), &|e| may[e].0 || may[e].2 && on(e), &|| &touching);
     if !gone.contains(&true) {
         return None;
     }
@@ -526,20 +528,14 @@ fn closes(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> bool {
 
 /// The older vias that lead nowhere but to tracks: a pour or plane of the net may need the others.
 fn loose_vias(b: &pcb::Board, net: pcb::NetId, g: &Graph, fresh: &BTreeSet<Id>) -> BTreeSet<usize> {
-    let planes = b.stack.layers.iter().filter_map(|l| l.layer).any(|l| copper::plane(b, l).is_some());
-    let held = |at: Point| planes || b.items.iter().any(|i| match &i.kind {
-        _ if i.net != Some(net) => false,
-        pcb::Kind::Pour(p) => coppercraft_model::outline::contains(&p.outline, at),
-        pcb::Kind::Fill { .. } | pcb::Kind::Region { .. } => true,
-        _ => false,
-    });
+    let held = super::auto::holding(b, net);
     g.nodes.iter().enumerate().filter(|(_, n)| matches!(n, Node::Via(v) if g.vias.iter().filter(|h| h.node == *v).all(|h| !fresh.contains(&Id(h.id)) && !held(h.at)))).map(|n| n.0).collect()
 }
 
-/// The older edges the new route may replace: the only link between two parts of the older routing,
-/// and routing with no branch, pad or held via between places the new route passes too (there may
-/// be several such routes side by side).
-fn replaceable(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> Vec<bool> {
+/// Of the older edges on a way between places the new route passes, with no other pad or held via on
+/// it: whether it is the only link between two parts of the older routing, whether it is part of a
+/// run between such places with no branch, pad or held via, and that it is on such a way.
+fn replaceable(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> Vec<(bool, bool, bool)> {
     let old: Vec<usize> = (0..joins.len()).filter(|&e| !is_new[e]).collect();
     let on_new: BTreeSet<usize> = joins.iter().zip(is_new).filter(|(_, new)| **new).flat_map(|(j, _)| j.iter().copied()).collect();
     let passes = |n: usize| !on_new.contains(&n) && (matches!(g.nodes[n], Node::Free(..)) || g.loose.contains(&n));
@@ -554,11 +550,14 @@ fn replaceable(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> Vec<bool> {
     for &e in &old {
         ends.entry(find(&mut group, g.nodes.len() + e)).or_default().extend(joins[e].iter().filter(|n| !passes(**n)));
     }
-    let mut may = vec![false; joins.len()];
-    for &e in &old {
+    let hub = g.nodes.len() + joins.len();
+    let links = old.iter().flat_map(|&e| joins[e].iter().filter(|n| on_new.contains(n) || passes(**n)).map(move |&n| [g.nodes.len() + e, n])).chain(on_new.iter().map(|&n| [n, hub])).collect();
+    let between = around(hub + 1, links);
+    let mut may = vec![(false, false, false); joins.len()];
+    for &e in old.iter().filter(|&&e| between[g.nodes.len() + e]) {
         let at = &ends[&find(&mut group, g.nodes.len() + e)];
         let direct = at.len() > 1 && at.iter().all(|n| on_new.contains(n));
-        may[e] = direct || {
+        let only = {
             let mut parent: Vec<usize> = (0..g.nodes.len()).collect();
             for &o in old.iter().filter(|o| **o != e) {
                 for &n in &joins[o] {
@@ -568,6 +567,7 @@ fn replaceable(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> Vec<bool> {
             }
             joins[e].iter().any(|&n| find(&mut parent, n) != find(&mut parent, joins[e][0]))
         };
+        may[e] = (only, direct, true);
     }
     may
 }
