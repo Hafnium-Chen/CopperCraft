@@ -261,3 +261,23 @@ fn objects_that_may_have_moved_offer_both_answers_and_each_loads_that_way() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The question explains each answer, and can be closed without the note about saving over Altium.
+#[test]
+fn the_question_explains_both_answers_without_the_old_foot() {
+    let ctx = fake::context();
+    let mut s = Shell::new(&ctx, None);
+    s.altium.link = s.session.project.altium.clone();
+    s.altium.ask = Some(json!({"state": "changed", "asks": [{"object": "Via", "here": "(20.0, 30.0) mm", "there": "(23.0, 30.0) mm"}]}));
+    s.altium.moved = true;
+    let frame = |s: &mut Shell| fake::pass(&ctx, vec![], |ui| s.altium_window(ui.ctx())).0;
+    frame(&mut s);
+    let text = frame(&mut s);
+    for wanted in [
+        "Yes, I copied it over", "Altium's place is taken. The object is there once.",
+        "No, I did not", "Both are kept: the one made here and the one in Altium's files.",
+    ] {
+        assert!(text.iter().any(|t| t.0.contains(wanted)), "no `{wanted}` in {text:?}");
+    }
+    assert!(!text.iter().any(|t| t.0.contains("not available yet")), "{text:?}");
+}
