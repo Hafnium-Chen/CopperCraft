@@ -46,10 +46,10 @@ pub struct Windows {
     shown: Option<DocKey>,
     /// The main window waits for an answer: the Tab pause, or a dialog that blocks the rest.
     asks: bool,
-    /// A field of the main window had the keyboard when the frame began.
-    typing: bool,
-    /// End that edit at the start of the next frame.
-    end_edit: bool,
+    /// The window whose field has the keyboard, when one does.
+    editing: Option<ViewportId>,
+    /// End that window's edit at the start of its next pass.
+    end_edit: Option<ViewportId>,
     /// The document to turn to once the edit has ended.
     turn: Option<DocKey>,
 }
@@ -205,8 +205,8 @@ impl Shell {
     /// Turn to document `i`, a frame later when a field is being edited: its panel must take what
     /// was typed while it still shows what the edit is for.
     fn turn_to(&mut self, ctx: &Context, i: usize) -> bool {
-        if self.windows.typing {
-            self.end_edit(ctx);
+        if let Some(owner) = self.windows.editing {
+            self.end_edit(ctx, owner);
             self.windows.turn = Some(self.docs[i].key.clone());
             return false;
         }
@@ -214,15 +214,31 @@ impl Shell {
         true
     }
 
-    /// Take the keyboard from the field of the main window, before its panel draws.
-    fn end_edit(&mut self, ctx: &Context) {
-        // In the main window the panels come after the document; another window is drawn after them.
-        if ctx.viewport_id() == ViewportId::ROOT {
+    /// Take the keyboard from the field of window `owner`, before its panel draws.
+    fn end_edit(&mut self, ctx: &Context, owner: ViewportId) {
+        if ctx.viewport_id() == owner {
             ctx.memory_mut(|m| m.stop_text_input());
+            if self.windows.editing == Some(owner) {
+                self.windows.editing = None;
+            }
         } else {
-            self.windows.end_edit = true;
+            self.windows.end_edit = Some(owner);
         }
-        ctx.request_repaint_of(ViewportId::ROOT);
+        ctx.request_repaint_of(owner);
+    }
+
+    /// Remember which window's field has the keyboard, after ending one asked to end.
+    fn sync_edit(&mut self, ctx: &Context) {
+        let here = ctx.viewport_id();
+        if self.windows.end_edit == Some(here) {
+            ctx.memory_mut(|m| m.stop_text_input());
+            self.windows.end_edit = None;
+        }
+        if ctx.text_edit_focused() {
+            self.windows.editing = Some(here);
+        } else if self.windows.editing == Some(here) {
+            self.windows.editing = None;
+        }
     }
 
     /// The document to go to after the active one closed: `near` took its place among the tabs.
@@ -297,10 +313,10 @@ impl Shell {
         });
         self.trim_panes(!self.windows.open.is_empty());
         self.bring_board();
-        if std::mem::take(&mut self.windows.end_edit) {
-            ctx.memory_mut(|m| m.stop_text_input());
+        self.sync_edit(ctx);
+        if (ctx.input(|i| i.pointer.any_pressed()) || key_pressed(ctx)) && let Some(owner) = self.windows.editing.filter(|v| *v != ctx.viewport_id()) {
+            self.end_edit(ctx, owner);
         }
-        self.windows.typing = ctx.text_edit_focused();
         let Some(key) = self.docs.get(self.active).map(|d| d.key.clone()) else { return };
         if let Some(w) = self.windows.open.iter_mut().find(|w| w.keys.contains(&key)) {
             w.shown = key.clone();
@@ -330,6 +346,7 @@ impl Shell {
 
     /// Draw the documents that are in windows of their own. Call in every frame, or they vanish.
     pub(super) fn windows_show(&mut self, ctx: &Context) {
+        self.sync_edit(ctx);
         let blocked = self.annotation.is_some() || self.job_running() || modal_up(ctx);
         let open: Vec<_> = self.windows.open.iter().map(|w| (w.id, w.shown.clone(), w.out)).collect();
         for (win, key, out) in open {
@@ -401,6 +418,7 @@ impl Shell {
 
     fn doc_window(&mut self, ui: &mut Ui, win: u64, blocked: bool) {
         let ctx = ui.ctx().clone();
+        self.sync_edit(&ctx);
         let focused = ctx.input(|i| i.viewport().focused) == Some(true);
         let gained = self.windows.open.iter_mut().find(|w| w.id == win).is_some_and(|w| focused && !std::mem::replace(&mut w.focused, focused));
         // A turn asked for a document in this window: show it.
@@ -413,14 +431,14 @@ impl Shell {
             }
         }
         let due = due_key.is_some();
-        self.window_tab_strip(ui, win);
         let Some(i) = self.window_shown_doc(win) else { return };
         let used = ctx.input(|i| i.pointer.any_pressed()) || key_pressed(&ctx);
+        if used && !blocked && let Some(owner) = self.windows.editing.filter(|v| *v != ctx.viewport_id()) {
+            self.end_edit(&ctx, owner);
+        }
         let turn = if self.active == i { used && self.home.active } else { used || gained };
         if (turn || due) && !blocked && !self.windows.asks {
             self.turn_to(&ctx, i);
-        } else if used && !blocked && self.windows.typing {
-            self.end_edit(&ctx);
         }
         if self.active == i && !self.home.active && !blocked {
             let mut events = ctx.input(|i| i.events.clone());
@@ -431,6 +449,10 @@ impl Shell {
             self.handle_keys(&ctx);
         }
         // The keys may have closed or moved the document.
+        if self.window_shown_doc(win).is_none() {
+            return;
+        }
+        self.window_tab_strip(ui, win);
         let Some(i) = self.window_shown_doc(win) else { return };
         if self.docs[i].kind == DocKind::Pcb {
             self.layer_strip(ui, i);
@@ -444,6 +466,7 @@ impl Shell {
             self.watch(ui, i, blocked);
         }
         docking::set_uncovered(panels);
+        self.sync_edit(&ctx);
     }
 
     /// The main window's document: the editor when it is the active one, or once it is pressed.
@@ -1211,20 +1234,12 @@ mod tests {
         let (_, at) = rig.board_part("R1").unwrap();
         rig.click(true, at, Modifiers::NONE);
         (0..3).for_each(|_| rig.main(vec![]));
-        let rect = rig.own[0].rect.expect("the window");
-        let (width, height) = (rect.width(), rect.height());
-        let mut found = false;
-        for y in (80..(height as i32 - 60)).step_by(12) {
-            for events in fake::click(pos2(width - 130.0, y as f32)) {
-                rig.other(events);
-            }
-            if rig.ctx.text_edit_focused() {
-                rig.other(vec![Event::Text("QZX".into())]);
-                found = true;
-                break;
-            }
+        let label = rig.own[0].text.iter().find(|t| t.0 == "Comment").expect("the Comment field in the window's Properties").1;
+        let at = pos2(label.left() + 110.0, label.center().y);
+        for events in fake::click(at) {
+            rig.other(events);
         }
-        assert!(found, "no field in the window's Properties");
+        rig.other(vec![Event::Text("QZX".into())]);
         let (_, c1) = rig.board_part("C1").unwrap();
         rig.click(true, c1, Modifiers::NONE);
         (0..3).for_each(|_| rig.main(vec![]));
@@ -1236,8 +1251,13 @@ mod tests {
         let mut rig = Rig::apart("toolbar");
         rig.shell.work_in(&rig.ctx, rig.board);
         (0..3).for_each(|_| rig.main(vec![]));
-        let bar = rig.ctx.memory(|m| m.area_rect(Id::unique(("active_bar", "pcb")))).expect("the tool bar");
         let rect = rig.own[0].rect.expect("the window");
+        let own = rig.shell.window_of(rig.board);
+        let mut bar = None;
+        let input = egui::RawInput { viewport_id: own, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, rect.size())), ..Default::default() };
+        let mut out = rig.ctx.run_ui(input, |ui| bar = ui.ctx().memory(|m| m.area_rect(Id::unique(("active_bar", "pcb")))));
+        out.textures_delta.clear();
+        let bar = bar.expect("the tool bar");
         assert!(bar.width() > 20.0 && bar.height() > 10.0, "{bar:?}");
         assert!(bar.min.x >= PANEL_WIDTH && bar.max.x <= rect.width() - PANEL_WIDTH + 1.0, "{bar:?} is between the panels");
         assert!(bar.min.y >= 20.0 && bar.max.y < rect.height() - 40.0, "{bar:?} is over the drawing");

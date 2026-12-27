@@ -2,7 +2,7 @@
 //! control, folds with a summary at the right, switches, either/or and chips. A panel starts with
 //! [`body`] and draws everything else inside it.
 
-use egui::{Align2, Color32, CursorIcon, FontId, Id, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Role as WidgetType, WidgetInfo, pos2, vec2};
+use egui::{Align2, Color32, CursorIcon, FontId, Id, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Role as WidgetType, ViewportId, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
 
 use super::eco::view::bold;
@@ -331,14 +331,26 @@ pub struct Shown<'a> {
     pub unit: &'a str,
 }
 
+/// `id` in the main window, or one of its own per window so copies do not share state.
+pub fn window_id(ui: &Ui, id: Id) -> Id {
+    let viewport = ui.ctx().viewport_id();
+    if viewport == ViewportId::ROOT { id } else { id.with(viewport) }
+}
+
+/// `key` in the main window, or one of its own per window so copies do not share state.
+pub fn window_key(ui: &Ui, key: String) -> String {
+    let viewport = ui.ctx().viewport_id();
+    if viewport == ViewportId::ROOT { key } else { format!("{key}@{viewport:?}") }
+}
+
 /// Put the keyboard in the [`field`] called `id`.
 pub fn focus_field(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug) {
-    ui.memory_mut(|m| m.request_focus(Id::unique(("prop-field", id)).with("edit")));
+    ui.memory_mut(|m| m.request_focus(window_id(ui, Id::unique(("prop-field", id))).with("edit")));
 }
 
 /// A one-line box `width` wide that returns the new text once typing ends with a change.
 pub fn field(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32, shown: Shown) -> Option<String> {
-    let id = Id::unique(("prop-field", id));
+    let id = window_id(ui, Id::unique(("prop-field", id)));
     let edit = id.with("edit");
     let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| shown.value.to_string());
     let focused = ui.memory(|m| m.has_focus(edit));

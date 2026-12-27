@@ -288,7 +288,7 @@ impl Shell {
             }),
             Extra::Placed { pads, params } => {
                 // The first few, as a part can have hundreds.
-                let all = egui::Id::unique("prop-pads-all");
+                let all = rows::window_id(ui, egui::Id::unique("prop-pads-all"));
                 let every = ui.data(|d| d.get_temp::<bool>(all)).unwrap_or(false);
                 let more = format!("Show all {}", pads.len());
                 if !pads.is_empty() {

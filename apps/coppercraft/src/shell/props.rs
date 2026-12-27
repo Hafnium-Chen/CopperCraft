@@ -316,7 +316,7 @@ impl Look<'_> {
                 }
             }
             Ed::Lines => {
-                let v = rows::row(ui, label, tip, |ui| cell_lines(ui, cells, format!("{}:{}", self.id, f.prop), &f.now, ui.available_width() - 10.0));
+                let v = rows::row(ui, label, tip, |ui| cell_lines(ui, cells, rows::window_key(ui, format!("{}:{}", self.id, f.prop)), &f.now, ui.available_width() - 10.0));
                 if let Some(v) = v.filter(|v| v != MIXED) {
                     set(f.ed, json!(v));
                 }
@@ -415,7 +415,7 @@ fn hint(prop: &str) -> &'static str {
 /// A fold that remembers whether it is open under `key`, with a link at its right while it is open.
 /// True when the link was clicked.
 pub fn fold(ui: &mut Ui, (key, title): (&str, &str), summary: (&str, Color32), open: bool, link: Option<&str>, add: impl FnOnce(&mut Ui)) -> bool {
-    let id = Id::unique(("prop-fold", key));
+    let id = rows::window_id(ui, Id::unique(("prop-fold", key)));
     let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(open);
     let r = rows::fold_in(ui, title, if open && link.is_some() { ("", summary.1) } else { summary }, open);
     let linked = open && link.is_some_and(|text| rows::fold_link(ui, &r, text));
