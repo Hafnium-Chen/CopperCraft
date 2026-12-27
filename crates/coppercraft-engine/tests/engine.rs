@@ -74,6 +74,7 @@ mod replace_keeps;
 mod replace_swaps;
 mod resize;
 mod route;
+mod route_pours;
 mod route_replay;
 mod rp2040_min;
 mod rules;

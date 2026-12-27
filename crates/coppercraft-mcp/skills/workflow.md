@@ -331,11 +331,12 @@ A project imported by an older version keeps the pin's own name: import it again
    aside instead (pads and the board edge never move; the result lists them in `moved`). If it cannot get there it
    refuses, naming what is in the way: add a `through` point, try another `layer`, or shove. A `through` entry
    may be `"via"` (or `"via:bottom"`) to change layer on the way, and when the `to` pad is on the other side the
-   route drops a via next to it by itself. Routing a connection again keeps the old way too.
-   `"remove_loops": true` (off by default) removes the tracks and vias the new route makes redundant (`replaced`
-   lists them). Only a second way between two pads goes: a ring, mesh or stub that hangs off the net at one place
-   stays, and so does a second way to a via alone. A net that would lose a connection keeps all its routing and is
-   named in `kept_nets`.
+   route drops a via next to it by itself. Routing a connection again replaces the old way:
+   the tracks and vias only it used go, and `replaced` lists them. Branches, connections by way of another pad,
+   rings, meshes, stubs and vias in a pour or plane of the net stay. A net that would lose a connection keeps all
+   its routing and is named in `kept_nets`; so does one that could because a pour of it is out of date (repour, then
+   route again), or because a pour of another net over it can take its copper at the next repour, and one whose old way
+   holds a pour off that could then take copper from a pour of a third net. `"remove_loops": false` keeps both ways.
    To change layer, use `pcb.route.interactive {"from": "J1.1", "to_points": [["12mm", "8mm"], "via", "R1.1"]}`:
    it goes to each point or pad in turn, and `"via"` drops a via and carries on on the next signal layer down (`"via:top"` for a
    given layer). No route goes on an internal plane: give its net a pour there and drop vias to it. `mode` is walkaround, shove, stop or ignore; `corner` is "45", "arc45", "90", "arc90" or "any"

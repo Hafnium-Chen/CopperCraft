@@ -1,6 +1,7 @@
 //! Automatically Remove Loops, as Altium's: a new route that joins two places an older route of the
-//! net already joined takes the older one's place. Only what the new route makes redundant goes;
-//! loops that were there before, such as a ground mesh, stay.
+//! net already joined takes the older one's place. Only what lies between places the new route
+//! joins, and is redundant with it, goes; loops that were there before, such as a ground mesh, and
+//! connections by way of another pad stay.
 
 use super::blocks::Blocks;
 use super::routes::{on_routes, quick};
@@ -8,8 +9,9 @@ use super::{Graph, Near, Node, Pads, Touching, find, graph, joins_of, links, loo
 use crate::commands::board_mut;
 use crate::{Result, Sel, Session};
 use coppercraft_drc::world::World;
-use coppercraft_model::geom::{Point, Rect, distance_to_segment};
-use coppercraft_model::{Id, copper, pcb};
+use coppercraft_model::geom::{Point, Polygon, Rect, distance_to_segment};
+use coppercraft_model::{Id, Shared, copper, pcb};
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// A split point this close to the line of the track it is on counts as on it.
@@ -22,19 +24,32 @@ pub(super) type Cuts = BTreeMap<Id, Vec<[Point; 2]>>;
 pub(super) struct Plan {
     /// The older items that go, and the tracks of which only pieces are left.
     pub(super) gone: (BTreeSet<Id>, Cuts),
-    /// That would cut pads of the net off from each other.
+    /// That would cut pads of the net off from each other, or could those of another net.
     pub(super) opens: bool,
 }
 
-/// Take out of board `board` the older routing the route `new` replaces. Returns the ids of the
-/// tracks, arcs and vias removed or cut short, and whether they were all kept because the net would
-/// have been left with more unrouted connections.
-pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -> Result<(Vec<u64>, bool)> {
-    let Some(plan) = s.project.boards.get(board).and_then(|b| plan(b, new)) else { return Ok((vec![], false)) };
+/// What became of the older routing.
+#[derive(Default)]
+pub(in crate::commands) struct Replaced {
+    /// The tracks, arcs and vias removed or cut short.
+    pub ids: Vec<u64>,
+    /// Whether they were all kept because a net could have been left with more unrouted connections.
+    pub kept: bool,
+    /// Where they ran, each in a box of its own.
+    pub ran: Vec<Rect>,
+}
+
+/// Take out of board `board` the older routing the route `new` replaces.
+pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -> Result<Replaced> {
+    let Some(plan) = s.project.boards.get(board).and_then(|b| plan(b, new)) else { return Ok(Replaced::default()) };
     if plan.opens {
-        return Ok((vec![], true));
+        return Ok(Replaced { kept: true, ..Default::default() });
     }
     let (gone, cuts) = plan.gone;
+    let ran = s.project.boards[board].items.iter().filter(|i| gone.contains(&i.id) || cuts.contains_key(&i.id)).filter_map(|i| match &i.kind {
+        pcb::Kind::Via(v) => Some(Rect::new(v.at, v.at).inflate(v.diameter / 2)),
+        k => line_box(k),
+    }).collect();
     let extra: usize = cuts.values().map(|p| p.len() - 1).sum();
     let mut ids: Vec<Id> = (0..extra).map(|_| s.project.new_id()).collect();
     let b = board_mut(s, board)?;
@@ -59,7 +74,7 @@ pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -
     b.items.extend(more);
     b.items.retain(|i| !gone.contains(&i.id));
     s.selection.retain(|x| !matches!(x, Sel::Board { board: k, id } if *k == board && gone.contains(&Id(*id))));
-    Ok((gone.iter().chain(cuts.keys()).map(|i| i.0).collect(), false))
+    Ok(Replaced { ids: gone.iter().chain(cuts.keys()).map(|i| i.0).collect(), kept: false, ran })
 }
 
 /// What the route `new` replaces, if anything.
@@ -72,8 +87,14 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     // Only this net matters: its copper, and the pads its tracks may end in.
     let mut work = b.clone();
     work.items.retain(|i| i.net == Some(net) || matches!(i.kind, pcb::Kind::Pad(_)));
+    only_near(&mut work, net);
     let pieces = split(&mut work, net, &fresh);
-    let world = World::new(&work);
+    // The graph is of tracks, vias and pads. Laying out a ground net's pours takes far longer, so that
+    // waits until a loop is found.
+    let whole = LazyCell::new(|| World::new(&work));
+    let mut lines = work.clone();
+    lines.items.retain(|i| !matches!(i.kind, pcb::Kind::Pour(_) | pcb::Kind::Fill { .. } | pcb::Kind::Region { .. }));
+    let world = World::new(&lines);
     let pads = Pads::of(&world);
     let mut g = graph(&work, net, &pads);
     let mids = part_way(&world, net, &mut g);
@@ -82,10 +103,13 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     if !closes(&g, &joins, &is_new) {
         return None;
     }
-    g.loose = loose_vias(&work, net, &g, &fresh);
-    let may = replaceable(&g, &joins, &is_new);
-    let on = on_routes(&g, &joins, net, &quick);
-    let gone = loops_in(&g, &joins, &|e| may[e] && on[e], &|e| !is_new[e] && on[e], &|| Touching::new(&work, &world, net, &g));
+    g.loose = loose_vias(b, net, &g, &fresh);
+    let old = replaceable(&g, &joins, &is_new, &quick);
+    // Only one of several ways has to be a second route between pads: a ring or mesh is no such route.
+    let on = if old.iter().any(|o| o.between && !o.only) { on_routes(&g, &joins, net, &quick) } else { vec![false; joins.len()] };
+    let may = |e: usize| old[e].between && (old[e].only || old[e].direct && on[e]);
+    let stub = |e: usize| old[e].between && (old[e].only || on[e]);
+    let gone = loops_in(&g, &joins, &may, &stub, &|| Touching::new(&work, &whole, net, &g));
     if !gone.contains(&true) {
         return None;
     }
@@ -96,7 +120,7 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     let mut out: BTreeSet<Id> = g.vias.iter().filter(|v| bare.contains(&v.node)).map(|v| Id(v.id)).collect();
     out.extend(g.edges.iter().zip(&gone).filter(|(e, x)| **x && !pieces.contains_key(&e.0)).map(|(e, _)| Id(e.0)));
     let without: HashSet<Id> = out.iter().copied().chain(g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| Id(e.0))).collect();
-    let opens = opens(&world, net, &without);
+    let opens = opens(&whole, net, &without) || leans_on_unsure_pours(b, &work, &whole, net, &without, &fresh);
     let mut cuts = Cuts::new();
     let mut whole = BTreeSet::new();
     for (e, x) in g.edges.iter().zip(&gone) {
@@ -111,6 +135,90 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     out.extend(cuts.iter().filter(|c| c.1.is_empty()).map(|c| *c.0));
     cuts.retain(|id, left| whole.contains(id) && !left.is_empty());
     Some(Plan { gone: (out, cuts), opens })
+}
+
+/// Whether the net could come apart without the items `gone` (as they are in `work`) because a pour
+/// of it cannot be counted on: its fill is out of date, or a pour of another net can take copper
+/// from it when that is filled again. So could another net, where `gone` held a pour off that can
+/// take copper from one of that net. Nothing is filled here to find out.
+fn leans_on_unsure_pours(b: &pcb::Board, work: &pcb::Board, whole: &World, net: pcb::NetId, gone: &HashSet<Id>, fresh: &BTreeSet<Id>) -> bool {
+    let own: HashSet<Id> = b.items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Pour(p) if p.net.or(i.net) == Some(net))).map(|i| i.id).collect();
+    let these = |items: &[Shared<pcb::Item>], ids: &dyn Fn(Id) -> bool| items.iter().filter(|i| ids(i.id)).cloned().collect::<Vec<_>>();
+    let rivals = coppercraft_pour::rivals(b, net, &these(&work.items, &|id| gone.contains(&id)), &these(&b.items, &|id| fresh.contains(&id)));
+    if rivals.iter().any(|r| r.others_lose) {
+        return true;
+    }
+    if own.is_empty() {
+        return false;
+    }
+    let lost: HashSet<Id> = rivals.iter().filter(|r| r.shift).flat_map(|r| r.own.iter().copied()).collect();
+    // Filled again next to the old routing, one out of date could join all that is in its outline.
+    let filled = |ids: &HashSet<Id>| {
+        let mut full = work.clone();
+        for i in full.items.iter_mut().filter(|i| ids.contains(&i.id)) {
+            if let pcb::Kind::Pour(p) = &mut i.kind {
+                p.fill = vec![Polygon::new(p.outline.clone())].into();
+            }
+        }
+        World::new(&full)
+    };
+    // Which are out of date takes a look at the whole board, so first whether it matters.
+    let matters = if lost.is_empty() {
+        whole.may_cut_off(net, gone, &own, &lost)
+    } else if whole.may_cut_off(net, gone, &HashSet::new(), &lost) {
+        return true;
+    } else {
+        filled(&lost).may_cut_off(net, gone, &own.difference(&lost).copied().collect(), &lost)
+    };
+    if !matters {
+        return false;
+    }
+    // A fill flows into new tracks of its own net: those alone cut nothing.
+    let mut was = b.clone();
+    was.items.retain(|i| !(fresh.contains(&i.id) && i.net == Some(net) && line_box(&i.kind).is_some()));
+    let asked = |id: Id| own.contains(&id) || rivals.iter().any(|r| r.others.contains(&id));
+    let stale: HashSet<Id> = coppercraft_pour::stale_of(&was, &asked).into_iter().collect();
+    let beside = rivals.iter().filter(|r| r.others.iter().any(|id| stale.contains(id))).flat_map(|r| r.own.iter());
+    let old: HashSet<Id> = own.iter().filter(|id| stale.contains(id)).chain(beside).filter(|id| !lost.contains(id)).copied().collect();
+    let blind: HashSet<Id> = lost.intersection(&stale).copied().collect();
+    if blind.is_empty() {
+        return !old.is_empty() && whole.may_cut_off(net, gone, &old, &lost);
+    }
+    filled(&blind).may_cut_off(net, gone, &old, &lost)
+}
+
+/// The box around a track or arc.
+fn line_box(k: &pcb::Kind) -> Option<Rect> {
+    match k {
+        pcb::Kind::Track { a, b, width, .. } => Some(Rect::new(*a, *b).inflate(*width)),
+        pcb::Kind::Arc { arc, width, .. } => Some(Rect::new(arc.centre, arc.centre).inflate(arc.radius + width)),
+        _ => None,
+    }
+}
+
+/// Leave of the parts only copper of `net` and pads near its routing, and leave out the rules: most
+/// of a big board is neither, and laying it all out takes longer than all the rest.
+fn only_near(b: &mut pcb::Board, net: pcb::NetId) {
+    let near = Near::new(b.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| line_box(&i.kind)).collect(), 0);
+    let counts = |c: &pcb::Component, i: &pcb::Item| i.net == Some(net) || match &i.kind {
+        pcb::Kind::Pad(p) => p.net == Some(net) || {
+            // Its corners however it is turned, on any layer, and a hole wider than it.
+            let sizes = [Some(p.size), p.bottom.map(|s| s.1), p.mid.map(|s| s.1)];
+            let reach = sizes.into_iter().flatten().map(|s| s.x + s.y).max().unwrap_or(0) + p.hole.as_ref().map_or(0, |h| h.diameter + h.slot.unwrap_or(0));
+            let at = c.placement.apply(p.at);
+            !near.touching(Rect::new(at, at).inflate(reach)).is_empty()
+        },
+        _ => false,
+    };
+    for c in std::mem::take(&mut b.components) {
+        let items: Vec<_> = c.footprint.items.iter().filter(|i| counts(&c, i)).cloned().collect();
+        if !items.is_empty() {
+            let footprint = pcb::Footprint { items, ..Default::default() };
+            let part = pcb::Component { footprint, id: c.id, origin: None, designator: c.designator.clone(), placement: c.placement, params: c.params.clone(), unique_id: String::new(), locked: false, part: String::new() };
+            b.components.push(part.into());
+        }
+    }
+    b.rules.clear();
 }
 
 /// Split the older tracks of `net` where another track, a via or a pad of it joins them part-way,
@@ -187,44 +295,73 @@ fn closes(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> bool {
 
 /// The older vias that lead nowhere but to tracks: a pour or plane of the net may need the others.
 fn loose_vias(b: &pcb::Board, net: pcb::NetId, g: &Graph, fresh: &BTreeSet<Id>) -> BTreeSet<usize> {
-    let planes = b.stack.layers.iter().filter_map(|l| l.layer).any(|l| copper::plane(b, l).is_some());
-    let areas: Vec<&pcb::Kind> = b.items.iter().filter(|i| i.net == Some(net) && matches!(i.kind, pcb::Kind::Pour(_) | pcb::Kind::Fill { .. } | pcb::Kind::Region { .. })).map(|i| &i.kind).collect();
-    let held = |at: Point| planes || areas.iter().any(|k| match k {
-        pcb::Kind::Pour(p) => coppercraft_model::outline::contains(&p.outline, at),
-        _ => true,
-    });
+    let held = holding(b, net);
     let stay: BTreeSet<u64> = g.vias.iter().filter(|h| fresh.contains(&Id(h.id)) || held(h.at)).map(|h| h.node).collect();
     g.via_nodes.iter().filter(|(v, _)| !stay.contains(v)).map(|(_, n)| *n).collect()
 }
 
-/// The older edges the new route may replace: the only link between two parts of the older routing,
-/// and routing with no branch, pad or held via between places the new route passes too (there may
-/// be several such routes side by side).
-fn replaceable(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> Vec<bool> {
+/// Whether a via of `net` at a place may be there for a pour, fill, region or plane of the net. A
+/// plane is on the nets of the pours on its layer; without one, its net is not known.
+pub(super) fn holding(b: &pcb::Board, net: pcb::NetId) -> impl Fn(Point) -> bool + '_ {
+    let layers = copper::layers(b);
+    let pour = |i: &pcb::Item| if let pcb::Kind::Pour(p) = &i.kind { Some((p.layer, p.net.or(i.net)?)) } else { None };
+    let poured: BTreeSet<usize> = b.items.iter().filter_map(|i| copper::position(&layers, pour(i)?.0)).collect();
+    let unknown = layers.iter().enumerate().any(|(k, l)| copper::plane(b, *l).is_some() && !poured.contains(&k));
+    let areas: Vec<&pcb::Kind> = b.items.iter().filter(|i| match &i.kind {
+        pcb::Kind::Pour(_) => pour(i).is_some_and(|p| p.1 == net),
+        pcb::Kind::Fill { .. } | pcb::Kind::Region { .. } => i.net == Some(net),
+        _ => false,
+    }).map(|i| &i.kind).collect();
+    move |at| unknown || areas.iter().any(|k| match k {
+        pcb::Kind::Pour(p) => coppercraft_model::outline::contains(&p.outline, at),
+        _ => true,
+    })
+}
+
+/// How an older edge stands to the new route. Nothing holds for a new edge.
+#[derive(Clone, Copy, Default)]
+struct Old {
+    /// On a way through the older routing from one place the new route passes to another, with no
+    /// other pad or held via on it: those have connections of their own.
+    between: bool,
+    /// The only link between two parts of the older routing.
+    only: bool,
+    /// Part of a run with no branch, pad or held via between places the new route passes (there may
+    /// be several such runs side by side).
+    direct: bool,
+}
+
+/// What of the older routing the new route may replace. `around` is as for `on_routes`.
+fn replaceable(g: &Graph, joins: &[Vec<usize>], is_new: &[bool], around: &dyn Fn(usize, Vec<[usize; 2]>) -> Vec<bool>) -> Vec<Old> {
+    let nodes = g.nodes.len();
     let old: Vec<usize> = (0..joins.len()).filter(|&e| !is_new[e]).collect();
     let on_new: BTreeSet<usize> = joins.iter().zip(is_new).filter(|(_, new)| **new).flat_map(|(j, _)| j.iter().copied()).collect();
     let passes = |n: usize| !on_new.contains(&n) && (matches!(g.nodes[n], Node::Free(..)) || g.loose.contains(&n));
-    let mut group: Vec<usize> = (0..g.nodes.len() + joins.len()).collect();
+    let mut group: Vec<usize> = (0..nodes + joins.len()).collect();
     for &e in &old {
         for &n in joins[e].iter().filter(|n| passes(**n)) {
-            let (a, b) = (find(&mut group, g.nodes.len() + e), find(&mut group, n));
+            let (a, b) = (find(&mut group, nodes + e), find(&mut group, n));
             group[a] = b;
         }
     }
     let mut ends: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     for &e in &old {
-        ends.entry(find(&mut group, g.nodes.len() + e)).or_default().extend(joins[e].iter().filter(|n| !passes(**n)));
+        ends.entry(find(&mut group, nodes + e)).or_default().extend(joins[e].iter().filter(|n| !passes(**n)));
     }
     ends.retain(|_, at| at.len() > 1 && at.iter().all(|n| on_new.contains(n)));
-    // An old edge is the only link when it is where blocks of the older routing meet.
     let older: Vec<Vec<usize>> = joins.iter().zip(is_new).map(|(j, new)| if *new { vec![] } else { j.clone() }).collect();
-    let mut ways = Blocks::new(g.nodes.len() + joins.len(), links(&older, g.nodes.len()));
-    let mut may = vec![false; joins.len()];
+    let older = links(&older, nodes);
+    // With the places the new route passes joined to one more, the ways between them come back to it.
+    let hub = nodes + joins.len();
+    let own = older.iter().copied().filter(|l| on_new.contains(&l[1]) || passes(l[1]));
+    let between = around(hub + 1, own.chain(on_new.iter().map(|&n| [n, hub])).collect());
+    // An old edge is the only link when it is where blocks of the older routing meet.
+    let mut ways = Blocks::new(hub, older);
+    let mut out = vec![Old::default(); joins.len()];
     for &e in &old {
-        let direct = ends.contains_key(&find(&mut group, g.nodes.len() + e));
-        may[e] = direct || !ways.joined_without(g.nodes.len() + e, |_| true);
+        out[e] = Old { between: between[nodes + e], only: !ways.joined_without(nodes + e, |_| true), direct: ends.contains_key(&find(&mut group, nodes + e)) };
     }
-    may
+    out
 }
 
 #[cfg(test)]
@@ -259,7 +396,7 @@ mod tests {
     }
 
     fn route(s: &mut Session, pts: &[[i64; 2]]) -> Value {
-        s.run("pcb.route.interactive", json!({"from": um(pts[0]), "layer": 0, "width": "0.25mm", "to_points": pts[1..].iter().map(|p| um(*p)).collect::<Vec<_>>(), "remove_loops": true})).unwrap()
+        s.run("pcb.route.interactive", json!({"from": um(pts[0]), "layer": 0, "width": "0.25mm", "to_points": pts[1..].iter().map(|p| um(*p)).collect::<Vec<_>>()})).unwrap()
     }
 
     fn unrouted(s: &mut Session) -> usize {
@@ -349,6 +486,70 @@ mod tests {
         }
     }
 
+    fn via(s: &mut Session, at: [i64; 2]) {
+        s.run("pcb.place.via", json!({"board": 0, "at": um(at), "diameter": "0.6mm", "hole": "0.3mm", "net": "N"})).unwrap();
+    }
+
+    fn vias(s: &Session) -> usize {
+        s.project.boards[0].items.iter().filter(|i| matches!(i.kind, pcb::Kind::Via(_))).count()
+    }
+
+    /// A route down to the bottom and up again, on four layers of which the second is a plane: of
+    /// no net known, of another net or of this one.
+    #[test]
+    fn a_plane_keeps_the_vias_of_its_own_net_only() {
+        for (plane, stay) in [("", 2), ("GND", 0), ("N", 2)] {
+            let mut s = board(&[[15000, 20000], [18000, 20000]]);
+            s.run("pcb.stackup", json!({"board": 0, "layers": ["Top Layer", {"name": "Plane", "kind": "plane"}, "Signal", "Bottom Layer"]})).unwrap();
+            line(&mut s, 3, &[[18000, 20000], [18000, 12000]]);
+            line(&mut s, 0, &[[18000, 12000], [10000, 12000]]);
+            [[18000, 20000], [18000, 12000]].into_iter().for_each(|at| via(&mut s, at));
+            if !plane.is_empty() {
+                s.run("pcb.place.pad", json!({"at": ["25mm", "25mm"], "layer": 0, "name": "G", "net": "GND", "size": ["0.6mm", "0.6mm"]})).unwrap();
+                s.run("pcb.pour.add", json!({"net": plane, "layer": "Plane", "points": [["1mm", "1mm"], ["29mm", "1mm"], ["29mm", "29mm"], ["1mm", "29mm"]]})).unwrap();
+            }
+            let was = s.project.clone();
+            let r = route(&mut s, &HIGH);
+            assert_eq!(vias(&s), stay, "{plane}: {r}");
+            assert_eq!(copper(&s) == long(&HIGH), stay == 0, "{plane}: {r}");
+            assert_eq!(unrouted(&mut s), 0, "{plane}: {r}");
+            s.undo();
+            assert!(s.project == was, "{plane}: one undo step brings all of it back");
+        }
+    }
+
+    #[test]
+    fn a_route_to_a_via_a_pour_needs_replaces_the_old_one_there() {
+        let mut s = board(&HIGH);
+        let old = [[15000, 20000], [20000, 20000], [20000, 24000]];
+        line(&mut s, 0, &old);
+        via(&mut s, [20000, 24000]);
+        s.run("pcb.pour.add", json!({"net": "N", "layer": "bottom", "points": [["16mm", "22mm"], ["24mm", "22mm"], ["24mm", "28mm"], ["16mm", "28mm"]]})).unwrap();
+        let new = [[15000, 20000], [15000, 24000], [20000, 24000]];
+        let r = route(&mut s, &new);
+        assert_eq!((copper(&s), vias(&s)), (long(&HIGH) + long(&new), 1), "{r}");
+    }
+
+    #[test]
+    fn nothing_goes_but_what_is_between_the_places_the_new_route_joins() {
+        let mut s = board(&HIGH);
+        // More of the net beyond both pads: a stub, a loop between two more pads, and a ring.
+        pad(&mut s, "T", [20000, 25000]);
+        line(&mut s, 0, &[[15000, 20000], [15000, 25000], [20000, 25000]]);
+        line(&mut s, 0, &[[15000, 20000], [20000, 20000], [20000, 25000]]);
+        line(&mut s, 0, &[[10000, 12000], [6000, 12000], [6000, 8000], [3000, 8000], [3000, 12000], [6000, 12000]]);
+        line(&mut s, 0, &[[10000, 12000], [10000, 6000]]);
+        let rest = copper(&s) - long(&HIGH);
+        let r = route(&mut s, &LOW);
+        assert_eq!(copper(&s) - long(&LOW), rest, "{r}");
+        // One that ends in the open, or on routing it was not joined to, replaces nothing.
+        let all = copper(&s);
+        let open = [[15000, 20000], [12000, 23000]];
+        let r = route(&mut s, &open);
+        assert!((copper(&s) - all - long(&open)).abs() <= 1, "{r}");
+        assert_eq!(r["replaced"], json!([]));
+    }
+
     #[test]
     fn what_was_there_on_purpose_stays() {
         // A branch to another pad keeps the part of the old route it needs.
@@ -365,15 +566,41 @@ mod tests {
         let chord = [[15000, 20000], [12000, 17000], [12000, 14000], [10000, 12000]];
         let r = route(&mut s, &chord);
         assert_eq!(copper(&s) - long(&chord), long(&ring), "{r}");
-        // Turned off, both routes stay; left out, it is off.
+        // Turned off, both routes stay.
         let (from, to): (_, Vec<_>) = (um(LOW[0]), LOW[1..].iter().map(|p| um(*p)).collect());
-        for off in [json!({"remove_loops": false}), json!({})] {
-            let mut p = json!({"from": from, "layer": 0, "width": "0.25mm", "to_points": to});
-            p.as_object_mut().unwrap().extend(off.as_object().unwrap().clone());
-            let mut s = board(&HIGH);
-            let r = s.run("pcb.route.interactive", p).unwrap();
-            assert_eq!(copper(&s), long(&HIGH) + long(&LOW), "{r}");
-            assert_eq!(r["replaced"], json!([]));
-        }
+        let mut s = board(&HIGH);
+        let r = s.run("pcb.route.interactive", json!({"from": from, "layer": 0, "width": "0.25mm", "to_points": to, "remove_loops": false})).unwrap();
+        assert_eq!(copper(&s), long(&HIGH) + long(&LOW), "{r}");
+        assert_eq!(r["replaced"], json!([]));
+    }
+
+    /// The old way goes by way of another pad: those are two connections, not the one routed now.
+    #[test]
+    fn a_way_through_another_pad_stays() {
+        let mut s = board(&HIGH);
+        pad(&mut s, "T", [15000, 14000]);
+        let new = [[15000, 20000], [10000, 15000], [10000, 12000]];
+        let r = route(&mut s, &new);
+        assert_eq!((copper(&s), &r["replaced"]), (long(&HIGH) + long(&new), &json!([])));
+        // Drawn over that pad, the route replaces both.
+        let mut s = board(&HIGH);
+        pad(&mut s, "T", [15000, 14000]);
+        let new = [[15000, 20000], [12000, 17000], [15000, 14000], [15000, 12000], [13500, 10500], [11500, 10500], [10000, 12000]];
+        let r = route(&mut s, &new);
+        assert_eq!((copper(&s), unrouted(&mut s)), (long(&new), 0), "{r}");
+    }
+
+    /// A branch half way needs only one side of the old route.
+    #[test]
+    fn a_branch_keeps_one_way_to_it() {
+        let mut s = board(&HIGH);
+        pad(&mut s, "T", [20000, 14000]);
+        let branch = [[15000, 14000], [20000, 14000]];
+        line(&mut s, 0, &branch);
+        let new = [[15000, 20000], [10000, 15000], [10000, 12000]];
+        let r = route(&mut s, &new);
+        assert_eq!((copper(&s), unrouted(&mut s)), (long(&HIGH[1..]) + long(&branch) + long(&new), 0), "{r}");
+        s.undo();
+        assert_eq!(copper(&s), long(&HIGH) + long(&branch));
     }
 }

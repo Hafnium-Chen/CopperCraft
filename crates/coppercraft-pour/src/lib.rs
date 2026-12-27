@@ -15,7 +15,7 @@ mod plane;
 mod rings;
 pub use geo::added;
 pub use kept::kept_off;
-pub use order::{Blocked, arrange, blocked, enclosed, place, place_at, set_orders, smallest_first, touched, unblock};
+pub use order::{Blocked, Rivals, arrange, blocked, enclosed, place, place_at, rivals, set_orders, smallest_first, touched, unblock};
 pub use plane::{claim_order, plane_relief, resplit};
 pub use rings::{Holed, Rings, rings_on_planes};
 
@@ -403,17 +403,22 @@ fn find(board: &Board, id: Id) -> Result<(usize, usize), Error> {
 /// coppercraft-pour never did. Compares the hash stored on each pour with a fresh one, without pouring.
 /// An empty pour whose outline encloses nothing is never out of date: no repour can fill it.
 pub fn stale(board: &Board) -> Vec<Id> {
-    if !board.items.iter().any(|i| matches!(i.kind, Kind::Pour(_))) {
+    stale_of(board, &|_| true)
+}
+
+/// [`stale`], of only the pours that `count`.
+pub fn stale_of(board: &Board, count: &dyn Fn(Id) -> bool) -> Vec<Id> {
+    if !board.items.iter().any(|i| matches!(i.kind, Kind::Pour(_)) && count(i.id)) {
         return vec![];
     }
     let s = Settings::from_board(board);
-    stale_among(board, &s, &flat::flatten(board, s.tolerance.max(100)))
+    stale_among(board, &s, &flat::flatten(board, s.tolerance.max(100)), count)
 }
 
 /// [`stale`], with the board's copper `cu` flattened already.
-fn stale_among(board: &Board, s: &Settings, cu: &[Cu]) -> Vec<Id> {
+fn stale_among(board: &Board, s: &Settings, cu: &[Cu], count: &dyn Fn(Id) -> bool) -> Vec<Id> {
     let book = Book::of(board);
-    let pours: Vec<usize> = (0..board.items.len()).filter(|i| matches!(&board.items[*i].kind, Kind::Pour(p) if !(p.fill.is_empty() && on_one_line(&p.outline)))).collect();
+    let pours: Vec<usize> = (0..board.items.len()).filter(|i| count(board.items[*i].id) && matches!(&board.items[*i].kind, Kind::Pour(p) if !(p.fill.is_empty() && on_one_line(&p.outline)))).collect();
     let mut old: Vec<usize> = stamps(&book, &pours, s, cu).into_iter().filter(|(i, h)| matches!(&board.items[*i].kind, Kind::Pour(p) if p.poured != *h)).map(|(i, _)| i).collect();
     if !old.is_empty() && let Some(was) = apart::before(board) {
         let was = Before::of(&was);
