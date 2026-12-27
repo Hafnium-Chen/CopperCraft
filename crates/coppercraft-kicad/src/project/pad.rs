@@ -19,7 +19,7 @@ pub(super) struct Margins {
     pub ratio: f64,
 }
 
-fn number(n: &Node, name: &str) -> Option<f64> {
+pub(super) fn number(n: &Node, name: &str) -> Option<f64> {
     child_text(n, name).and_then(|v| v.parse().ok())
 }
 
@@ -229,6 +229,7 @@ impl Cx<'_> {
             let unused = self.may_be_unused(n, Some(name.clone()), at, reach, r.net, &r.who);
             self.unused.extend(unused);
         }
+        self.pad_says(n, &r.who, hole.is_some(), !form.exact.is_empty(), (r.net, frame.place.apply(frame.local(r.at)), copper.clone()));
         let mut out = self.copper_pad(&r, name, &form, hole, turned, layer);
         if !form.exact.is_empty() {
             let on: Vec<Layer> = if layer == Layer::MultiLayer && !copper.is_empty() && copper.len() < self.copper.len() { copper.iter().map(|l| frame.layer(*l)).collect() } else { vec![layer] };
@@ -240,12 +241,6 @@ impl Cx<'_> {
     /// What of a pad has no place here.
     fn pad_losses(&mut self, n: &Node, who: &str) {
         self.hole_losses(n, who);
-        if number(n, "clearance").is_some_and(|c| c != 0.0) {
-            self.notes.note("a pad's own clearance is not kept; add a clearance rule for it", who);
-        }
-        if child_text(n, "zone_connect").is_some() {
-            self.notes.note("a pad's own way of joining zones is not kept: it joins as the polygon says when that is poured again", who);
-        }
         if n.find("padstack").is_some_and(|p| child_text(p, "mode") != Some("front_inner_back")) {
             self.notes.fab("a pad with a shape for each layer has the shape of the top one on all of them", who);
         }

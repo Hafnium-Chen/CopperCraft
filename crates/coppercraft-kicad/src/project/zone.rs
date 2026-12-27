@@ -3,6 +3,7 @@
 use super::board::Cx;
 use super::graphic::{Frame, pts_ring};
 use super::layers::{names, takes_in};
+use super::own::Spot;
 use crate::import::{child_text, pin_hidden};
 use crate::sexpr::Node;
 use crate::slit::bridged;
@@ -15,6 +16,8 @@ struct Zone {
     item: Item,
     outline: Polygon,
     smooth: Option<Smooth>,
+    /// The width of its thermal spokes and the gap they cross, also where it joins pads directly.
+    relief: (i64, i64),
 }
 
 /// The pours of a board. The KiCad priorities give their order at the end, and their corners are
@@ -23,6 +26,14 @@ struct Zone {
 pub(super) struct Pours(Vec<Zone>);
 
 impl Pours {
+    /// The sizes of the thermal reliefs of the zones a pad is in, with whether each zone gives its pads one.
+    pub fn reliefs(&self, (net, at, layers): &Spot) -> Vec<(bool, (i64, i64))> {
+        self.0.iter().filter_map(|z| match &z.item.kind {
+            Kind::Pour(p) if p.net.is_some() && p.net == *net && layers.contains(&p.layer) && z.outline.contains(*at) => Some((matches!(p.settings.pads, Some(PourConnect::Relief { .. })), z.relief)),
+            _ => None,
+        }).collect()
+    }
+
     /// KiCad fills the highest priority first and ours is the lowest order.
     pub fn in_order(self) -> Vec<Item> {
         let mut ranks: Vec<i64> = self.0.iter().map(|z| z.priority).collect();
@@ -137,15 +148,13 @@ fn smoothed(p: &Polygon, (round, size): Smooth, kept: impl Fn(Point) -> bool) ->
 }
 
 impl Cx<'_> {
-    fn pour_settings(&mut self, zone: &Node, who: &str) -> PourSettings {
+    /// The settings of a zone's pour, with the width and gap of its thermal reliefs.
+    fn pour_settings(&mut self, zone: &Node, who: &str) -> (PourSettings, (i64, i64)) {
         let fill = zone.find("fill");
         let get = |name: &'static str| fill.and_then(|f| child_text(f, name));
-        let relief = PourConnect::Relief {
-            spokes: 4,
-            angle: get("thermal_bridge_angle").and_then(|a| a.parse().ok()).unwrap_or(0.0),
-            width: get("thermal_bridge_width").and_then(|v| v.parse().ok()).map_or(mm(0.5), mm),
-            air_gap: get("thermal_gap").and_then(|v| v.parse().ok()).map_or(mm(0.5), mm),
-        };
+        let size = |name| get(name).and_then(|v| v.parse().ok()).map_or(mm(0.5), mm);
+        let (width, air_gap) = (size("thermal_bridge_width"), size("thermal_gap"));
+        let relief = PourConnect::Relief { spokes: 4, angle: get("thermal_bridge_angle").and_then(|a| a.parse().ok()).unwrap_or(0.0), width, air_gap };
         let connect = zone.find("connect_pads");
         let pads = match connect.and_then(|c| c.arg(0)) {
             Some("yes") => PourConnect::Direct,
@@ -164,7 +173,7 @@ impl Cx<'_> {
         if small.is_some() {
             self.notes.note("a zone that removes only small islands also leaves out pieces that small that are joined to its net, when it is poured again", who);
         }
-        PourSettings {
+        let settings = PourSettings {
             clearance: connect.and_then(|c| length(c, "clearance")),
             edge_clearance: Some(self.edge_clearance),
             pads: Some(pads),
@@ -172,7 +181,8 @@ impl Cx<'_> {
             min_width: length(zone, "min_thickness"),
             min_island: small.map(|mm2| (mm2 * 1e12).round() as i64),
             remove_dead: false,
-        }
+        };
+        (settings, (width, air_gap))
     }
 
     /// The fill KiCad stored for `layer`, its slits closed up into holes.
@@ -226,7 +236,7 @@ impl Cx<'_> {
             self.notes.note("a copper zone of a part is a polygon of the board, and does not move with the part", &who);
         }
         let teardrop = zone.find("attr").is_some_and(|a| a.find("teardrop").is_some());
-        let settings = self.pour_settings(zone, &who);
+        let (settings, relief) = self.pour_settings(zone, &who);
         let priority = child_text(zone, "priority").and_then(|p| p.parse().ok()).unwrap_or(0);
         let keeps = matches!(zone.find("fill").and_then(|f| child_text(f, "island_removal_mode")), Some("1" | "2"));
         if pin_hidden(zone) || child_text(zone, "locked") == Some("yes") {
@@ -254,7 +264,7 @@ impl Cx<'_> {
                 }
                 let pour = Pour { name: name.clone(), layer, outline: vec![], net, order: 0, remove_islands: !keeps, settings, fill: fill.into(), poured: 0 };
                 let it = self.item(&uuid, Kind::Pour(pour), net);
-                self.pours.0.push(Zone { priority, item: it, outline: o.clone(), smooth });
+                self.pours.0.push(Zone { priority, item: it, outline: o.clone(), smooth, relief });
             }
         }
         vec![]
