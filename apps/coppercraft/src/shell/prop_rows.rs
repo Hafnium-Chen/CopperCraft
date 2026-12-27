@@ -25,7 +25,7 @@ pub fn text_size(ui: &Ui) -> f32 {
 }
 
 /// The dim words beside [`text_size`]: units, summaries and notes.
-fn note_size(ui: &Ui) -> f32 {
+pub fn note_size(ui: &Ui) -> f32 {
     text_size(ui) - 1.0
 }
 
@@ -47,7 +47,7 @@ fn rule(ui: &Ui) {
     p.hline(x, ui.cursor().top() + 0.5, Stroke::new(1.0, Tokens::get().dialog_rule));
 }
 
-fn dim(text: &str, size: f32) -> RichText {
+pub fn dim(text: &str, size: f32) -> RichText {
     RichText::new(text).size(size).color(Tokens::get().text_dim)
 }
 
