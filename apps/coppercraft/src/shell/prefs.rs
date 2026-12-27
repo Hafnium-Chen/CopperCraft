@@ -843,7 +843,7 @@ impl Shell {
                 });
                 ui.add_space(12.0);
                 title(ui, "Interactive Routing", "What finishing a route does to the net's older tracks.");
-                ui.checkbox(&mut p.remove_loops, "Automatically Remove Loops").on_hover_text("On by default. A new route between two places an older one already joined replaces it. Branches, connections by way of another pad, rings, meshes, stubs and vias in a pour or plane of the net stay, and a net that would lose a connection keeps all its routing. Off keeps both routes.");
+                ui.checkbox(&mut p.remove_loops, "Replace old routes").on_hover_text("On by default. A new route between two places an older one already joined replaces it. Branches, connections by way of another pad, rings, meshes, stubs and vias in a pour or plane of the net stay, and a net that would lose a connection keeps all its routing. Off keeps both routes.");
             }
             Page::Keys => self.keys_page(ui, p),
             Page::Navigation => {
