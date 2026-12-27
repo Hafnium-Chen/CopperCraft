@@ -319,7 +319,8 @@ mod tests {
         for start in ["(a length", "Worked out from"] {
             let (text, r, _) = painted.iter().find(|(t, ..)| t.starts_with(start)).unwrap_or_else(|| panic!("no {start}: {:?}", painted.iter().map(|t| &t.0).collect::<Vec<_>>()));
             assert!(r.right() <= w, "{start} runs past the right edge: {r:?} {text:?}");
-            assert!(r.height() > 20.0 || text.contains('\n'), "{start} did not wrap");
+            // The hint has a line of its own and fits on it.
+            assert!(start == "(a length" || r.height() > 20.0, "{start} did not wrap");
         }
     }
 }
