@@ -1144,7 +1144,7 @@ pub fn restore_old(path: &Path) -> Result<Option<PathBuf>, Error> {
 pub fn open(path: &Path) -> Result<Project, Error> {
     let file = locate(path)?;
     if !file.is_file() && let Some(copy) = newest_old(&file) {
-        return Err(format_err(format!("{} is missing, but a save that stopped halfway left the hidden copy {}. Run project.open with \"restore\": true to put it back", file.display(), copy.display())));
+        return Err(format_err(format!("{} is missing, but a save that stopped halfway left the hidden copy {}. Rename it to {} to get it back, or run project.open with \"restore\": true", file.display(), copy.display(), file.file_name().unwrap_or_default().display())));
     }
     let mut p = open_with(&file, &|p| std::fs::read(p))?;
     p.templates = crate::frame::load_dir(&dir_of(&file)).0.into();
@@ -1172,8 +1172,8 @@ pub fn locate(path: &Path) -> Result<PathBuf, Error> {
         match projects_in(path)?.as_slice() {
             [one] => one.clone(),
             [] => {
-                if let Some((_, copy)) = newest_project_old(path) {
-                    return Err(format_err(format!("{} has no .{PROJECT_EXT} file, but a save that stopped halfway left the hidden copy {}. Run project.open on the folder with \"restore\": true to put it back", path.display(), copy.display())));
+                if let Some((file, copy)) = newest_project_old(path) {
+                    return Err(format_err(format!("{} has no .{PROJECT_EXT} file, but a save that stopped halfway left the hidden copy {}. Rename it to {} to get it back, or run project.open on the folder with \"restore\": true", path.display(), copy.display(), file.file_name().unwrap_or_default().display())));
                 }
                 return Err(format_err(format!("{} has no .{PROJECT_EXT} file", path.display())));
             }
