@@ -764,9 +764,10 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         let limit = a.limit.unwrap_or_else(|| s.project.boards[a.board].options.as_ref().and_then(|o| o.max_violations).unwrap_or(coppercraft_model::pcb::DEFAULT_MAX_VIOLATIONS));
         let kept = cap(&mut violations, limit);
         if a.areas {
+            let areas = coppercraft_drc::Areas::new(b);
             for (x, &i) in violations.iter_mut().zip(&kept) {
                 let Some(v) = sources.get(i).and_then(|s| *s) else { continue };
-                let area = coppercraft_drc::area(b, v);
+                let area = areas.of(v);
                 if !area.is_empty() {
                     x["area"] = json!(area.iter().map(|poly| poly.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>()).collect::<Vec<_>>());
                 }
@@ -1127,9 +1128,9 @@ mod cap_tests {
         let mut found: Vec<Value> = (0..20).map(|_| v("short", "error")).collect();
         found.extend([v("silk_to_silk", "warning"), v("width", "error"), v("width", "error")]);
         let mut all = found.clone();
-        let _ = cap(&mut all, 0);
+        cap(&mut all, 0);
         assert_eq!(all.len(), 23);
-        let _ = cap(&mut found, 6);
+        cap(&mut found, 6);
         let n = |k: &str| found.iter().filter(|x| x["kind"] == k).count();
         assert_eq!((n("short"), n("width"), n("silk_to_silk")), (3, 2, 1));
 

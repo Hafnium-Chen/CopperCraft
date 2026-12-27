@@ -27,7 +27,7 @@ mod vias;
 mod select;
 pub mod world;
 
-pub use area::area;
+pub use area::Areas;
 pub use bodies::{BodyKind, BodyShape, Closest, body_clearance, judged_by_box};
 pub use coppercraft_model::pairs::{Pair, diff_pairs};
 pub use hispeed::{GroupNet, LengthGroup, length_groups, within_pair};

@@ -615,7 +615,7 @@ fn a_clearance_fault_has_the_area_between_its_tracks() {
     let mut b = board();
     b.items = vec![track(1, n(0), (0.0, 0.0), (5.0, 0.0), 0.2), track(2, n(1), (0.0, 0.3), (5.0, 0.3), 0.2)].into_iter().map(Into::into).collect();
     let v = run(&b).into_iter().find(|v| v.kind == Kind::Clearance).expect("a clearance violation");
-    let polys = area(&b, &v);
+    let polys = Areas::new(&b).of(&v);
     assert_eq!(polys.len(), 1);
     let p = &polys[0];
     assert!(p.len() > 2, "{p:?}");
@@ -631,5 +631,52 @@ fn an_unrouted_net_has_no_area() {
     b.items = vec![pad(1, "1", n(0), (0.0, 0.0)), pad(2, "2", n(0), (5.0, 0.0))].into_iter().map(Into::into).collect();
     let v = run(&b);
     assert_eq!(kinds(&v), vec![Kind::Unrouted]);
-    assert!(area(&b, &v[0]).is_empty());
+    assert!(Areas::new(&b).of(&v[0]).is_empty());
+}
+
+#[test]
+fn the_area_of_a_long_fault_is_only_where_the_tracks_come_close() {
+    let mut b = board();
+    b.items = vec![track(1, n(0), (0.0, 0.0), (50.0, 0.0), 0.2), track(2, n(1), (20.0, 0.3), (21.0, 0.3), 0.2)].into_iter().map(Into::into).collect();
+    let v = run(&b).into_iter().find(|v| v.kind == Kind::Clearance).expect("a clearance violation");
+    let polys = Areas::new(&b).of(&v);
+    assert_eq!(polys.len(), 1);
+    let p = &polys[0];
+    let (min, max) = p.iter().fold((p[0], p[0]), |(lo, hi), &q| (pt(lo.x.min(q.x), lo.y.min(q.y)), pt(hi.x.max(q.x), hi.y.max(q.y))));
+    assert!(max.x - min.x <= mm(2.0), "the area is local: {min:?}..{max:?}");
+}
+
+#[test]
+fn a_mask_sliver_has_the_area_between_its_pads() {
+    let mut b = board();
+    let pin = |id: u64, name: &str, x: f64| Item {
+        id: Id(id),
+        origin: None,
+        net: None,
+        kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(x), 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(0.3), mm(0.3)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }),
+    };
+    let footprint = pcb::Footprint { items: vec![pin(1, "1", 0.0), pin(2, "2", 0.5)], ..Default::default() };
+    b.components = vec![Component { id: Id(10), origin: None, designator: "U1".into(), placement: Default::default(), footprint, params: vec![], unique_id: String::new(), locked: false, part: String::new() }].into_iter().map(Into::into).collect();
+    let mut r = Rule::new(RuleKind::MinimumSolderMaskSliver, "R", 1);
+    r.set("MINSOLDERMASKWIDTH", coppercraft_rules::format_length(mm(0.254)));
+    b.rules.push(r);
+    let v = run(&b).into_iter().find(|v| v.kind == Kind::MaskSliver).expect("a mask sliver");
+    let polys = Areas::new(&b).of(&v);
+    assert!(!polys.is_empty());
+    let (lo, hi) = (pt(mm(-0.2), mm(-0.2)), pt(mm(0.7), mm(0.2)));
+    assert!(polys.iter().flatten().all(|&q| q.x >= lo.x && q.x <= hi.x && q.y >= lo.y && q.y <= hi.y), "{polys:?}");
+}
+
+#[test]
+fn too_close_holes_have_an_area() {
+    let mut b = board();
+    let via = |id: u64, x: f64| Item {
+        id: Id(id),
+        origin: None,
+        net: None,
+        kind: pcb::Kind::Via(Via { at: pt(mm(x), 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }),
+    };
+    b.items = vec![via(1, 0.0), via(2, 0.5)].into_iter().map(Into::into).collect();
+    let v = run(&b).into_iter().find(|v| v.kind == Kind::HoleToHole).expect("holes too close");
+    assert!(!Areas::new(&b).of(&v).is_empty());
 }
