@@ -56,9 +56,9 @@ pub use whole::is_leftover;
 pub const PROJECT_EXT: &str = "ccprj";
 pub const SHEET_EXT: &str = "ccsch";
 pub const BOARD_EXT: &str = "ccpcb";
-pub const PROJECT_FORMAT: &str = "ccprj 1";
-/// The newest formats of a sheet and a board. A file has the lowest number that keeps all it
-/// holds: see [`format`].
+/// The newest formats of a project, a sheet and a board. A file has the lowest number that keeps
+/// all it holds: see [`format`].
+pub const PROJECT_FORMAT: &str = "ccprj 2";
 pub const SHEET_FORMAT: &str = "ccsch 3";
 pub const BOARD_FORMAT: &str = "ccpcb 4";
 
@@ -561,7 +561,7 @@ struct Rendered {
 /// `local`: the files stay on this computer, so they may name its folders.
 fn render(project: &Project, prev: &Previous, listed: &[String], dir: &Path, local: bool) -> Result<Rendered, Error> {
     let mut head = Doc::default();
-    head.header(&ProjectHeader { format: PROJECT_FORMAT.into(), name: project.name.clone(), next_id: project.next_id, altium: project.altium.as_ref().map(|l| if local { l.local_from(dir) } else { l.shared_from(dir) }), font: project.font.clone() })?;
+    head.header(&ProjectHeader { format: format::of_project(project).into(), name: project.name.clone(), next_id: project.next_id, altium: project.altium.as_ref().map(|l| if local { l.local_from(dir) } else { l.shared_from(dir) }), font: project.font.clone() })?;
     for p in &project.params {
         head.line("param", p)?;
     }

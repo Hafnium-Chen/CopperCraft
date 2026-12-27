@@ -12,6 +12,7 @@ ignore = [
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint timing, only through pgp" },
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 on nightly Rust only, only through pgp" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained but has no known fault; skrifa is the replacement" },
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5 has no fixed version yet; we only use it as a client on the user's own session, for file dialogs and accessibility" },
 ]
 
 [licenses]

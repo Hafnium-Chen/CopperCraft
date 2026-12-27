@@ -144,7 +144,10 @@ fn project_font_round_trips() {
     p.font = pcb::TextFont::TrueType { family: "Roboto".into(), bold: true, italic: false };
     let header = save(&p, &dir).unwrap();
     assert_eq!(open(&header).unwrap(), p);
-    assert!(std::fs::read_to_string(&header).unwrap().contains(r#""font":{"kind":"true_type","family":"Roboto","bold":true}"#));
+    let text = std::fs::read_to_string(&header).unwrap();
+    assert!(text.contains(r#""font":{"kind":"true_type","family":"Roboto","bold":true}"#));
+    // 0.2.1 would drop the font on the next save: the format tells it to say so instead.
+    assert!(text.starts_with(r#"{"format":"ccprj 2","#), "{text}");
     assert!(!render(&sample(), &Previous::default(), &[], &scratch("nofont"), false).unwrap().header.contains("\"font\""));
 }
 
