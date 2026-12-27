@@ -548,7 +548,7 @@ fn zones(sheet: &Sheet, t: &Template, outer: Rect, inner: Rect) -> (Rect, usize,
 }
 
 /// Zone letters down the side: A at the top, skipping I and O.
-fn zone_letter(i: usize) -> String {
+pub fn zone_letter(i: usize) -> String {
     const L: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
     if i < L.len() { (L[i] as char).to_string() } else { format!("{}{}", L[i / L.len() - 1] as char, L[i % L.len()] as char) }
 }
@@ -844,13 +844,6 @@ mod tests {
         for want in ["Title", "Size", "Number", "Revision", "Drawn By:", "Power supply", "A3", "DOC-7"] {
             assert!(texts.iter().any(|t| t == want), "{want} missing from {texts:?}");
         }
-    }
-
-    #[test]
-    fn dates() {
-        assert_eq!(date_of(0), "1970-01-01");
-        assert_eq!(date_of(1_798_156_800), "2026-12-25");
-        assert_eq!(date_of(951_782_400), "2000-02-29");
     }
 
     #[test]

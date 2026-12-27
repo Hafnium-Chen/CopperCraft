@@ -3,6 +3,7 @@
 //! board cutouts and polygons, and shelving polygon pours.
 
 use super::board::{LayerArg, layer, net_id};
+use super::convert::picked;
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Arc, Coord, Point, Polygon, Rect, mm, pt};
@@ -299,14 +300,6 @@ cmd!(PLACE_ROOM, "pcb.place.room", "Room", "Place a placement room: a named area
     });
 
 // ---- convert selected primitives
-
-/// Ids to work on: `items` if given, else the selection on `board`.
-fn picked(s: &Session, board: usize, items: &Option<Vec<u64>>) -> Vec<u64> {
-    match items {
-        Some(v) => v.clone(),
-        None => s.selection.iter().filter_map(|x| if let Sel::Board { board: b, id } = x { (*b == board).then_some(*id) } else { None }).collect(),
-    }
-}
 
 /// The closed outline made by chaining selected tracks and arcs end to end (or the one region or
 /// fill selected), with its layer and the net they share.
