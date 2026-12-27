@@ -901,6 +901,19 @@ impl Board {
         let core = StackLayer { layer: None, name: "Core".into(), kind: StackKind::Dielectric, thickness: 1_510_000, material: "FR-4".into(), dielectric_constant: Some(4.5), ply: None, altium: None };
         Board { id, name: name.into(), file: format!("{name}.PcbDoc"), stack: LayerStack { layers: vec![copper(0, "Top Layer"), core, copper(1, "Bottom Layer")] }, rules: crate::rules::RuleSet::starter().rules, ..Default::default() }
     }
+
+    /// The board with none of its parts and copper, not even for a moment: a copy of a big one takes long.
+    pub fn bare(&self) -> Board {
+        Board {
+            components: vec![], items: vec![], shelved: vec![], id: self.id, name: self.name.clone(), file: self.file.clone(), stack: self.stack.clone(),
+            stackup: self.stackup.clone(), layer_pairs: self.layer_pairs.clone(), outline: self.outline.clone(), cutouts: self.cutouts.clone(), nets: self.nets.clone(),
+            classes: self.classes.clone(), component_classes: self.component_classes.clone(), pairs: self.pairs.clone(), pair_classes: self.pair_classes.clone(),
+            pad_classes: self.pad_classes.clone(), polygon_classes: self.polygon_classes.clone(), schematic_constraints: self.schematic_constraints.clone(),
+            options: self.options.clone(), rules: self.rules.clone(), fab: self.fab.clone(), arrays: self.arrays.clone(), copied: self.copied.clone(),
+            unions: self.unions.clone(), stripped: self.stripped.clone(), keepout_kinds: self.keepout_kinds.clone(), tables: self.tables.clone(),
+            impedance: self.impedance.clone(), imported: self.imported, not_held: self.not_held.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
