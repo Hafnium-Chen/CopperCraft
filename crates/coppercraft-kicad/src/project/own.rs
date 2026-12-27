@@ -5,7 +5,8 @@ use super::board::Cx;
 use super::pad::number;
 use crate::import::child_text;
 use crate::sexpr::Node;
-use coppercraft_model::pcb::{PadClass, Rule, RuleKind};
+use coppercraft_model::geom::Point;
+use coppercraft_model::pcb::{Layer, NetId, PadClass, Rule, RuleKind};
 use std::collections::BTreeMap;
 
 /// How zones join a pad, where it does not leave that to them. Lengths are nanometres.
@@ -17,7 +18,10 @@ struct Joins {
     diagonal: bool,
 }
 
-type Said = (Option<i64>, Option<Joins>);
+/// Where a pad is: its net, point and copper layers.
+pub(super) type Spot = (Option<NetId>, Point, Vec<Layer>);
+
+type Said = (Option<i64>, Option<Joins>, Spot);
 
 #[derive(Default)]
 pub(super) struct Own {
@@ -45,7 +49,7 @@ impl Cx<'_> {
     }
 
     /// Keeps what the copper pad `n` says; `drilled` ones and those of an odd form differ.
-    pub fn pad_says(&mut self, n: &Node, who: &str, drilled: bool, drawn: bool) {
+    pub fn pad_says(&mut self, n: &Node, who: &str, drilled: bool, drawn: bool, spot: Spot) {
         let name = n.arg(0).unwrap_or("");
         let (part, gap, way) = &self.own.part;
         let gap = number(n, "clearance").filter(|c| *c > 0.0).or(*gap).map(nm);
@@ -72,7 +76,7 @@ impl Cx<'_> {
             self.notes.note("a pad's own clearance is kept for its main shape only, not for the copper drawn onto it", who);
         }
         let member = format!("{part}-{name}");
-        self.own.pads.entry(member).or_default().push((gap, joins));
+        self.own.pads.entry(member).or_default().push((gap, joins, spot));
     }
 
     /// The classes and rules of what the pads read say. No gap is below `least` millimetres.
@@ -82,20 +86,29 @@ impl Cx<'_> {
             let who = pad.replacen('-', ".", 1);
             // Pads of one name are one here.
             if let Some(gap) = said.iter().filter_map(|s| s.0).max() {
-                if said.iter().any(|s| s.0.is_none()) {
-                    self.notes.note("pads of one name do not all have their own clearance, so it is not kept; add a clearance rule for it", &who);
-                } else {
-                    if said.iter().any(|s| s.0 != Some(gap)) {
-                        self.notes.note("pads of one name have different clearances of their own, and all keep the largest", &who);
-                    }
-                    gaps.entry(gap.max(nm(least))).or_default().push(pad.clone());
+                if said.iter().any(|s| s.0 != Some(gap)) {
+                    self.notes.note("pads of one name have different clearances of their own, or only some have one, and all keep the largest", &who);
                 }
+                gaps.entry(gap.max(nm(least))).or_default().push(pad.clone());
             }
             let first = &said[0].1;
             if said.iter().any(|s| s.1 != *first) {
                 self.notes.note("pads of one name join zones in different ways, so they join as the polygon says when that is poured again", &who);
             } else if let Some(way) = first {
-                ways.entry(way.clone()).or_default().push(pad);
+                let mut way = way.clone();
+                if way.style == Some("Relief") && (way.width.is_none() || way.gap.is_none()) {
+                    // A zone that joins no other pad so has the sizes for this one all the same.
+                    let mut sizes: Vec<_> = said.iter().flat_map(|s| self.pours.reliefs(&s.2)).collect();
+                    if sizes.iter().any(|(relieved, _)| !relieved) {
+                        sizes.sort_by_key(|(relieved, _)| *relieved);
+                        let (width, gap) = sizes[0].1;
+                        if sizes.iter().any(|s| s.1 != sizes[0].1) {
+                            self.notes.note("zones with different thermal reliefs join a pad that asks for one, and all use those of one zone when they are poured again", &who);
+                        }
+                        (way.width, way.gap) = (way.width.or(Some(width)), way.gap.or(Some(gap)));
+                    }
+                }
+                ways.entry(way).or_default().push(pad);
             }
         }
         let mut out = Made::default();

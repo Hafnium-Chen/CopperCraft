@@ -172,9 +172,9 @@ impl Ctx<'_> {
                     continue;
                 }
                 // A spoke the pad's own footprint is in the way of cannot be had; anything else
-                // can be moved. One spoke at least is always asked for.
+                // can be moved. One spoke at least is always asked for. KiCad makes no such allowance.
                 let gap = |o: &Obj| s.clearance.max(world::copper_clearance(self.rules, &me, &self.infos[o.info]));
-                let blocked = if plane { 0 } else { self.spokes_blocked_by_footprint(o, spokes, angle, conductor_width, air_gap, gap) };
+                let blocked = if plane || least.is_some() { 0 } else { self.spokes_blocked_by_footprint(o, spokes, angle, conductor_width, air_gap, gap) };
                 if good >= asked.min((spokes as usize).saturating_sub(blocked)).max(1) {
                     continue;
                 }
@@ -366,6 +366,12 @@ mod tests {
         part(&mut b, &[(1.4, 0.0)]);
         coppercraft_pour::repour_all(&mut b).unwrap();
         assert!(connects(&b).is_empty(), "{:?}", connects(&b));
+        // KiCad asks for its least number of spokes all the same.
+        let mut r = Rule::new(RuleKind::PolygonConnect, "Kept", 1);
+        r.set("RELIEFENTRIES", "4");
+        r.set("MINIMUMENTRIES", "4");
+        b.rules.push(r);
+        assert!(connects(&b).len() == 1 && connects(&b)[0].message.contains("asks for 4"), "{:?}", connects(&b));
         // The same pad belonging to another part is something the designer can move.
         let mut c = board();
         part(&mut c, &[]);

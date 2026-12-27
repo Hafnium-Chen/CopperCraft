@@ -229,7 +229,7 @@ impl Cx<'_> {
             let unused = self.may_be_unused(n, Some(name.clone()), at, reach, r.net, &r.who);
             self.unused.extend(unused);
         }
-        self.pad_says(n, &r.who, hole.is_some(), !form.exact.is_empty());
+        self.pad_says(n, &r.who, hole.is_some(), !form.exact.is_empty(), (r.net, frame.place.apply(frame.local(r.at)), copper.clone()));
         let mut out = self.copper_pad(&r, name, &form, hole, turned, layer);
         if !form.exact.is_empty() {
             let on: Vec<Layer> = if layer == Layer::MultiLayer && !copper.is_empty() && copper.len() < self.copper.len() { copper.iter().map(|l| frame.layer(*l)).collect() } else { vec![layer] };

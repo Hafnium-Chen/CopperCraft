@@ -8,7 +8,8 @@ use super::pattern::Pattern;
 use super::stack::setup;
 use crate::import::child_text;
 use crate::sexpr::{Doc, Node};
-use coppercraft_model::pcb::{NetClass, PadClass, Rule, RuleKind};
+use coppercraft_model::copper::name;
+use coppercraft_model::pcb::{Layer, NetClass, PadClass, Rule, RuleKind};
 use coppercraft_model::rules::RuleSet;
 use serde_json::Value;
 
@@ -135,24 +136,133 @@ fn condition(text: &str) -> Result<Vec<[String; 2]>, String> {
     }).collect()
 }
 
-/// The scope of what is on the `copper` layers a custom rule names, by KiCad's names and ours.
+/// The scopes of what is on each of the `copper` layers a custom rule names, by KiCad's name or
+/// the user's. A scope knows a layer by its place (`Mid-Layer 1`).
 fn on_layer(l: &str, copper: &[(String, String)]) -> Option<Vec<String>> {
     let last = copper.len().checked_sub(1)?;
-    let on: Vec<String> = copper.iter().enumerate().filter(|(i, (name, _))| match l {
+    let layers: Vec<Layer> = (0..copper.len()).map(|i| Layer::Copper(i as u8)).collect();
+    let on: Vec<String> = copper.iter().enumerate().filter(|(i, (kicads, users))| match l {
         "outer" => *i == 0 || *i == last,
         "inner" => *i > 0 && *i < last,
-        _ => name == l,
-    }).map(|(_, (_, shown))| format!("OnLayer({})", quoted(shown))).collect();
+        _ => kicads == l || users == l,
+    }).filter_map(|(i, _)| Some(format!("OnLayer({})", quoted(&name(&layers, layers[i], false)?)))).collect();
     (!on.is_empty()).then_some(on)
+}
+
+/// How a rule made of a custom one stands to the rules below it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stands {
+    /// It goes before them.
+    Alone,
+    /// What it does not limit is as they say.
+    Filled,
+    /// It is for what goes through every layer, of which it names some: the larger gap decides.
+    Through,
+}
+
+/// Both scopes at once.
+fn both(a: &str, b: &str) -> String {
+    let closed = |s: &str| s.starts_with('(') && s.find(')') == Some(s.len() - 1);
+    let part = |s: &str| if s.contains(" or ") && !closed(s) { format!("({s})") } else { s.to_string() };
+    match (a, b) {
+        ("All", s) | (s, "All") => s.into(),
+        _ if a == b => a.into(),
+        _ => format!("{} and {}", part(a), part(b)),
+    }
+}
+
+/// The least, preferred and largest value of the sizes a rule of `kind` limits.
+fn sizes(kind: &RuleKind) -> &'static [[&'static str; 3]] {
+    match kind {
+        RuleKind::Width => &[["MINLIMIT", "PREFEREDWIDTH", "MAXLIMIT"]],
+        RuleKind::RoutingVias => &[["MINWIDTH", "WIDTH", "MAXWIDTH"], ["MINHOLEWIDTH", "HOLEWIDTH", "MAXHOLEWIDTH"]],
+        RuleKind::HoleSize => &[["MINLIMIT", "", "MAXLIMIT"]],
+        _ => &[],
+    }
+}
+
+/// `r` with the sizes it leaves out from the rules `below` it, once for each that says them differently.
+fn filled(r: &Rule, below: &[&Rule]) -> Vec<Rule> {
+    let keys = sizes(&r.kind());
+    let from = |o: &Rule| {
+        let mut r = r.clone();
+        keys.iter().flatten().filter(|k| r.get(k).is_none()).filter_map(|k| Some((*k, o.get(k)?.to_string()))).collect::<Vec<_>>().into_iter().for_each(|(k, v)| r.set(k, v));
+        for [min, liked, max] in keys {
+            let at = |k: &str| r.length(k).map(|l| l.0);
+            let over = [(min, at(liked) < at(min)), (max, at(max).is_some() && at(liked) > at(max))].into_iter().find(|(_, over)| *over && at(liked).is_some());
+            if let Some(v) = over.and_then(|(k, _)| r.get(k)).map(str::to_string) {
+                r.set(liked, v);
+            }
+        }
+        r
+    };
+    let mut out: Vec<Rule> = below.iter().map(|o| {
+        let mut r = from(o);
+        r.set_scope1(&both(r.scope1(), o.scope1()));
+        r
+    }).collect();
+    let last = below.last().filter(|o| o.scope1() == "All").map(|o| from(o));
+    if last.as_ref().is_none_or(|l| out.iter().all(|r| r.values() == l.values())) {
+        out.clear();
+    }
+    if out.is_empty() {
+        out.push(last.unwrap_or_else(|| r.clone()));
+    }
+    out
+}
+
+/// The rules of the board: the custom ones in front, each settled with those it stands above.
+fn settled(custom: Vec<(Rule, Stands)>, mut rules: Vec<Rule>) -> Vec<Rule> {
+    for (r, stands) in custom.into_iter().rev() {
+        // Nothing gets past a rule for all.
+        let mut open = true;
+        let reached: Vec<bool> = rules.iter().map(|o| {
+            let here = open && o.kind() == r.kind();
+            open &= !(here && o.queries().0.is_all() && (!o.kind().is_binary() || o.queries().1.is_all()));
+            here
+        }).collect();
+        let below: Vec<&Rule> = rules.iter().zip(&reached).filter(|(_, here)| **here).map(|(o, _)| o).collect();
+        let gap = |r: &Rule| r.length("GAP").map_or(0, |l| l.0);
+        match stands {
+            Stands::Filled => {
+                let new = filled(&r, &below);
+                rules.splice(0..0, new);
+            }
+            Stands::Through if below.iter().any(|o| gap(o) >= gap(&r)) => {
+                rules = rules.into_iter().zip(reached).flat_map(|(o, here)| {
+                    let mut out = vec![];
+                    if here && gap(&o) < gap(&r) {
+                        let two = r.kind().is_binary();
+                        let mut pairs = vec![(o.scope1().to_string(), o.scope2().to_string())];
+                        if two && o.scope1() != o.scope2() && r.scope1() != r.scope2() {
+                            pairs.push((o.scope2().into(), o.scope1().into()));
+                        }
+                        for (a, b) in pairs {
+                            let mut r = r.clone();
+                            r.set_scope1(&both(r.scope1(), &a));
+                            if two {
+                                r.set_scope2(&both(r.scope2(), &b));
+                            }
+                            out.push(r);
+                        }
+                    }
+                    out.push(o);
+                    out
+                }).collect();
+            }
+            _ => rules.insert(0, r),
+        }
+    }
+    rules
 }
 
 /// The rules one custom rule makes, or why it makes none: one read in part would not be the
 /// check its author asked for.
-fn custom(n: &Node, copper: &[(String, String)]) -> Result<Vec<Rule>, String> {
-    let name = n.arg(0).unwrap_or("");
+fn custom(n: &Node, copper: &[(String, String)]) -> Result<Vec<(Rule, Stands)>, String> {
+    let called = n.arg(0).unwrap_or("");
     let pairs = condition(child_text(n, "condition").unwrap_or(""))?;
     let everything = pairs.iter().any(|p| p.iter().all(|s| s == "All"));
-    let layer = child_text(n, "layer").map(|l| on_layer(l, copper).ok_or_else(|| format!("the layers `{l}` have no scope here"))).transpose()?;
+    let layer = child_text(n, "layer").map(|l| on_layer(l, copper).ok_or_else(|| format!("the layers `{l}` have no scope here"))).transpose()?.filter(|on| on.len() < copper.len());
     if matches!(child_text(n, "severity"), Some("ignore" | "exclusion")) {
         return Err("it turns a check off".into());
     }
@@ -180,7 +290,7 @@ fn custom(n: &Node, copper: &[(String, String)]) -> Result<Vec<Rule>, String> {
             }
             values[i] = Some(length(t).ok_or_else(|| format!("`{t}` is not a length with a unit"))?);
         }
-        if values[0].or(values[2]).is_none() {
+        if values.iter().all(Option::is_none) {
             return Err(format!("`{of}` has no limit"));
         }
         // Silk and parts are in no net and on no copper, and are not the first or second object here.
@@ -196,15 +306,25 @@ fn custom(n: &Node, copper: &[(String, String)]) -> Result<Vec<Rule>, String> {
                 if !two && b != "All" {
                     return Err(format!("`{of}` is of one object here"));
                 }
-                // Two pads with holes meet on every layer, so on this one too.
-                let on = layer.as_ref().map(|on| if of == "track_width" { on.join(" or ") } else { format!("{} or OnMultiLayer", on.join(" or ")) });
-                let scope = |s: &str| match &on {
-                    None => s.to_string(),
-                    Some(on) if s == "All" => on.clone(),
-                    Some(on) => format!("{s} and ({on})"),
-                };
                 let limits: Vec<(&str, Option<f64>)> = keys.iter().zip(values).flat_map(|(k, v)| k.iter().map(move |k| (*k, v))).collect();
-                out.extend(rule(kind.clone(), name, (&scope(a), &if two { scope(b) } else { b.clone() }), &limits));
+                let mut add = |on: &str, other: &str, stands| {
+                    let second = if two { both(b, other) } else { b.clone() };
+                    out.extend(rule(kind.clone(), called, (&both(a, on), &second), &limits).map(|r| (r, stands)));
+                };
+                let stands = if sizes(kind).is_empty() { Stands::Alone } else { Stands::Filled };
+                let Some(on) = layer.as_ref().map(|on| on.join(" or ")) else {
+                    add("All", "All", stands);
+                    continue;
+                };
+                // What goes through meets what is on the layer there, and its like on every layer.
+                let or = format!("{on} or OnMultiLayer");
+                add(&on, &or, stands);
+                if two && a != b {
+                    add(&or, &on, stands);
+                }
+                if of != "track_width" {
+                    add("OnMultiLayer", "OnMultiLayer", Stands::Through);
+                }
             }
         }
     }
@@ -231,11 +351,9 @@ const CHECKS: [(&str, &[RuleKind]); 13] = [
 /// Turns off the check of the rules whose finding KiCad ignores. They still guide routing and pours.
 fn ignored(rules: &mut Vec<Rule>, severities: &Value) {
     let off = |check: &str| severities[check].as_str() == Some("ignore");
-    // One rule holds the sizes of a via and of its hole.
-    for r in rules.iter_mut().filter(|r| r.kind() == RuleKind::RoutingVias) {
-        for (check, keys) in [("via_diameter", ["MINWIDTH", "MAXWIDTH"]), ("drill_out_of_range", ["MINHOLEWIDTH", "MAXHOLEWIDTH"])] {
-            keys.iter().filter(|_| off(check)).for_each(|k| r.remove(k));
-        }
+    // One rule holds the sizes of a via, which KiCad 10 checks even so, and of its hole.
+    for r in rules.iter_mut().filter(|r| r.kind() == RuleKind::RoutingVias && off("drill_out_of_range")) {
+        ["MINHOLEWIDTH", "MAXHOLEWIDTH"].iter().for_each(|k| r.remove(k));
     }
     for (_, kinds) in CHECKS.iter().filter(|(check, _)| off(check)) {
         for kind in *kinds {
@@ -295,9 +413,11 @@ impl Cx<'_> {
         let default = classes.iter().find(|c| c.name == "Default");
         // A pad's own clearance goes before every rule in KiCad, custom ones too.
         let own = self.own_rules(least("min_clearance").unwrap_or(0.0));
-        let mut out = own.clearances;
-        out.extend(self.custom_rules(rules)?);
-        out.extend(clearances(&classes, least("min_clearance").unwrap_or(0.0)));
+        let custom = self.custom_rules(rules)?;
+        if custom.iter().any(|(_, stands)| *stands == Stands::Through) && root.find_all("via").any(|v| matches!(v.arg(0), Some("blind" | "buried" | "micro"))) {
+            self.notes.note("a custom rule for some layers is checked between blind or buried vias as between vias through the whole board", "");
+        }
+        let mut out = clearances(&classes, least("min_clearance").unwrap_or(0.0));
         for c in classes.iter().filter(|c| c.name != "Default" && !c.nets.is_empty()).chain(default) {
             let all = c.name == "Default";
             let scope = if all { "All".to_string() } else { format!("InNetClass({})", quoted(&c.name)) };
@@ -338,6 +458,7 @@ impl Cx<'_> {
         out.extend(own.joins);
         // KiCad always checks these.
         out.extend(RuleSet::starter().rules.into_iter().filter(|r| matches!(r.kind(), RuleKind::ShortCircuit | RuleKind::UnRoutedNet | RuleKind::ModifiedPolygon | RuleKind::PolygonConnect)));
+        let out = own.clearances.into_iter().chain(settled(custom, out));
         // Our own export says some rules in the project's settings and in the rules file.
         let mut told: Vec<Rule> = vec![];
         for r in out {
@@ -369,7 +490,7 @@ impl Cx<'_> {
     }
 
     /// The rules of the `.kicad_dru` file, the one that decides first in front: it is last there.
-    fn custom_rules(&mut self, text: Option<&str>) -> Result<Vec<Rule>, String> {
+    fn custom_rules(&mut self, text: Option<&str>) -> Result<Vec<(Rule, Stands)>, String> {
         let Some(text) = text else { return Ok(vec![]) };
         let file = format!("{}.kicad_dru", self.file.trim_end_matches(".kicad_pcb"));
         let doc = Doc::parse_many(text).map_err(|e| format!("{file} is damaged: {e}; correct it under Board Setup > Custom Rules in KiCad"))?;
@@ -405,16 +526,16 @@ mod tests {
 
     #[test]
     fn a_custom_rule_is_read_whole_or_not_at_all() {
-        let copper = [("F.Cu", "Top Layer"), ("In1.Cu", "In1.Cu"), ("B.Cu", "Bottom Layer")].map(|(a, b)| (a.to_string(), b.to_string()));
+        let copper = ["F.Cu", "In1.Cu", "B.Cu"].map(|l| (l.to_string(), l.to_string()));
         let read = |t: &str| custom(&Doc::parse_many(format!("(rule r {t})")).unwrap().roots().next().unwrap().to_node(), &copper);
-        let scopes = |t: &str| read(t).unwrap().iter().map(|r| (r.kind(), r.scope1().to_string(), r.scope2().to_string())).collect::<Vec<_>>();
-        let top = "OnLayer('Top Layer') or OnMultiLayer".to_string();
-        assert_eq!(scopes("(layer \"F.Cu\") (constraint clearance (min 1mm))"), [(RuleKind::Clearance, top.clone(), top)]);
+        let scopes = |t: &str| read(t).unwrap().iter().map(|(r, _)| (r.kind(), r.scope1().to_string(), r.scope2().to_string())).collect::<Vec<_>>();
+        let on = |a: &str, b: &str| (RuleKind::Clearance, a.to_string(), b.to_string());
+        assert_eq!(scopes("(layer inner) (constraint clearance (min 1mm))"), [on("OnLayer('Mid-Layer 1')", "OnLayer('Mid-Layer 1') or OnMultiLayer"), on("OnMultiLayer", "OnMultiLayer")]);
         assert_eq!(scopes("(layer outer) (constraint track_width (min 1mm)) (condition \"A.Type == 'Track'\")")[0].1, "(IsTrack or IsArc) and (OnLayer('Top Layer') or OnLayer('Bottom Layer'))");
         assert_eq!(scopes("(constraint silk_clearance (min 0.1mm))").len(), 2);
         assert_eq!(scopes("(constraint clearance (min 1mm)) (condition \"A.Type == 'Via' || A.Type == 'Pad'\")").len(), 2);
         for no in [
-            "(constraint clearance (min 0.2))", "(constraint clearance (min 0.2mm) (max 1mm))", "(constraint clearance (opt 0.2mm))", "(constraint track_width (min x))", "(constraint disallow via)",
+            "(constraint clearance (min 0.2))", "(constraint clearance (min 0.2mm) (max 1mm))", "(constraint clearance (opt 0.2mm))", "(constraint track_width)", "(constraint track_width (min x))", "(constraint disallow via)",
             "(constraint clearance (min 1mm)) (constraint disallow via)", "(constraint track_width (min 1mm)) (condition \"B.Type == 'Via'\")", "(layer \"F.Cu\") (constraint via_diameter (min 1mm))",
             "(layer \"F.SilkS\") (constraint silk_clearance (min 1mm))", "(constraint silk_clearance (min 1mm)) (condition \"A.Type == 'Via'\")", "(severity ignore) (constraint clearance (min 1mm))",
         ] {
@@ -450,9 +571,43 @@ mod tests {
     #[test]
     fn an_ignored_check_is_off_and_its_rule_stays() {
         let mut rules = vec![rule(RuleKind::RoutingVias, "V", ("All", ""), &[("MINWIDTH", Some(0.4)), ("MINHOLEWIDTH", Some(0.2)), ("WIDTH", Some(0.6))]).unwrap(), rule(RuleKind::ComponentClearance, "C", ("All", "All"), &[("GAP", Some(0.0))]).unwrap()];
-        ignored(&mut rules, &serde_json::json!({"via_diameter": "ignore", "courtyards_overlap": "ignore", "silk_over_copper": "ignore", "clearance": "error"}));
-        assert!(rules[0].get("MINWIDTH").is_none() && rules[0].get("MINHOLEWIDTH").is_some() && rules[0].get("WIDTH").is_some());
+        ignored(&mut rules, &serde_json::json!({"via_diameter": "ignore", "drill_out_of_range": "ignore", "courtyards_overlap": "ignore", "silk_over_copper": "ignore", "clearance": "error"}));
+        assert!(rules[0].get("MINWIDTH").is_some() && rules[0].get("MINHOLEWIDTH").is_none() && rules[0].get("WIDTH").is_some());
         let off: Vec<_> = rules.iter().filter(|r| r.get("DRCCHECK") == Some("FALSE")).map(|r| r.kind()).collect();
-        assert_eq!(off, [RuleKind::ComponentClearance, RuleKind::SilkToSolderMaskClearance]);
+        assert_eq!(off, [RuleKind::ComponentClearance, RuleKind::HoleSize, RuleKind::SilkToSolderMaskClearance]);
+    }
+
+    /// As `told`, of the custom rules `text` above the clearances of a class HV (1 mm), Fine (0.1 mm) and the default.
+    fn above(text: &str) -> Vec<Rule> {
+        let copper = ["F.Cu", "In1.Cu", "B.Cu"].map(|l| (l.to_string(), l.to_string()));
+        let read = Doc::parse_many(text).unwrap().roots().flat_map(|r| custom(&r.to_node(), &copper).unwrap()).collect();
+        let mut below = clearances(&[class("Default", Some(0.2), &[]), class("Fine", Some(0.1), &["a"]), class("HV", Some(1.0), &["b"])], 0.0);
+        below.extend(rule(RuleKind::Width, "W", ("InNetClass('HV')", ""), &[("MINLIMIT", Some(0.15)), ("PREFEREDWIDTH", Some(0.6))]));
+        below.extend(rule(RuleKind::Width, "W", ("All", ""), &[("MINLIMIT", Some(0.15)), ("PREFEREDWIDTH", Some(0.2))]));
+        settled(read, below)
+    }
+
+    #[test]
+    fn a_rule_for_one_layer_takes_no_gap_from_what_goes_through_all() {
+        let through = |gap: &str| above(&format!("(rule r (layer inner) (constraint clearance (min {gap})))")).iter().filter(|r| r.name() == "r" && !r.scope1().contains("Mid"))
+            .map(|r| (r.scope1().to_string(), r.scope2().to_string())).collect::<Vec<_>>();
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(through("0.05mm"), []);
+        let fine = "OnMultiLayer and InNetClass('Fine')";
+        assert_eq!(through("0.15mm"), [pair(fine, fine)]);
+        assert_eq!(through("0.5mm"), [pair(fine, fine), pair("OnMultiLayer", "OnMultiLayer")]);
+        assert_eq!(through("2mm"), [pair("OnMultiLayer", "OnMultiLayer")]);
+    }
+
+    #[test]
+    fn a_custom_rule_keeps_the_limits_it_does_not_give() {
+        let widths = |t: &str| above(&format!("(rule r (constraint track_width {t}))")).iter().filter(|r| r.name() == "r").map(|r| {
+            let at = |k: &str| r.length(k).map(|l| l.0);
+            (r.scope1().to_string(), at("MINLIMIT"), at("PREFEREDWIDTH"), at("MAXLIMIT"))
+        }).collect::<Vec<_>>();
+        let hv = || "InNetClass('HV')".to_string();
+        assert_eq!(widths("(max 0.5mm)"), [(hv(), Some(150_000), Some(500_000), Some(500_000)), ("All".into(), Some(150_000), Some(200_000), Some(500_000))]);
+        assert_eq!(widths("(opt 0.3mm)"), [("All".into(), Some(150_000), Some(300_000), None)]);
+        assert_eq!(widths("(min 0.1mm) (opt 0.3mm)"), [("All".into(), Some(100_000), Some(300_000), None)]);
     }
 }

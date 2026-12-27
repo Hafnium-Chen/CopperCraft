@@ -493,3 +493,69 @@ fn pads_and_settings_become_rules() {
     let join = board.rules.iter().find(|r| r.name() == "PadConnect_1").unwrap();
     assert_eq!((join.get("CONNECTSTYLE"), join.get("OVERPOUR")), (Some("Direct"), Some("TRUE")));
 }
+
+/// A board of four copper layers, the second one renamed, with `items`, its settings and its custom rules.
+fn made(name: &str, items: &str, rules: &str, severities: &str, custom: &str) -> Board {
+    let dir = temp_dir(name);
+    let file = dir.join("b.kicad_pcb");
+    let head = HEAD.replace("(2 \"B.Cu\" signal)", "(4 \"In1.Cu\" signal \"Power\") (6 \"In2.Cu\" signal) (2 \"B.Cu\" signal)").replace("(0 \"F.Cu\" signal)", "(0 \"F.Cu\" signal \"Parts\")");
+    std::fs::write(&file, format!("{head}(gr_rect (start -20 -20) (end 60 60) (stroke (width 0.1) (type solid)) (fill no) (layer \"Edge.Cuts\") (uuid \"00000000-0000-4000-8000-0000000000ff\"))\n{items})\n")).unwrap();
+    let settings = format!(r#"{{"board": {{"design_settings": {{"rules": {{{rules}}}, "rule_severities": {{{severities}}}}}}}, "net_settings": {{"classes": [{{"name": "Default", "clearance": 0.2, "track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3}}]}}}}"#);
+    std::fs::write(dir.join("b.kicad_pro"), settings).unwrap();
+    std::fs::write(dir.join("b.kicad_dru"), format!("(version 1) {custom}")).unwrap();
+    let board = (*import_project(&file).unwrap().project.boards[0]).clone();
+    std::fs::remove_dir_all(&dir).ok();
+    board
+}
+
+fn track(layer: &str, y: f64, width: f64, net: &str) -> String {
+    format!("(segment (start 0 {y}) (end 5 {y}) (width {width}) (layer \"{layer}\") (net \"{net}\"))")
+}
+
+fn via(x: f64, size: f64, net: &str) -> String {
+    format!("(via (at {x} 20) (size {size}) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net \"{net}\"))")
+}
+
+fn found(b: &Board, kind: coppercraft_drc::Kind) -> usize {
+    coppercraft_drc::check(b).iter().filter(|v| v.kind == kind).count()
+}
+
+/// Vias 0.1 mm apart, and tracks 0.3 mm apart on an inner layer and on the top one.
+#[test]
+fn a_custom_rule_holds_on_its_layers_only() {
+    use coppercraft_drc::Kind::Clearance;
+    let items = [via(0.0, 0.6, "A"), via(0.7, 0.6, "B"), track("In1.Cu", 0.0, 0.2, "A"), track("In1.Cu", 0.5, 0.2, "B"), track("F.Cu", 0.0, 0.2, "A"), track("F.Cu", 0.5, 0.2, "B")].concat();
+    let count = |custom: &str| found(&made("layers", &items, "", "", custom), Clearance);
+    assert_eq!(count(""), 1);
+    for layer in ["inner", "outer", "\"F.Cu\"", "\"In1.Cu\"", "\"Power\""] {
+        let rule = |gap: &str| count(&format!("(rule r (layer {layer}) (constraint clearance (min {gap})))"));
+        assert_eq!((rule("0.05mm"), rule("0.5mm")), (1, 2), "{layer}");
+    }
+    assert_eq!(count("(rule r (constraint clearance (min 0.05mm)))"), 0);
+}
+
+#[test]
+fn a_custom_rule_with_no_least_size_keeps_the_boards() {
+    use coppercraft_drc::Kind;
+    let items = [track("F.Cu", 0.0, 0.1, "A"), track("F.Cu", 5.0, 0.6, "A"), via(0.0, 0.4, "A")].concat();
+    let board = |severities: &str| made("limits", &items, r#""min_track_width": 0.15, "min_via_diameter": 0.5, "min_through_hole_diameter": 0.35"#, severities,
+        "(rule w (constraint track_width (max 0.5mm))) (rule v (constraint via_diameter (max 2mm))) (rule h (constraint hole_size (max 2mm)))");
+    let b = board("");
+    assert_eq!((found(&b, Kind::Width), found(&b, Kind::ViaSize), found(&b, Kind::Hole)), (2, 2, 1));
+    // KiCad 10 checks the diameter of vias also where that is set to Ignore.
+    assert_eq!(found(&board(r#""via_diameter": "ignore""#), Kind::ViaSize), 2);
+}
+
+/// Two pads of the name 1, of which one has a clearance, and a pad that asks a solid zone for a relief.
+#[test]
+fn pads_keep_their_clearance_and_the_reliefs_of_a_solid_zone() {
+    let pad = |name: &str, x: f64, more: &str, n: u32| format!("(pad \"{name}\" smd rect (at {x} 0) (size 1 1) (layers \"F.Cu\" \"F.Mask\") (net \"N\") {more} (uuid \"00000000-0000-4000-8000-00000000000{n}\"))");
+    let part = format!("(footprint \"X\" (layer \"F.Cu\") (uuid \"00000000-0000-4000-8000-000000000009\") (at 10 10) (property \"Reference\" \"U1\" (at 0 0 0) (layer \"F.SilkS\") (uuid \"00000000-0000-4000-8000-000000000008\")) {}{}{})",
+        pad("1", 0.0, "(clearance 0.7)", 1), pad("1", 3.0, "", 2), pad("2", 6.0, "(zone_connect 1)", 3));
+    let zone = "(zone (net \"N\") (layer \"F.Cu\") (uuid \"00000000-0000-4000-8000-000000000007\") (connect_pads yes (clearance 0.2)) (min_thickness 0.25) (fill yes (thermal_gap 0.6) (thermal_bridge_width 0.5)) (polygon (pts (xy 0 0) (xy 30 0) (xy 30 30) (xy 0 30))))";
+    let b = made("reliefs", &format!("{part}{zone}"), "", "", "");
+    assert_eq!(b.pad_classes.iter().find(|c| c.name == "PadClearance_0.7mm").map(|c| c.pads.join(" ")), Some("U1-1".into()));
+    let join = b.rules.iter().find(|r| r.name() == "PadConnect_1").unwrap();
+    let size = |k: &str| join.length(k).map(|l| l.0);
+    assert_eq!((join.get("CONNECTSTYLE"), size("AIRGAPWIDTH"), size("RELIEFCONDUCTORWIDTH")), (Some("Relief"), Some(600_000), Some(500_000)));
+}

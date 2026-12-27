@@ -35,7 +35,7 @@ pub(super) struct Cx<'a> {
     pub file: &'a str,
     pub project: &'a mut Project,
     pub warnings: &'a mut Vec<String>,
-    /// The copper layers, top to bottom, by KiCad's names and by ours.
+    /// The copper layers, top to bottom, by KiCad's names and by ours, which the user may have given.
     pub copper: Vec<String>,
     pub shown: Vec<String>,
     pub flip: Flip,
