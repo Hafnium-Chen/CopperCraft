@@ -16,7 +16,7 @@ printf '%s' "$key" >"$work/key"
 umask 022
 
 shopt -s nullglob
-macs=("$dist"/*-macos-universal.zip)
+macs=("$dist"/*-macos-{universal,arm64}.zip)
 if [ "${#macs[@]}" != 1 ]; then
   echo "$dist must hold one Mac archive, whose app says which key and build this is" >&2
   exit 1
