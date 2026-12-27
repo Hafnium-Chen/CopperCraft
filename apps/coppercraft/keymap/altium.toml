@@ -182,6 +182,11 @@ keys = "Shift+R"
 command = "pcb.route.cycle_conflict_mode"
 context = "pcb"
 
+[[bind]]
+keys = "Shift+D"
+command = "pcb.route.replace_old"
+context = "pcb"
+
 # While routing: pick the track width, or the via size, from a list.
 [[bind]]
 keys = "Shift+W"

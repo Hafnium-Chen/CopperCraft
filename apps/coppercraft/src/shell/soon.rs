@@ -460,6 +460,7 @@ pub const BUILT: &[&str] = &[
     "edit.cycle_corner_mode",
     "view.grids.toggle_electrical_grid",
     "pcb.route.cycle_conflict_mode",
+    "pcb.route.replace_old",
     "pcb.route.choose_width",
     "pcb.route.choose_via_size",
     "pcb.route.arc_smaller",

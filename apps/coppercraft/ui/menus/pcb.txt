@@ -489,6 +489,7 @@ Route
     Fan Out Differential Pair                   pcb.route.fanout.fan_out_differential_pair
   Interactive Routing Settings...               pcb.route.interactive_routing_settings
   Cycle Conflict Mode                           pcb.route.cycle_conflict_mode
+  Replace Old Routes                            pcb.route.replace_old
   Choose Width                                  pcb.route.choose_width
   Choose Via Size                               pcb.route.choose_via_size
   Unroute
