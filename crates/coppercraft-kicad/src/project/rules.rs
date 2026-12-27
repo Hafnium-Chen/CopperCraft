@@ -596,9 +596,8 @@ impl Cx<'_> {
         let file = self.rules_file();
         let doc = Doc::parse_many(text).map_err(|e| format!("{file} is damaged: {e}; correct it under Board Setup > Custom Rules in KiCad"))?;
         let roots: Vec<Node> = doc.roots().map(|r| r.to_node()).collect();
-        if let Some(bad) = roots.iter().find(|r| !matches!(r.head(), Some("version" | "rule"))) {
-            let what = bad.head().unwrap_or("a bare word");
-            return Err(format!("{file} is not a KiCad custom rules file: it has {what} where a rule is expected; open and save it in KiCad under Board Setup > Custom Rules"));
+        for odd in roots.iter().filter(|r| !matches!(r.head(), Some("version" | "rule"))) {
+            self.notes.fab(&format!("{file} has a word where a rule is expected, which is not read here; the rules beside it are used, so check it under Board Setup > Custom Rules in KiCad"), odd.head().unwrap_or("a bare word"));
         }
         if let Some(v) = roots.iter().find(|r| r.head() == Some("version"))
             && v.arg(0).is_none_or(|s| s.parse::<i64>().is_err())
