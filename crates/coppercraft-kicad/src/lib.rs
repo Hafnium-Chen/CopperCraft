@@ -138,9 +138,58 @@ fn board_rules(project: &Project, dir: &Path, stems: &[String], names: &HashMap<
 pub fn kicad_net_names(project: &Project) -> HashMap<String, String> {
     let project = &*coppercraft_connect::spelling::one_way(project);
     let project = &*coppercraft_connect::top::under(project);
-    let design = coppercraft_connect::channels::expand(project);
-    let nets = coppercraft_connect::netlist_of(&design);
-    labels::kicad_names(&design, &nets)
+    Sheets::draw(project, "project", "project", &HashMap::new()).names
+}
+
+/// The sheets of a project as they are written.
+struct Sheets<'a> {
+    plan: sch::Plan<'a>,
+    /// Each file's name and text.
+    files: Vec<(String, String)>,
+    symlib: symbols::SymLib,
+    /// Where each part is in the hierarchy, by its unique id and by its designator.
+    paths: HashMap<String, String>,
+    refs: HashMap<String, String>,
+    /// KiCad's name for each net it calls something else.
+    names: HashMap<String, String>,
+}
+
+impl<'a> Sheets<'a> {
+    fn draw(project: &'a Project, name: &str, nick: &str, fp_names: &HashMap<String, String>) -> Sheets<'a> {
+        let plan = sch::plan(project, name);
+        let nets = coppercraft_connect::netlist_of(&plan.design);
+        let entangled = labels::entangled(&plan.design, &nets);
+        let plain = labels::plain_names(&plan.design, &entangled);
+        let mut names = labels::kicad_names(&plan.design, &nets);
+        let mut symlib = symbols::SymLib::default();
+        let mut pwr = 0u32;
+        let (mut paths, mut refs): (HashMap<String, String>, HashMap<String, String>) = Default::default();
+        let mut files: Vec<(String, String)> = vec![];
+        let mut ctx = sch::Ctx {
+            project,
+            name,
+            nick,
+            fp_nick: nick,
+            symlib: &mut symlib,
+            fp_names,
+            plan: &plan,
+            pwr_count: &mut pwr,
+            paths: &mut paths,
+            refs: &mut refs,
+            entangled: &entangled,
+            plain: &plain,
+        };
+        if plan.root_sheet.is_none() {
+            files.push((plan.root_file.clone(), sch::render_root(&mut ctx).text));
+        }
+        for si in 0..project.sheets.len() {
+            files.push((plan.sheets[si].file.clone(), sch::render_sheet(&mut ctx, si).text));
+        }
+        if nets.nets.iter().any(|n| entangled.contains_key(&n.name)) && let Ok(written) = project::schematic::nets_of(&files, &plan.root_file) {
+            labels::as_written(&mut names, &nets, &entangled, &written);
+        }
+        Sheets { plan, files, symlib, paths, refs, names }
+    }
 }
 
 /// Write `project` into `dir` (created if needed) as `<name>.kicad_pro` and friends.
@@ -186,38 +235,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     }
 
     // Schematics.
-    let plan = sch::plan(project, name);
-    let nets = coppercraft_connect::netlist_of(&plan.design);
-    let entangled = labels::entangled(&plan.design, &nets);
-    let plain = labels::plain_names(&plan.design, &entangled);
-    let kicad_names = labels::kicad_names(&plan.design, &nets);
-    let mut symlib = symbols::SymLib::default();
-    let mut pwr = 0u32;
-    let (mut paths, mut refs): (HashMap<String, String>, HashMap<String, String>) = Default::default();
-    let mut outputs: Vec<(String, String)> = vec![];
-    {
-        let mut ctx = sch::Ctx {
-            project,
-            name,
-            nick: &nick,
-            fp_nick: &fp_nick,
-            symlib: &mut symlib,
-            fp_names: &fp_by_name,
-            plan: &plan,
-            pwr_count: &mut pwr,
-            paths: &mut paths,
-            refs: &mut refs,
-            entangled: &entangled,
-            plain: &plain,
-        };
-        if plan.root_sheet.is_none() {
-            outputs.push((plan.root_file.clone(), sch::render_root(&mut ctx).text));
-        }
-        for si in 0..project.sheets.len() {
-            let r = sch::render_sheet(&mut ctx, si);
-            outputs.push((plan.sheets[si].file.clone(), r.text));
-        }
-    }
+    let Sheets { plan, files: outputs, symlib, paths, refs, names: kicad_names } = Sheets::draw(project, name, &nick, &fp_by_name);
     for (file, text) in outputs {
         let p = dir.join(&file);
         write(&p, &text)?;

@@ -209,7 +209,7 @@ fn sheet_paths(design: &Design) -> Vec<Vec<String>> {
 
 /// KiCad's name for each net of `nets` that differs from ours: a net named only by plain labels
 /// takes the path of its sheet (`/SDA`, `/Power/SDA`); a global label or an entangled net keeps our
-/// name.
+/// name, until [`as_written`] finds KiCad's.
 pub fn kicad_names(design: &Design, nets: &Netlist) -> HashMap<String, String> {
     let project = &*design.project;
     let entangled = entangled(design, nets);
@@ -256,6 +256,30 @@ pub fn kicad_names(design: &Design, nets: &Netlist) -> HashMap<String, String> {
         }
     }
     out
+}
+
+/// `names` with KiCad's name for each entangled net, which it picks by its own rules, as `written`,
+/// the netlist of the sheets we wrote, has it at the net's pins. A net KiCad has in pieces, or as one
+/// with another of ours, stays as it was.
+pub fn as_written(names: &mut HashMap<String, String>, nets: &Netlist, entangled: &HashMap<String, bool>, written: &Netlist) {
+    let at: HashMap<&PinRef, &str> = written.nets.iter().flat_map(|n| n.pins.iter().map(|p| (p, n.name.as_str()))).collect();
+    let mut found: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for net in &nets.nets {
+        for name in net.pins.iter().filter_map(|p| at.get(p)) {
+            found.entry(name).or_default().insert(&net.name);
+        }
+    }
+    let mut theirs: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (name, ours) in &found {
+        if let (1, Some(net)) = (ours.len(), ours.first()) {
+            theirs.entry(net).or_default().push(name);
+        }
+    }
+    for (net, name) in theirs {
+        if let ([name], true) = (&name[..], entangled.contains_key(net)) {
+            if *name == net { names.remove(net) } else { names.insert(net.into(), (*name).into()) };
+        }
+    }
 }
 
 /// The way from `a` to `b`, to the nearest quarter turn.
