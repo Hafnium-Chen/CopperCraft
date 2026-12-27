@@ -227,6 +227,11 @@ impl Run {
         self.line.windows(2).map(|w| distance_to_segment(p, w[0], w[1])).fold(f64::MAX, f64::min)
     }
 
+    /// No longer than it is wide: what ends at one end of it also touches the other.
+    fn is_short(&self) -> bool {
+        self.line.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>() <= self.width as f64
+    }
+
     /// `p`, the end of a track `width` wide, lands on this one away from its own ends.
     fn joined_at(&self, p: Point, width: Coord) -> bool {
         let reach = (self.width + width) as f64 / 2.0;
@@ -320,14 +325,23 @@ fn part_way(world: &World, net: pcb::NetId, g: &mut Graph) -> Vec<Vec<usize>> {
             least.entry(n).and_modify(|w| *w = r.width.min(*w)).or_insert(r.width);
         }
     }
+    // A short piece in a run without branches, as in a rounded bump, joins the tracks at its two
+    // ends: where they also touch each other is no branch.
+    let mut met: HashMap<usize, usize> = HashMap::new();
+    for n in g.edges.iter().flat_map(|e| e.1) {
+        *met.entry(n).or_default() += 1;
+    }
+    let plain = |n: usize| matches!(g.nodes[n], Node::Free(..)) && met[&n] == 2;
+    let short: HashSet<[usize; 2]> = runs.iter().zip(&g.edges).filter(|(r, e)| r.is_short() && e.1.into_iter().all(plain)).flat_map(|(_, &(_, [a, z], _))| [[a, z], [z, a]]).collect();
     let mut mids = vec![vec![]; runs.len()];
     for (e, run) in runs.iter().enumerate() {
+        let own = g.edges[e].1;
         for &other in g.close[e].iter().filter(|&&o| runs[o].layer == run.layer) {
             let r = &runs[other];
             for (p, n) in [(r.line[0], g.edges[other].1[0]), (r.line[r.line.len() - 1], g.edges[other].1[1])] {
                 // Most are nowhere near, and a box is quicker to ask than a line.
                 // An end in a pad or via does not make this run touch that: it is asked for itself below.
-                if run.bbox.inflate(r.width / 2 + 1).contains(p) && run.joined_at(p, r.width) && least.get(&n).is_some_and(|w| run.distance(p) <= (run.width + w) as f64 / 2.0) {
+                if run.bbox.inflate(r.width / 2 + 1).contains(p) && run.joined_at(p, r.width) && least.get(&n).is_some_and(|w| run.distance(p) <= (run.width + w) as f64 / 2.0) && !own.iter().any(|&m| short.contains(&[m, n])) {
                     mids[e].push(n);
                 }
             }

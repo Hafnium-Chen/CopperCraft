@@ -457,6 +457,31 @@ mod tests {
     }
 
     #[test]
+    fn a_new_route_replaces_all_of_a_length_tuned_one() {
+        let mut tried = 0;
+        for (style, corners) in ["accordion", "sawtooth", "trombone"].iter().flat_map(|s| ["rounded", "45", "square"].map(|c| (s, c))) {
+            // One U has less room to add length than many bumps.
+            let step = if *style == "trombone" { 150_000 } else { 450_000 };
+            for (width, target) in ["0.1mm", "0.2mm", "0.3mm"].iter().flat_map(|w| (0..7).map(move |k| (w, 30_700_000 + k * step))) {
+                let case = format!("{style} {corners} {width} {target}");
+                let mut s = crate::session();
+                s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+                s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+                pad(&mut s, "J", [10000, 20000]);
+                pad(&mut s, "R", [40000, 20000]);
+                s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [um([10000, 20000]), um([40000, 20000])], "width": width, "net": "N"})).unwrap();
+                s.run("pcb.route.tune_length", json!({"net": "N", "target": target, "style": style, "corners": corners})).unwrap_or_else(|e| panic!("{case}: {e}"));
+                let r = route(&mut s, &[[10000, 20000], [15000, 35000], [35000, 35000], [40000, 20000]]);
+                let left: Vec<u64> = s.project.boards[0].items.iter().filter(|i| !matches!(i.kind, pcb::Kind::Pad(_))).map(|i| i.id.0).collect();
+                assert_eq!(json!(left), r["ids"], "{case}: {r}");
+                assert_eq!(unrouted(&mut s), 0, "{case}");
+                tried += 1;
+            }
+        }
+        assert_eq!(tried, 189);
+    }
+
+    #[test]
     fn a_third_route_replaces_both_that_were_left_side_by_side() {
         let mut s = board(&HIGH);
         line(&mut s, 0, &LOW);
