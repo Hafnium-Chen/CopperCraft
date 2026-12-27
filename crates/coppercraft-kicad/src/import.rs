@@ -452,26 +452,36 @@ fn rule_area(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<
     items.push(ids.item(Kind::Region { layer, polygon: Polygon { outline, holes: vec![] }, kind }));
 }
 
+/// One `(model ...)` of a footprint, or why it cannot be shown.
+pub(crate) fn model_or_why(c: &Node) -> Result<Option<(String, ModelPlacement)>, (String, &'static str)> {
+    let Some(path) = c.arg(0).filter(|p| !p.is_empty()).map(str::to_string) else { return Ok(None) };
+    let xyz = |name: &str, none: f64| c.find(name).and_then(|n| n.find("xyz")).map_or([none; 3], |n| [0, 1, 2].map(|i| num(n, i)));
+    let scale = xyz("scale", 1.0);
+    if pin_hidden(c) {
+        return Err((path, "it is hidden in KiCad"));
+    }
+    if path.starts_with("kicad-embed:") {
+        return Err((path, "it is embedded in the KiCad file, which is not read yet; export it from Embedded Files in KiCad and attach it with part.model.set"));
+    }
+    if scale.contains(&0.0) {
+        return Err((path, "its scale is 0"));
+    }
+    // `offset` is in mm; the `at` of older files is in inches.
+    let at = if c.find("offset").is_some() { xyz("offset", 0.0) } else { xyz("at", 0.0).map(|v| v * 25.4) };
+    // 0 minus the angle, so no angle is 0 and not -0.
+    Ok(Some((path, ModelPlacement { offset: pt(mm(at[0]), mm(at[1])), angle: 0.0, rotation: xyz("rotate", 0.0).map(|v| 0.0 - v), dz: mm(at[2]), scale })))
+}
+
 /// One `(model ...)` of a footprint: its file, and where KiCad puts it: sized, then turned
 /// clockwise about X, Y and Z, then moved. None, with a warning, for one that cannot be shown.
 pub(crate) fn model(c: &Node, footprint: &str, warnings: &mut Vec<String>) -> Option<(String, ModelPlacement)> {
-    let path = c.arg(0).filter(|p| !p.is_empty())?.to_string();
-    let xyz = |name: &str, none: f64| c.find(name).and_then(|n| n.find("xyz")).map_or([none; 3], |n| [0, 1, 2].map(|i| num(n, i)));
-    let scale = xyz("scale", 1.0);
-    let why = if pin_hidden(c) {
-        "it is hidden in KiCad"
-    } else if path.starts_with("kicad-embed:") {
-        "it is embedded in the KiCad file, which is not read yet; export it from Embedded Files in KiCad and attach it with part.model.set"
-    } else if scale.contains(&0.0) {
-        "its scale is 0"
-    } else {
-        // `offset` is in mm; the `at` of older files is in inches.
-        let at = if c.find("offset").is_some() { xyz("offset", 0.0) } else { xyz("at", 0.0).map(|v| v * 25.4) };
-        // 0 minus the angle, so no angle is 0 and not -0.
-        return Some((path, ModelPlacement { offset: pt(mm(at[0]), mm(at[1])), angle: 0.0, rotation: xyz("rotate", 0.0).map(|v| 0.0 - v), dz: mm(at[2]), scale }));
-    };
-    warnings.push(format!("3D model {path} of footprint {footprint} was left out: {why}"));
-    None
+    match model_or_why(c) {
+        Ok(model) => model,
+        Err((path, why)) => {
+            warnings.push(format!("3D model {path} of footprint {footprint} was left out: {why}"));
+            None
+        }
+    }
 }
 
 /// Put `models` on a footprint: the first is the part's own model (returned), and each further

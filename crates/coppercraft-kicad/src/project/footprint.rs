@@ -8,7 +8,7 @@ use super::outline::ring;
 use super::pad::margins;
 use super::text::hidden;
 use super::unused::point;
-use crate::import::{child_text, model, num};
+use crate::import::{child_text, model_or_why, num};
 use crate::sexpr::Node;
 use coppercraft_model::geom::{BoardPlacement, Polygon};
 use coppercraft_model::pcb::{Body, COMPONENT_KIND, Component, Edge, Footprint, Item, Kind, Layer, RegionKind};
@@ -142,13 +142,18 @@ impl Cx<'_> {
     }
 
     fn bodies(&mut self, models: Vec<(&Node, String)>) -> Vec<Body> {
-        let mut said = vec![];
         let mut out = vec![];
-        for (m, who) in models {
-            let Some((file, place)) = model(m, &who, &mut said) else { continue };
-            out.push(Body { file, ..Body::for_model(vec![], Some(place)) });
+        for (m, _) in models {
+            match model_or_why(m) {
+                Ok(Some((file, place))) => out.push(Body { file, ..Body::for_model(vec![], Some(place)) }),
+                Ok(None) => {}
+                Err((file, why)) => {
+                    let name = file.rsplit(['/', '\\', ':']).next().unwrap_or_default();
+                    let why = why.replace("it is ", "they are ").replace("its ", "their ");
+                    self.notes.note(&format!("3D models were left out, as {why}"), name);
+                }
+            }
         }
-        self.warnings.extend(said);
         out
     }
 }

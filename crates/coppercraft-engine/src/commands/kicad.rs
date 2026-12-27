@@ -4,7 +4,7 @@ use crate::{Command, Error, params};
 use super::contribute::clean::stock_model;
 use serde::Deserialize;
 use serde_json::json;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 pub fn all() -> Vec<&'static Command> {
     vec![&PROJECT_IMPORT_KICAD, &EXPORT_KICAD]
@@ -12,10 +12,36 @@ pub fn all() -> Vec<&'static Command> {
 
 /// Where to read the 3D model that a board in `dir` names. One relative to the project that leads out
 /// of its folder stays relative, which is not read.
-fn model_file(dir: &Path, file: &str) -> String {
+fn model_file(dir: &Path, file: &str, env: &dyn Fn(&str) -> Option<PathBuf>) -> String {
     let own = file.strip_prefix("${KIPRJMOD}").map(|r| r.trim_start_matches(['/', '\\']));
-    if own.is_none() && (file.starts_with("${") || Path::new(file).is_absolute()) {
+    if own.is_none() && file.starts_with("${") {
+        if let Some((name, rest)) = file.strip_prefix("${").and_then(|p| p.split_once('}')) {
+            if name != "KIPRJMOD" && !stock_model(file) {
+                if let Some(folder) = env(name).filter(|f| f.is_dir()) {
+                    let rest = rest.trim_start_matches(['/', '\\']).replace('\\', "/");
+                    let inside = Path::new(&rest).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+                    if inside {
+                        return folder.join(rest).to_string_lossy().into_owned();
+                    }
+                }
+            }
+        }
         return file.into();
+    }
+    // A full path from Windows is not one on the other systems.
+    if own.is_none() && (Path::new(file).is_absolute() || file.as_bytes().get(1) == Some(&b':')) {
+        if Path::new(file).exists() {
+            return file.into();
+        }
+        let name = file.rsplit(['/', '\\', ':']).next().unwrap_or_default();
+        let mut found = std::iter::once(dir.to_path_buf())
+            .chain(["3d", "3dmodels", "models", "packages3D", "libs"].map(|d| dir.join(d)))
+            .map(|d| d.join(name))
+            .filter(|p| p.is_file());
+        return match (found.next(), found.next()) {
+            (Some(p), None) => p.to_string_lossy().into_owned(),
+            _ => file.into(),
+        };
     }
     let rest = own.unwrap_or(file).replace('\\', "/");
     let inside = Path::new(&rest).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
@@ -32,15 +58,22 @@ cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Repl
         // KiCad's own models are found by their variable; the others go with the design. One that is
         // not there keeps its file name alone, as its folder tells of the computer it was on.
         let dir = std::mem::take(&mut imp.dir);
-        let missing = super::part_3d::embed_named(&mut imp.project, |file| (!stock_model(file)).then(|| model_file(&dir, file)));
+        fn name(file: &str) -> &str {
+            file.rsplit(['/', '\\', ':']).next().unwrap_or_default()
+        }
+        let env = |var: &str| std::env::var_os(var).map(PathBuf::from);
+        let missing = super::part_3d::embed_named(&mut imp.project, |file| (!stock_model(file)).then(|| model_file(&dir, file, &env)));
         for body in imp.project.boards.iter_mut().flat_map(|b| &mut b.components).flat_map(|c| &mut c.footprint.bodies) {
             if !stock_model(&body.file) {
-                body.file = body.file.rsplit(['/', '\\', ':']).next().unwrap_or_default().to_string();
+                body.file = name(&body.file).to_string();
             }
         }
         if !missing.is_empty() {
-            let more = if missing.len() > 5 { ", ..." } else { "" };
-            imp.warnings.push(format!("{} 3D models could not be read as STEP files, so 3D shows those parts without them: {}{more}", missing.len(), missing[..missing.len().min(5)].join(", ")));
+            let mut names: Vec<&str> = missing.iter().map(|f| name(f)).collect();
+            names.sort_unstable();
+            names.dedup();
+            let more = if names.len() > 5 { ", ..." } else { "" };
+            imp.warnings.push(format!("{} 3D models could not be read as STEP files, so 3D shows those parts without them: {}{more}", missing.len(), names[..names.len().min(5)].join(", ")));
         }
         Ok(super::imported::show(s, imp.project, &imp.warnings, &imp.info))
     });
@@ -255,5 +288,110 @@ mod tests {
         again.run("project.open", json!({"path": s.path})).unwrap();
         assert!(again.project.boards == s.project.boards && again.project.sheets == s.project.sheets);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    fn model_tag(file: &str, extra: &str) -> String {
+        format!("(model \"{file}\" {extra} (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))")
+    }
+
+    fn board_with_models(models: &[String]) -> String {
+        let parts: String = models.iter().enumerate().map(|(i, m)| format!(
+            "(footprint \"L:P{i}\" (layer \"F.Cu\") (uuid \"u{i}\") (at {} 10) (property \"Reference\" \"R{}\" (at 0 0) (layer \"F.SilkS\") (uuid \"v{i}\")) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"p{i}\")) {m})",
+            10 * (i + 1), i + 1
+        )).collect();
+        format!("(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user)) {parts})")
+    }
+
+    #[test]
+    fn model_file_expands_variables_and_finds_files_in_the_project() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-model-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(dir.join("3d")).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let env = |name: &str| (name == "MY_MODELS").then(|| elsewhere.clone());
+        assert_eq!(std::path::PathBuf::from(super::model_file(&dir, "${MY_MODELS}/a.step", &env)), elsewhere.join("a.step"));
+        assert_eq!(super::model_file(&dir, "${MY_MODELS}/../a.step", &env), "${MY_MODELS}/../a.step");
+        assert_eq!(super::model_file(&dir, "${OTHER}/a.step", &env), "${OTHER}/a.step");
+        assert_eq!(super::model_file(&dir, "${KICAD8_3DMODEL_DIR}/R.3dshapes/R.step", &env), "${KICAD8_3DMODEL_DIR}/R.3dshapes/R.step");
+        let inside = dir.join("elsewhere/a.step").to_string_lossy().into_owned();
+        std::fs::write(dir.join("elsewhere/a.step"), "x").unwrap();
+        assert_eq!(super::model_file(&dir, &inside, &env), inside);
+        std::fs::write(dir.join("file.step"), "x").unwrap();
+        let not_folder = |name: &str| (name == "A_FILE").then(|| dir.join("file.step"));
+        assert_eq!(super::model_file(&dir, "${A_FILE}/a.step", &not_folder), "${A_FILE}/a.step");
+        std::fs::write(dir.join("3d/found.step"), "x").unwrap();
+        let gone = dir.join("missing/found.step").to_string_lossy().into_owned();
+        assert_eq!(std::path::PathBuf::from(super::model_file(&dir, &gone, &env)), dir.join("3d/found.step"));
+        assert_eq!(std::path::PathBuf::from(super::model_file(&dir, "C:\\Users\\me\\found.step", &env)), dir.join("3d/found.step"));
+        std::fs::write(dir.join("found.step"), "x").unwrap();
+        assert_eq!(super::model_file(&dir, &gone, &env), gone);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn hidden_and_embedded_models_are_said_once_by_reason() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-hidden-models-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let board = board_with_models(&[
+            model_tag("one.step", "(hide yes)"),
+            model_tag("two.step", "(hide yes)"),
+            model_tag("kicad-embed://in.step", ""),
+        ]);
+        std::fs::write(dir.join("Demo.kicad_pcb"), board).unwrap();
+        std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
+        let mut s = crate::session();
+        let r = s.run("project.import_kicad", json!({"path": dir})).unwrap();
+        let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+        let why: Vec<&str> = said.iter().copied().filter(|w| w.contains("3D models were left out")).collect();
+        assert_eq!(why.len(), 2, "{why:?}");
+        let hidden = why.iter().copied().find(|w| w.contains("hidden")).unwrap();
+        assert!(hidden.contains("they are hidden in KiCad") && hidden.contains("one.step") && hidden.contains("two.step"), "{hidden}");
+        let embedded = why.iter().copied().find(|w| w.contains("embedded")).unwrap();
+        assert!(embedded.contains("they are embedded in the KiCad file") && embedded.contains("in.step"), "{embedded}");
+        assert!(!said.iter().any(|w| w.contains("could not be read as STEP")), "{said:?}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn models_outside_the_folder_stay_out_and_absolute_ones_are_found() {
+        let top = std::env::temp_dir().join(format!("coppercraft-kicad-model-search-{}", std::process::id()));
+        let dir = top.join("board");
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::create_dir_all(dir.join("3d")).unwrap();
+        let step = "ISO-10303-21;\nEND-ISO-10303-21;\n";
+        for f in ["board/lib/inside.step", "board/3d/found.step", "outside.step"] {
+            std::fs::write(top.join(f), step).unwrap();
+        }
+        let quoted = |p: &std::path::Path| p.to_string_lossy().replace('\\', "\\\\");
+        let inside = quoted(&dir.join("lib/inside.step"));
+        let gone = quoted(&top.join("nowhere/found.step"));
+        let abs_outside = quoted(&top.join("nowhere/outside.step"));
+        let board = board_with_models(&[
+            model_tag(&inside, ""),
+            model_tag(&gone, ""),
+            model_tag("../outside.step", ""),
+            model_tag(&abs_outside, ""),
+            model_tag(&quoted(&top.join("nowhere/zeta.step")), ""),
+            model_tag(&quoted(&top.join("nowhere/alpha.step")), ""),
+        ]);
+        std::fs::write(dir.join("Demo.kicad_pcb"), board).unwrap();
+        std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
+        let mut s = crate::session();
+        let r = s.run("project.import_kicad", json!({"path": dir})).unwrap();
+        for r in ["R1", "R2"] {
+            let b = s.project.boards[0].components.iter().find(|c| c.designator == r).unwrap().footprint.bodies.first().unwrap();
+            assert!(b.model.is_some() && b.file.is_empty(), "{r}");
+        }
+        let b = s.project.boards[0].components.iter().find(|c| c.designator == "R3").unwrap().footprint.bodies.first().unwrap();
+        assert!(b.model.is_none() && b.file == "outside.step");
+        assert_eq!(s.project.models.len(), 2);
+        let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+        let missing: Vec<&str> = said.iter().copied().filter(|w| w.contains("could not be read as STEP")).collect();
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert!(missing[0].starts_with("Demo.kicad_pcb: 4 3D models") && missing[0].ends_with(": alpha.step, outside.step, zeta.step"), "{}", missing[0]);
+        std::fs::remove_dir_all(top).ok();
     }
 }
