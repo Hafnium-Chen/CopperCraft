@@ -165,6 +165,38 @@ fn a_via_can_be_covered_or_opened_in_properties() {
 }
 
 #[test]
+fn protection_list_offers_none_and_every_ipc_4761_type() {
+    let list = super::board::PROTECTION;
+    assert_eq!(list[0], ("None", "null"));
+    assert_eq!(list.len(), pcb::ViaProtection::ALL.len() + 1);
+    for (n, p) in pcb::ViaProtection::ALL.into_iter().enumerate() {
+        let (name, text) = list[n + 1];
+        let words = p.words().to_ascii_lowercase();
+        assert!(name.contains(p.code()) && name.contains(words.as_str()), "{name}");
+        assert_eq!(serde_json::from_str::<Option<pcb::ViaProtection>>(text).unwrap(), Some(p), "{text}");
+    }
+    assert_eq!(serde_json::from_str::<Option<pcb::ViaProtection>>(list[0].1).unwrap(), None);
+}
+
+#[test]
+fn a_via_protection_is_picked_in_properties() {
+    let mut s = board();
+    pick(&mut s, &[VIA]);
+    let shown = words(&mut s);
+    assert!(has(&shown, "Protection") && has(&shown, "None"), "the protection row is missing");
+    s.set_prop("protection", json!("VII"));
+    let b = &s.session.project.boards[0];
+    let pcb::Kind::Via(v) = &b.items.iter().find(|i| i.id.0 == VIA).unwrap().kind else { panic!() };
+    assert_eq!(v.mask.protection, Some(pcb::ViaProtection::VII));
+    let shown = words(&mut s);
+    assert!(has(&shown, "Type VII, filled and capped"), "the picked type is missing");
+    s.set_prop("protection", json!(null));
+    let b = &s.session.project.boards[0];
+    let pcb::Kind::Via(v) = &b.items.iter().find(|i| i.id.0 == VIA).unwrap().kind else { panic!() };
+    assert_eq!(v.mask.protection, None);
+}
+
+#[test]
 fn a_polygon_and_a_text_take_their_own_commands() {
     let mut s = board();
     pick(&mut s, &[POUR]);
