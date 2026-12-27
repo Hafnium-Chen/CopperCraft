@@ -125,13 +125,14 @@ fn tree(text: &str, file: &str, f: &Format) -> Result<(Node, Age), String> {
     Ok((root.to_node(), age))
 }
 
-/// The top sheets of the project: its own schematic, and with KiCad 10 any others it lists.
-fn top_sheets(dir: &Path, name: &str, settings: &Value) -> Vec<PathBuf> {
-    let listed = settings["schematic"]["top_level_sheets"].as_array().into_iter().flatten().filter_map(|s| s["filename"].as_str());
-    let mut out: Vec<PathBuf> = listed.map(|f| dir.join(f)).filter(|p| p.is_file()).collect();
+/// The top sheets of the project and their names: its own schematic, and with KiCad 10 any others it
+/// lists.
+fn top_sheets(dir: &Path, name: &str, settings: &Value) -> Vec<(PathBuf, String)> {
+    let listed = settings["schematic"]["top_level_sheets"].as_array().into_iter().flatten().filter_map(|s| Some((s["filename"].as_str()?, s["name"].as_str().unwrap_or(""))));
+    let mut out: Vec<(PathBuf, String)> = listed.map(|(f, name)| (dir.join(f), name.into())).filter(|p| p.0.is_file()).collect();
     let own = dir.join(format!("{name}.kicad_sch"));
     if out.is_empty() && own.is_file() {
-        out.push(own);
+        out.push((own, String::new()));
     }
     out
 }

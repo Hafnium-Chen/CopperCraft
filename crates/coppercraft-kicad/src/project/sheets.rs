@@ -30,9 +30,11 @@ pub(super) struct Use {
     pub above: Vec<(usize, String)>,
     /// Their names, the last one this sheet's.
     pub names: Vec<String>,
-    /// A sheet symbol above is marked Do not populate, or left out of the bill of materials.
+    /// A sheet symbol above is marked Do not populate, or left out of the bill of materials or
+    /// of the board.
     pub not_fitted: bool,
     pub no_bom: bool,
+    pub no_board: bool,
 }
 
 #[derive(Default)]
@@ -77,7 +79,7 @@ impl Tree {
         for r in roots {
             let at = tree.add(dir, plain(r), &mut vec![], &mut ages, warnings)?;
             let path = format!("/{}", uuid(&tree.files[at].root));
-            tree.place(Use { file: at, path, above: vec![], names: vec![], not_fitted: false, no_bom: false })?;
+            tree.place(Use { file: at, path, above: vec![], names: vec![], not_fitted: false, no_bom: false, no_board: false })?;
         }
         for (age, n) in ages {
             let sheets = format!("{n} schematic sheet{}", if n == 1 { "" } else { "s" });
@@ -143,7 +145,7 @@ impl Tree {
             let mut names = here.names.clone();
             names.push(sheet_name(s).to_string());
             let said = |what: &str, v: &str| child_text(s, what) == Some(v);
-            below.push(Use { file, path: format!("{}/{id}", here.path), above, names, not_fitted: here.not_fitted || said("dnp", "yes"), no_bom: here.no_bom || said("in_bom", "no") });
+            below.push(Use { file, path: format!("{}/{id}", here.path), above, names, not_fitted: here.not_fitted || said("dnp", "yes"), no_bom: here.no_bom || said("in_bom", "no"), no_board: here.no_board || said("on_board", "no") });
         }
         self.uses.push(here);
         below.into_iter().try_for_each(|u| self.place(u))

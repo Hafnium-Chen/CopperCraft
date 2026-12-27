@@ -11,7 +11,7 @@ use crate::import::{child_text, num, p2, stroke_of, xy_list};
 use crate::sexpr::Node;
 use crate::symbols::KICAD_TEXT;
 use coppercraft_connect::channels::{self, key_board_by_path};
-use coppercraft_connect::kicad::ALIAS_PARAM;
+use coppercraft_connect::kicad::{ALIAS_PARAM, TOP_PARAM};
 use coppercraft_connect::{NetScope, SCOPE_PARAM};
 use coppercraft_model::contact::{Lines, entry_point, port_ends};
 use coppercraft_model::frame::{Orientation, paper_named, paper_size};
@@ -639,14 +639,20 @@ fn link_board(ids: &HashMap<(usize, String), Id>, out: &mut Imported) {
     }
 }
 
-pub(super) fn import(dir: &Path, name: &str, roots: &[PathBuf], settings: &Value, out: &mut Imported) -> Result<(), String> {
-    let tree = Tree::open(dir, roots, &mut out.warnings, &mut out.info)?;
+pub(super) fn import(dir: &Path, name: &str, tops: &[(PathBuf, String)], settings: &Value, out: &mut Imported) -> Result<(), String> {
+    let roots: Vec<PathBuf> = tops.iter().map(|t| t.0.clone()).collect();
+    let tree = Tree::open(dir, &roots, &mut out.warnings, &mut out.info)?;
     if roots.len() > 1 {
         out.warnings.push(format!("the project has {} top sheets: nets on them join only by global names, as in KiCad; check the nets", roots.len()));
     }
     out.project.params.push(Param { name: SCOPE_PARAM.into(), value: NetScope::KiCad.name().into() });
     out.project.params.extend(aliases(&tree, settings));
     let placed: Vec<Vec<Placed>> = (0..tree.files.len()).map(|i| sheet(&tree, i, name, settings, out)).collect();
+    if tops.len() > 1 {
+        for (u, (_, name)) in tree.uses.iter().filter(|u| u.above.is_empty()).zip(tops).filter(|t| !t.1.1.is_empty()) {
+            out.project.sheets[u.file].params.push(Param { name: TOP_PARAM.into(), value: unescaped(name) });
+        }
+    }
     let ids = symbols(&tree, &out.project);
     name_channels(&tree, &placed, &ids, &mut out.project);
     variants(&tree, &placed, settings, out);
