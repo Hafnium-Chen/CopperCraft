@@ -231,6 +231,9 @@ impl Shell {
                     Err(e) => self.messages.push(format!("Agent: {id}: {e}")),
                 }
                 self.rebuild_docs();
+                if let Ok(v) = &r {
+                    self.show_recovered(v);
+                }
                 r.map_err(|e| e.to_string())
             }
             "command.script" => {
@@ -251,6 +254,7 @@ impl Shell {
                 self.rebuild_docs();
                 match r {
                     Ok(out) => {
+                        out.iter().for_each(|v| self.show_recovered(v));
                         self.messages.push(format!("Agent: ran {} steps", out.len()));
                         Ok(coppercraft_engine::script_reply(&p["steps"], &out))
                     }

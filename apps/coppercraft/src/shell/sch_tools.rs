@@ -118,6 +118,7 @@ const ARRAY_DIRECTION: [(&str, &str); 3] = [("Vertical First", "vertical_first")
 
 const DIRS: [&str; 4] = ["down_right", "up_right", "up_left", "down_left"];
 const IOS: [&str; 4] = ["unspecified", "input", "output", "bidirectional"];
+const PORT_IOS: [sch::PortIo; 4] = [sch::PortIo::Unspecified, sch::PortIo::Input, sch::PortIo::Output, sch::PortIo::Bidirectional];
 const SIDES: [&str; 4] = ["right", "left", "top", "bottom"];
 const MIL: Coord = 25_400;
 
@@ -645,6 +646,11 @@ impl Shell {
         true
     }
 
+    /// The port the Port tool would place at `at`, as `sch.place.port` makes it.
+    fn sch_port(&self, at: Point) -> sch::Port {
+        sch::Port { at, name: self.st.port.clone(), io: PORT_IOS[self.st.port_io], width: sch::Port::fit_width(&self.st.port), height: 100 * MIL, ..Default::default() }
+    }
+
     /// Share the snapped placement between the preview and the click.
     fn sch_entry_placement(&self, sheet: usize, raw: Point) -> Option<(u64, &sch::SheetSymbol, sch::SheetEntry)> {
         let s = self.session.project.sheets.get(sheet)?;
@@ -663,7 +669,7 @@ impl Shell {
             ];
             let (_, side, along, length) = edges.into_iter().min_by_key(|edge| edge.0)?;
             let offset = entry_offset(along, length, super::viewcmds::sheet_step());
-            let io = [sch::PortIo::Unspecified, sch::PortIo::Input, sch::PortIo::Output, sch::PortIo::Bidirectional][self.st.entry_io];
+            let io = PORT_IOS[self.st.entry_io];
             let entry = sch::SheetEntry { name: self.st.entry.clone(), side, offset, io, ..Default::default() };
             Some((i.id.0, sym, entry))
         })
@@ -762,12 +768,7 @@ impl Shell {
         };
         let font = FontId::proportional(xf.len(100 * MIL).max(9.0));
         match tool {
-            Tool::Port => {
-                let (w, h) = (xf.len(sch::Port::fit_width(&self.st.port)), xf.len(100 * MIL));
-                let pts = vec![c + vec2(0.0, -h / 2.0), c + vec2(w - h / 2.0, -h / 2.0), c + vec2(w, 0.0), c + vec2(w - h / 2.0, h / 2.0), c + vec2(0.0, h / 2.0)];
-                p.add(Shape::convex_polygon(pts, Color32::from_rgb(0xFF, 0xFF, 0xB0), thin));
-                p.text(c + vec2(h / 2.0, 0.0), Align2::LEFT_CENTER, &self.st.port, font, navy);
-            }
+            Tool::Port => view::port(p, xf, &self.sch_port(at), &sch::Style::default()),
             Tool::SheetSymbol => {
                 let r = egui::Rect::from_min_size(c, vec2(xf.len(1500 * MIL), xf.len(1000 * MIL)));
                 p.rect(r, 0.0, Color32::from_rgba_unmultiplied(0x80, 0xC0, 0x80, 0x50), Stroke::new(1.5, navy), StrokeKind::Inside);
@@ -1366,6 +1367,25 @@ mod tests {
         use super::*;
         assert_eq!(entry_offset(750 * MIL, 813 * MIL, 25 * MIL), 700 * MIL);
         assert_eq!(entry_offset(80 * MIL, 813 * MIL, 25 * MIL), 100 * MIL);
+    }
+
+    #[test]
+    fn port_preview_matches_the_placed_port_for_every_io_type() {
+        use super::*;
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.st.port = "SIG".into();
+        for (i, io) in PORT_IOS.iter().enumerate() {
+            shell.st.port_io = i;
+            let at = coppercraft_model::geom::pt((1000 + 500 * i as Coord) * MIL, 2000 * MIL);
+            let expected = shell.sch_port(at);
+            shell.session.run("sch.place.port", json!({"sheet": 0, "at": [at.x, at.y], "name": shell.st.port, "io": io, "width": sch::Port::fit_width(&shell.st.port)})).unwrap();
+            let sheet = &shell.session.project.sheets[0];
+            let Some(sch::Kind::Port(placed)) = sheet.items.last().map(|item| &item.kind) else { panic!("no port placed for {io:?}") };
+            assert_eq!(expected.shape(), placed.shape(), "{io:?}");
+            let gap = coppercraft_model::sch_look::TEXT_GAP;
+            assert_eq!(expected.text_place(gap), placed.text_place(gap), "{io:?}");
+        }
     }
 
     #[test]
