@@ -6,7 +6,8 @@
 
 <p align="center">
   <b>The free PCB editor for complex boards.</b><br>
-  Schematics, routing, rule checks, 3D and fab files in one app. Written in Rust, for Windows, Mac and Linux.
+  Schematics, routing, rule checks, 3D and fab files in one app, for people and AI agents.<br>
+  Written in Rust, for Windows, Mac and Linux.
 </p>
 
 <p align="center">
@@ -19,7 +20,7 @@
 </p>
 
 > [!NOTE]
-> **The open alpha is coming soon.** There are no downloads here yet, but the source code is here and you can [build it](#build-it).
+> **The open alpha is coming soon.** There are no downloads here yet, but the source code is here and you can [build it](#quick-start).
 > Watch this repository to hear about the first release: **Watch > Custom > Releases**.
 
 ## Built for big boards
@@ -36,29 +37,28 @@ Kasli controls the electronics in quantum physics labs. It has 788 parts and 29,
 | **Pour and stitch** | **Make a panel** |
 | <img src="images/stitch.webp" alt="A chip on a ground pour, with a grid of vias around it" width="420"> | <img src="images/panel.webp" alt="Six Pixhawk boards in one panel with rails" width="420"> |
 
+## What it does
+
+| | |
+|---|---|
+| **Schematic** | Multi-sheet and hierarchical designs, buses and harnesses, electrical rule check, variants |
+| **Board** | Walkaround and push-and-shove routing, differential pairs, length tuning, copper pours, impedance profiles, design rule check, panels |
+| **3D** | The assembled board, and STEP export |
+| **Parts** | A starter library, symbol and footprint editors, footprint generators, supplier search |
+| **History** | Built-in git history, visual compare, and merging object by object |
+
 ## Bring your projects with you
 
 | | |
 |---|---|
-| **Import** | Altium projects, schematics, boards and libraries. KiCad symbol and footprint libraries, with KiCad projects coming soon |
+| **Import** | KiCad 10 projects, and KiCad symbol and footprint libraries. Altium projects, schematics, boards and libraries |
 | **Export** | A KiCad 10 project. An Altium project, or supported edits back into an imported one |
 | **Fab files** | Gerber X2, Excellon drill, IPC-2581 |
-| **Assembly** | BOM, pick and place, PDF, STEP |
+| **Assembly** | BOM, pick and place, PDF, STEP, all from one reusable output job |
 
 Exports go to a new folder, so your originals stay as they were.
 
-## Known limits
-
-This is alpha software. Check the fab files before you order a board.
-
-- KiCad projects do not open yet. That is coming soon. KiCad libraries work today.
-- Some edits to imported projects are not exported yet. [See which](https://coppercraft.app/import/?from=github#limits).
-- Dragging is slow on boards with 800 parts or more.
-- A full rule check took over three minutes on AFC v4, which has 1,716 parts and 48,934 tracks.
-- STEP export uses simple bodies for parts.
-- Features that are not built yet have a Soon badge in the app.
-
-## Build it
+## Quick start
 
 You need [Rust](https://rustup.rs) 1.95 or later, and git. The first build takes a while.
 
@@ -72,11 +72,67 @@ cd CopperCraft
 cargo run --release -p coppercraft
 ```
 
-## Scripts and agents
+Open an example from the Home page, or start a project. Press the keys one after another:
 
-Every command that changes a design can also run from a script. You can check a board and make its fab files without opening a window.
+| Step | Menu | Keys |
+|---|---|---|
+| Start a project | File > New > Project | `F,N,P` |
+| Place parts | Place > Part | `P,P` |
+| Wire them | Place > Wire | `P,W` |
+| Send the design to the board | Design > Update PCB Document | `D,U` |
+| Draw the board shape | Design > Board Shape > Define from Rectangle | `D,B,D` |
+| Route | Route > Interactive Routing | `P,T` |
+| Pour copper | Place > Polygon Pour | `P,G` |
+| Check | Tools > Design Rule Check | `T,D,R` |
 
-If you use Claude Code, the Agents panel can work on the open design with you. By default it asks before it changes anything, and one undo takes back everything it did for a request. Your design data goes to your Claude Code provider when you use it. You do not need it to use CopperCraft.
+[Getting started](docs/getting-started.md) covers each step through to the fab files.
+
+## Scripts and AI agents
+
+Everything that changes a design is a named command, so a script or an agent can do what you can do in the app. This USB hub was built from start to finish by a [command script](examples/usb-hub/design.json):
+
+![The USB hub example in 3D](docs/images/board-3d.webp)
+
+Build the smaller LED board, check it and make its fab files without opening a window:
+
+```sh
+cargo build --release
+./target/release/coppercraft-cli run examples/led-board/design.json --save led/LED.ccprj
+./target/release/coppercraft-cli do pcb.drc --open led/LED.ccprj
+./target/release/coppercraft-cli do outjob.run '{"dir": "Project Outputs"}' --open led/LED.ccprj
+```
+
+A script is a list of commands such as `{"command": "sch.connect", "params": {"from": "R1.2", "to": "D1.2"}}`. `coppercraft-cli commands --json` lists all of them, each with an example.
+
+To design with an agent, add the MCP server to Claude Code, using the full path to your build, and describe the board you want:
+
+```sh
+claude mcp add coppercraft -s project -- /path/to/coppercraft-cli mcp
+```
+
+The agent gets every command as a tool, pictures of any sheet or board, rule checks as data, and errors that say what to fix. A failed command changes nothing.
+
+You can also work with it inside the app, in **View > Panels > Agents**. By default it asks before it changes anything, and one undo takes back everything it did for a request. Your design data goes to your Claude Code provider when you use it. You do not need it to use CopperCraft.
+
+## Files made for git
+
+Design files are plain text with one object per line, so moving a part changes one line, and two people can merge their work.
+
+| File | What it holds |
+|---|---|
+| `.ccprj` | Project: documents, variants, parameters |
+| `.ccsch` | Schematic sheet |
+| `.ccpcb` | Board |
+| `.cclib` | Library: parts with their symbols and footprints |
+| `.ccoutjob` | Output job |
+| `.ccrules` | Design rules |
+
+## Good to know
+
+This is alpha software. Check the fab files before you order a board.
+
+- Some edits to imported Altium projects are not exported yet. [See which](https://coppercraft.app/import/?from=github#limits).
+- STEP export uses simple bodies for parts.
 
 ## Help build it
 
@@ -84,7 +140,42 @@ If you use Claude Code, the Agents panel can work on the open design with you. B
 - **Tell us what you need** in an [issue](../../issues/new/choose).
 - **Write some Rust** once the contributor agreement is ready.
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) first. A way to donate is coming soon. The [roadmap](https://coppercraft.app/roadmap/?from=github) shows what comes next and how we will fund it.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and [AGENTS.md](AGENTS.md) if an agent works on the code. A way to donate is coming soon. The [roadmap](https://coppercraft.app/roadmap/?from=github) shows what comes next and how we will fund it.
+
+<details>
+<summary>What each crate does</summary>
+
+| Crate | Purpose |
+|---|---|
+| `apps/coppercraft` | Desktop app |
+| `apps/coppercraft-cli` | Command line |
+| `coppercraft-engine` | The session: every change is an undoable command |
+| `coppercraft-engine-core` | What a command is written against: the session, its history and the command type |
+| `coppercraft-commands-reports` | Report and query commands |
+| `coppercraft-model` | Design model and native files |
+| `coppercraft-geom` | Integer nanometre geometry |
+| `coppercraft-connect` | Schematic connectivity and netlists |
+| `coppercraft-parts` | Libraries and the starter parts |
+| `coppercraft-rules` | Design rules and scope queries |
+| `coppercraft-drc` | Design rule check |
+| `coppercraft-route` | Interactive routing |
+| `coppercraft-pour` | Copper pours |
+| `coppercraft-render` | PNG and PDF drawings without a window |
+| `coppercraft-3d` | 3D board view |
+| `coppercraft-models` | STEP models for parts |
+| `coppercraft-shapes` | Board objects as exact copper shapes, board text and fonts: what the Gerbers, DRC, pours and views share |
+| `coppercraft-gerber` | Gerber X2 and Excellon drill |
+| `coppercraft-outjob` | Output jobs, BOM, pick-and-place |
+| `coppercraft-altium` | Altium file reading and writing |
+| `coppercraft-altium-import` | Altium designs into the native model |
+| `coppercraft-kicad` | KiCad projects: import and export |
+| `coppercraft-vcs` | Git revisions and object-level diffs |
+| `coppercraft-mcp` | MCP server for agents |
+| `coppercraft-agent` | The Agents panel's connection to the installed agent, and what it may do |
+| `coppercraft-keymap` | Shortcut chords |
+| `coppercraft-update` | Update channels, and updates for the packaged Mac and Windows apps |
+
+</details>
 
 ## Licence
 
