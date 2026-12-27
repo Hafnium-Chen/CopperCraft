@@ -101,7 +101,7 @@ fn labels(sheet: &Node, name: &str) -> Vec<(&'static str, f64, f64, f64, String)
 }
 
 #[test]
-fn one_label_of_a_name_is_global_and_its_box_is_off_the_wire() {
+fn plain_labels_have_no_box_and_global_ones_are_off_the_wire() {
     let at = |x: f64, y: f64| pt(mm(x), mm(y));
     let two = |id: u64, y: f64| [item(id, Kind::Component(resistor(&format!("R{id}"), "1k", at(50.0, y), ""))), item(id + 1, Kind::Component(resistor(&format!("R{}", id + 1), "1k", at(100.0, y), "")))];
     let mut items = vec![];
@@ -120,21 +120,21 @@ fn one_label_of_a_name_is_global_and_its_box_is_off_the_wire() {
     items.extend([wire(34, at(55.08, 90.0), at(80.0, 90.0)), label(35, at(65.0, 90.0), "VIN")]);
     // TWO and NAMES on one net: both stay global.
     items.extend([wire(41, at(200.0, 100.0), at(230.0, 100.0)), label(42, at(200.0, 100.0), "TWO"), label(43, at(230.0, 100.0), "NAMES")]);
-    // ROW1 is one pitch above ROW2: its box has room only above ROW2's box, not above its plain text.
+    // ROW1 and ROW2 each name one net on the sheet, so both are plain.
     for (id, x, y) in [(51, 200.0, 60.0), (54, 240.0, 60.0), (57, 240.0, 57.46), (60, 200.0, 57.46)] {
         items.extend([wire(id, at(x, y), at(x + 15.0, y)), label(id + 1, at(x + 15.0, y), if y == 60.0 { "ROW1" } else { "ROW2" })]);
     }
     let (dir, sheet) = write(&one_sheet(items), "one-global");
     std::fs::remove_dir_all(dir).ok();
     let found = |name| labels(&sheet, name).into_iter().map(|(k, x, y, a, j)| (k, x.round(), y.round(), a, j)).collect::<Vec<_>>();
-    assert_eq!(found("BUSY"), [("label", 65.0, 150.0, 0.0, "left bottom".into()), ("global_label", 120.0, 150.0, 0.0, "left".to_string())]);
-    assert_eq!(found("ALONE"), [("global_label", 65.0, 120.0, 90.0, "left".to_string())]);
-    assert_eq!(found("UP"), [("global_label", 150.0, 115.0, 0.0, "left".to_string())]);
+    assert_eq!(found("BUSY"), [("label", 65.0, 150.0, 0.0, "left bottom".to_string()), ("label", 110.0, 150.0, 0.0, "left bottom".to_string())]);
+    assert_eq!(found("ALONE"), [("label", 65.0, 120.0, 0.0, "left bottom".to_string())]);
+    assert_eq!(found("UP"), [("label", 150.0, 115.0, 0.0, "left bottom".to_string())]);
     assert_eq!(found("VIN"), [("label", 65.0, 90.0, 0.0, "left bottom".to_string())]);
     assert_eq!(found("TWO"), [("global_label", 200.0, 100.0, 180.0, "right".to_string())]);
     assert_eq!(found("NAMES"), [("global_label", 230.0, 100.0, 0.0, "left".to_string())]);
     let boxed = |name: &'static str| found(name).into_iter().filter(|l| l.0 == "global_label").map(|l| l.1).collect::<Vec<_>>();
-    assert_eq!((boxed("ROW1"), boxed("ROW2")), (vec![255.0], vec![255.0]));
+    assert_eq!((boxed("ROW1"), boxed("ROW2")), (Vec::<f64>::new(), Vec::<f64>::new()));
 }
 
 #[test]

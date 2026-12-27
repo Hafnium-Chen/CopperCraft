@@ -51,11 +51,13 @@ fn other_names(project: &Project, theirs: &[(String, Vec<(String, String)>)]) ->
         .collect();
     let named = |r: &str, pin: &str| theirs.iter().find(|n| n.1.iter().any(|p| p.0 == r && p.1 == pin)).map_or("none", |n| &n.0);
     let ours = coppercraft_connect::netlist(project);
+    let expected = coppercraft_kicad::kicad_net_names(project);
     let more = |n: &str| ours.warnings.iter().any(|w| w.starts_with(&format!("net {n} also named")));
     ours.nets.iter().filter(|n| drawn.contains(n.name.as_str()) && !more(&n.name)).filter_map(|n| {
         let p = n.pins.first()?;
         let name = named(&p.designator, &p.pin);
-        (name != n.name).then(|| format!("{} is {name}", n.name))
+        let want = expected.get(&n.name).map_or(n.name.as_str(), String::as_str);
+        (name != want).then(|| format!("{} is {name}", n.name))
     }).collect()
 }
 

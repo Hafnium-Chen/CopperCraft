@@ -14,6 +14,21 @@ use std::path::{Path, PathBuf};
 
 const LINE: i64 = 254_000;
 
+/// Whether a KiCad file is one our export wrote: its generator is ours.
+pub fn is_own_export(root: &Node) -> bool {
+    root.find("generator").and_then(|g| g.arg(0)) == Some(crate::util::GENERATOR)
+}
+
+/// Our net name from the name KiCad writes in a board or project of our export: the last step of
+/// the sheet path, with its escapes undone. A file not written by us keeps its name as it is.
+pub fn own_net_name(root: &Node, name: &str) -> String {
+    if !is_own_export(root) {
+        return name.to_string();
+    }
+    let last = name.rsplit('/').next().unwrap_or(name);
+    crate::labels::unescaped(last)
+}
+
 /// What to import.
 #[derive(Debug, Clone, Default)]
 pub struct Options {

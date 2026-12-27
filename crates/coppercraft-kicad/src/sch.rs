@@ -328,7 +328,8 @@ fn label_justify(angle: f64, boxed: bool) -> &'static str {
 /// A net label as KiCad's: a `local` one stays on its sheet instance, any other joins its
 /// namesakes on every sheet.
 fn label_node(local: bool, text: &str, at_: (f64, f64), angle: f64, seed: &str) -> Node {
-    let mut n = node(if local { "label" } else { "global_label" }).str(text);
+    let text = crate::labels::escaped(text);
+    let mut n = node(if local { "label" } else { "global_label" }).str(&text);
     if !local {
         n = n.child(node("shape").atom("passive"));
     }
@@ -350,8 +351,10 @@ pub struct Ctx<'a> {
     pub paths: &'a mut HashMap<String, String>,
     /// The same by designator, for a board part whose unique id is no schematic part's.
     pub refs: &'a mut HashMap<String, String>,
-    /// Net names whose labels are all global ([`labels::entangled`]).
+    /// Net names whose labels all stay global ([`labels::entangled`]).
     pub entangled: &'a HashSet<String>,
+    /// Names whose labels are all plain ([`labels::plain_names`]).
+    pub plain: &'a HashSet<String>,
 }
 
 /// The symbol's mirror and rotation as KiCad writes them. See the calibration test.
@@ -535,7 +538,7 @@ fn power_nodes(ctx: &mut Ctx, w: &Writing, seed: &str, p: &PowerPort, local: boo
         .child(node("dnp").atom("no"))
         .child(node("uuid").str(&uuid(seed)))
         .child(prop("Reference", &references[0], x, y, true))
-        .child(prop_at("Value", &p.net, &w.pg, &power_field(p, rot), !p.show_net))
+        .child(prop_at("Value", &crate::labels::escaped(&p.net), &w.pg, &power_field(p, rot), !p.show_net))
         .child(prop("Footprint", "", x, y, true))
         .child(prop("Datasheet", "", x, y, true))
         .child(prop("Description", "", x, y, true))
@@ -566,7 +569,7 @@ fn sheet_symbol_node(project: &str, pg: &Page, seed: &str, name: &str, file: &st
         .child(node("stroke").child(node("width").num(0.1524)).child(node("type").atom("solid")))
         .child(node("fill").child(node("color").int(0).int(0).int(0).num(0.0)))
         .child(node("uuid").str(&uuid(seed)))
-        .child(prop("Sheetname", name, x, y - 0.7, false))
+        .child(prop("Sheetname", &crate::labels::escaped(name), x, y - 0.7, false))
         .child(prop("Sheetfile", file, x, y + h + 0.7, false));
     for e in &ss.entries {
         let (ex, ey) = pg.p(entry_point(ss, e));
@@ -578,7 +581,7 @@ fn sheet_symbol_node(project: &str, pg: &Page, seed: &str, name: &str, file: &st
         };
         n = n.child(
             node("pin")
-                .str(&e.name)
+                .str(&crate::labels::escaped(&e.name))
                 .atom(io_shape(e.io))
                 .child(at_angle(ex, ey, ang))
                 .child(node("uuid").str(&uuid(&format!("{seed}/pin/{}", e.name))))
@@ -738,7 +741,7 @@ fn port_nodes(sheet: &Sheet, ii: usize, p: &coppercraft_model::sch::Port, pg: &P
         let seed = if k == 0 { seed.to_string() } else { format!("{seed}/far") };
         let mk = |head: &str| {
             node(head)
-                .str(&p.name)
+                .str(&crate::labels::escaped(&p.name))
                 .child(node("shape").atom(io_shape(p.io)))
                 .child(at_angle(x, y, a))
                 .child(effects(1.27, Some(label_justify(a, true)), false))
@@ -829,7 +832,7 @@ pub fn render_sheet(ctx: &mut Ctx, si: usize) -> Rendered {
     let global_ports = !local_labels || scope == NetScope::Flat;
     let (own, named): (_, Vec<_>) = (components(drawn), uses.iter().map(|u| components(&d.project.sheets[u.compiled])).collect());
     let room = LabelRoom::new(drawn);
-    let net_labels = if local_labels { HashMap::new() } else { labels::place(sheet, ctx.entangled) };
+    let net_labels = if local_labels { HashMap::new() } else { labels::place(sheet, ctx.entangled, ctx.plain) };
     for (ii, it) in sheet.items.iter().enumerate() {
         let seed = format!("sch/{si}/{}", it.id.0);
         let stroke_n = stroke0();

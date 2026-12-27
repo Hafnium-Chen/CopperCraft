@@ -1,13 +1,15 @@
 //! Net labels as KiCad's. Its plain label is text on the wire, as ours is, but names a net only on
-//! its own sheet (`/SDA`). Its global label gives the net our name on every sheet, but is a box the
-//! wire must not run through. So one label of each name on a sheet is global, where its box has
-//! room, and the others are plain: KiCad joins the two by name and calls the net what we do.
+//! its own sheet (`/SDA`). Its global label gives the net our plain name on every sheet, but is a
+//! box the wire must not run through. A net whose labels are all on one sheet of a used-once sheet
+//! is all plain, and KiCad names it by its sheet path. A name that joins several sheets, or one
+//! KiCad names by its own rules, keeps one global label on a sheet where its box has room, and its
+//! other labels are plain.
 
 use crate::fields::TEXT_MM;
 use crate::util::quarter;
 use coppercraft_connect::channels::Design;
 use coppercraft_connect::{Netlist, PinRef, entry_point, port_ends};
-use coppercraft_model::contact::ROUNDING;
+use coppercraft_model::contact::{Contacts, ROUNDING};
 use coppercraft_model::geom::{Point, Rect, distance_to_segment, mm, pt};
 use coppercraft_model::sch::{Kind, Label, LabelRoom, PinType, Sheet, parse_overbar};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -26,8 +28,9 @@ pub fn as_drawn(l: &Label, local: bool) -> Written {
     Written { local, at: l.at, angle: quarter(if x > 0.75 { angle + 180.0 } else { angle }) }
 }
 
-/// Names whose labels all stay global: those on a net with more than one name, and members of a
-/// bus. KiCad picks one name for such a net and may not look for the others among plain labels.
+/// Names whose labels all stay global: names on a net with more than one name, members of a bus,
+/// and nets named by a port, sheet entry, power port or hidden power pin, because KiCad picks the
+/// name of such a net by its own rules.
 pub fn entangled(design: &Design, nets: &Netlist) -> HashSet<String> {
     let mut on: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     let mut out: HashSet<String> = HashSet::new();
@@ -38,9 +41,21 @@ pub fn entangled(design: &Design, nets: &Netlist) -> HashSet<String> {
                 Kind::NetLabel(l) => &l.text,
                 Kind::Port(p) => &p.name,
                 Kind::PowerPort(p) => &p.net,
+                Kind::SheetSymbol(ss) => {
+                    for (k, e) in ss.entries.iter().enumerate() {
+                        if let Some((_, Some(net))) = nets.entries.get(&(si, i.id, k)) {
+                            out.insert(net.clone());
+                            out.insert(e.name.clone());
+                            on.entry(net.as_str()).or_default().insert(&e.name);
+                        }
+                    }
+                    continue;
+                }
                 Kind::Component(c) => {
                     for p in c.symbol.pins.iter().filter(|p| p.hidden && p.electrical == PinType::Power) {
                         if let Some(net) = pins.get(&PinRef { designator: c.designator.clone(), pin: p.number.clone() }) {
+                            out.insert((*net).to_string());
+                            out.insert(p.name.clone());
                             on.entry(net).or_default().insert(&p.name);
                         }
                     }
@@ -54,11 +69,216 @@ pub fn entangled(design: &Design, nets: &Netlist) -> HashSet<String> {
                 out.insert(name.clone());
             }
             if let Some(net) = nets.items.get(&(si, i.id)) {
+                if !matches!(&i.kind, Kind::NetLabel(_)) {
+                    out.insert(net.clone());
+                    out.insert(name.clone());
+                }
                 on.entry(net).or_default().insert(name);
             }
         }
     }
     out.extend(on.into_values().filter(|names| names.len() > 1).flatten().map(str::to_string));
+    out.extend(unpinned_names(design));
+    out
+}
+
+/// Names of labels joined by wires on a sheet with no part pins, so the netlist does not list them.
+fn unpinned_names(design: &Design) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for sheet in &design.project.sheets {
+        let wires: Vec<(usize, &[Point])> = sheet.items.iter().filter_map(|i| if let Kind::Wire { points, .. } = &i.kind { Some(points.as_slice()) } else { None }).enumerate().collect();
+        let labels: Vec<(&str, Point)> = sheet.items.iter().filter_map(|i| if let Kind::NetLabel(l) = &i.kind { Some((l.text.as_str(), l.at)) } else { None }).collect();
+        if labels.len() < 2 {
+            continue;
+        }
+        let n = wires.len() + labels.len();
+        let mut parent: Vec<usize> = (0..n).collect();
+        fn find(parent: &mut [usize], mut x: usize) -> usize {
+            while parent[x] != x {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            x
+        }
+        let join = |parent: &mut [usize], a: usize, b: usize| {
+            let (a, b) = (find(parent, a), find(parent, b));
+            if a != b {
+                parent[a.max(b)] = a.min(b);
+            }
+        };
+        let points: Vec<(usize, Point, bool)> = labels.iter().enumerate().map(|(k, &(_, p))| (wires.len() + k, p, true)).collect();
+        let contacts = Contacts::new(sheet, wires.iter().copied(), &points);
+        for (k, (_, w)) in wires.iter().enumerate() {
+            for p in [w.first(), w.last()].into_iter().flatten() {
+                for (m, _) in contacts.touching(k, *p, true) {
+                    join(&mut parent, k, m);
+                }
+            }
+        }
+        for (k, &(_, p)) in labels.iter().enumerate() {
+            let me = wires.len() + k;
+            for (m, _) in contacts.touching(me, p, false) {
+                join(&mut parent, me, m);
+            }
+        }
+        let mut groups: HashMap<usize, HashSet<&str>> = HashMap::new();
+        for (k, &(name, _)) in labels.iter().enumerate() {
+            groups.entry(find(&mut parent, wires.len() + k)).or_default().insert(name);
+        }
+        for names in groups.into_values().filter(|names| names.len() > 1) {
+            out.extend(names.into_iter().map(str::to_string));
+        }
+    }
+    out
+}
+
+/// Names whose labels are all plain: every label of the name is on one sheet, that sheet is used
+/// once, and the name is not entangled.
+pub fn plain_names(design: &Design, entangled: &HashSet<String>) -> HashSet<String> {
+    let mut sheets: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+    for (si, sheet) in design.project.sheets.iter().enumerate() {
+        for i in &sheet.items {
+            if let Kind::NetLabel(l) = &i.kind {
+                sheets.entry(l.text.as_str()).or_default().insert(si);
+            }
+        }
+    }
+    sheets.into_iter().filter_map(|(name, on)| {
+        if entangled.contains(name) || on.len() != 1 {
+            return None;
+        }
+        let si = *on.iter().next()?;
+        let drawn = design.instances.get(si)?.sheet;
+        (design.uses(drawn).count() == 1).then(|| name.to_string())
+    }).collect()
+}
+
+/// KiCad writes these characters of a net name as a word in braces.
+const ESCAPED: [(&str, &str); 15] = [
+    ("slash", "/"), ("backslash", "\\"), ("lt", "<"), ("gt", ">"), ("colon", ":"), ("dblquote", "\""), ("quote", "'"), ("space", " "),
+    ("bar", "|"), ("comma", ","), ("dollar", "$"), ("tab", "\t"), ("return", "\n"), ("brace", "{"), ("amp", "&"),
+];
+
+/// A name as KiCad writes it in a net name: a slash inside it is `{slash}`.
+pub fn escaped(name: &str) -> String {
+    name.replace('/', "{slash}")
+}
+
+/// A KiCad name as people read it.
+pub fn unescaped(name: &str) -> String {
+    let mut out = String::new();
+    let mut rest = name;
+    while let Some(i) = rest.find('{') {
+        out.push_str(&rest[..i]);
+        let word = ESCAPED.iter().find(|(w, _)| rest[i + 1..].strip_prefix(w).is_some_and(|r| r.starts_with('}')));
+        let len = match word {
+            Some((w, c)) => {
+                out.push_str(c);
+                w.len() + 2
+            }
+            None => {
+                out.push('{');
+                1
+            }
+        };
+        rest = &rest[i + len..];
+    }
+    out + rest
+}
+
+/// The sheet symbol names above each compiled sheet, root first: empty for the root sheet.
+fn sheet_paths(design: &Design) -> Vec<Vec<String>> {
+    let sheets = &design.project.sheets;
+    let mut children: Vec<Vec<(usize, String)>> = vec![vec![]; sheets.len()];
+    let mut opened = vec![false; sheets.len()];
+    for (si, sheet) in sheets.iter().enumerate() {
+        for (ii, item) in sheet.items.iter().enumerate() {
+            let Kind::SheetSymbol(ss) = &item.kind else { continue };
+            let Some(c) = coppercraft_connect::child_sheet(&design.project, ss).filter(|&c| c != si) else { continue };
+            let name = match design.repeats.get(&(si, ii)) {
+                Some(r) => format!("{}{}", coppercraft_connect::channels::symbol_name(&ss.name), r.index),
+                None => ss.name.clone(),
+            };
+            children[si].push((c, name));
+            opened[c] = true;
+        }
+    }
+    let tops: Vec<usize> = (0..sheets.len()).filter(|&i| !opened[i]).collect();
+    let drawn_count = design.instances.iter().map(|i| i.sheet + 1).max().unwrap_or(0);
+    let top_drawn: Vec<usize> = tops.iter().filter_map(|&i| design.instances.get(i).map(|x| x.sheet)).collect();
+    let has_children = children.iter().enumerate().any(|(si, c)| !c.is_empty() && design.instances.get(si).is_some());
+    let root = (top_drawn.len() == 1 && (drawn_count == 1 || has_children)).then(|| top_drawn[0]);
+    let mut out = vec![Vec::new(); sheets.len()];
+    let mut stack: Vec<(usize, Vec<String>)> = vec![];
+    for &si in tops.iter().rev() {
+        let drawn = design.instances.get(si).map_or(si, |i| i.sheet);
+        let path = if root == Some(drawn) {
+            vec![]
+        } else {
+            let name = if sheets[si].name.is_empty() { format!("sheet{}", drawn + 1) } else { sheets[si].name.clone() };
+            vec![name]
+        };
+        stack.push((si, path));
+    }
+    let mut seen = vec![false; sheets.len()];
+    while let Some((si, path)) = stack.pop() {
+        if seen[si] {
+            continue;
+        }
+        seen[si] = true;
+        out[si] = path.clone();
+        for (c, name) in &children[si] {
+            let mut next = path.clone();
+            next.push(name.clone());
+            stack.push((*c, next));
+        }
+    }
+    out
+}
+
+/// KiCad's name for each net of `nets` that differs from ours: a net named only by plain labels
+/// takes the path of its sheet (`/SDA`, `/Power/SDA`); a global label, a port, a power symbol or an
+/// entangled net keeps our name.
+pub fn kicad_names(design: &Design, nets: &Netlist) -> HashMap<String, String> {
+    let project = &*design.project;
+    let entangled = entangled(design, nets);
+    let plain = plain_names(design, &entangled);
+    let paths = sheet_paths(design);
+    let global = !coppercraft_connect::hierarchical(project);
+    let mut labels: HashMap<&str, (usize, &str)> = HashMap::new();
+    for (si, sheet) in project.sheets.iter().enumerate() {
+        for i in &sheet.items {
+            let Kind::NetLabel(l) = &i.kind else { continue };
+            if let Some(net) = nets.items.get(&(si, i.id)) {
+                labels.entry(net.as_str()).or_insert((si, l.text.as_str()));
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    for net in &nets.nets {
+        if entangled.contains(&net.name) {
+            let name = escaped(&net.name);
+            if name != net.name {
+                out.insert(net.name.clone(), name);
+            }
+            continue;
+        }
+        let Some(&(si, text)) = labels.get(net.name.as_str()) else { continue };
+        let name = if global && !plain.contains(text) {
+            escaped(text)
+        } else {
+            let mut name = String::from("/");
+            for seg in &paths[si] {
+                name.push_str(&escaped(seg));
+                name.push('/');
+            }
+            name.push_str(&escaped(text));
+            name
+        };
+        if name != net.name {
+            out.insert(net.name.clone(), name);
+        }
+    }
     out
 }
 
@@ -176,8 +396,9 @@ impl Places<'_> {
 }
 
 /// How each net label of `sheet` is written, by its place in the items, where names reach every
-/// sheet. `entangled` are the names whose labels all stay global.
-pub fn place(sheet: &Sheet, entangled: &HashSet<String>) -> HashMap<usize, Written> {
+/// sheet. `entangled` are the names whose labels stay global and `plain` those whose labels are all
+/// plain.
+pub fn place(sheet: &Sheet, entangled: &HashSet<String>, plain: &HashSet<String>) -> HashMap<usize, Written> {
     let mut by_name: BTreeMap<&str, Vec<(usize, &Label)>> = BTreeMap::new();
     let mut carried: HashSet<&str> = HashSet::new();
     for (ii, i) in sheet.items.iter().enumerate() {
@@ -193,7 +414,7 @@ pub fn place(sheet: &Sheet, entangled: &HashSet<String>) -> HashMap<usize, Writt
     bare.items.retain(|i| !matches!(i.kind, Kind::NetLabel(_)));
     let mut places = Places { sheet, room: LabelRoom::new(&bare), written: HashMap::new() };
     places.written.extend(by_name.iter().flat_map(|(&name, labels)| labels.iter().map(move |&(ii, l)| (ii, (name, as_drawn(l, true))))));
-    by_name.retain(|name, _| entangled.contains(*name) || !carried.contains(name));
+    by_name.retain(|name, _| !plain.contains(*name) && !carried.contains(name));
     // Three times: a box has no room above a plain label's text but has above another box, so what is
     // clear goes first, and what never is clear is written last where it is least bad.
     for last in [false, false, true] {
