@@ -2,8 +2,9 @@
 //! KiCad 10; `coppercraft-kicad` compares whole projects with it.
 
 use super::*;
+use crate::kicad::TOP_PARAM;
 use coppercraft_model::geom::{mil, pt};
-use coppercraft_model::sch::{ChannelPart, Component, Item, Label, PartAttrs, Pin, PinType, Port, PortIo, PowerPort, PowerStyle, Sheet, Side, Symbol};
+use coppercraft_model::sch::{ChannelPart, Component, Item, Label, PartAttrs, PartType, Pin, PinType, Port, PortIo, PowerPort, PowerStyle, Sheet, Side, Symbol};
 use coppercraft_model::{Id, Param};
 
 /// What gives a net its name.
@@ -115,6 +116,51 @@ fn a_higher_sheet_names_a_net_before_the_alphabet_does() {
         let n = nets([top, low]);
         assert_eq!((n.net_of("R1", "1"), n.net_of("R2", "1")), (Some(want), Some(want)));
     }
+}
+
+#[test]
+fn sheets_that_only_a_name_joins_are_equals() {
+    let (mut top, mut low) = (Page::new("top"), Page::new("low"));
+    top.net(&["R1"], &[Power("Z")]);
+    low.net(&["R2"], &[Power("Z"), Power("A")]);
+    let end = top.net(&[], &[]);
+    top.below("Low", "low", "IN", end);
+    let n = nets([top, low]);
+    assert_eq!((n.net_of("R1", "1"), n.net_of("R2", "1")), (Some("A"), Some("A")));
+}
+
+#[test]
+fn a_part_off_the_board_joins_a_net_and_does_not_name_it() {
+    let mut top = Page::new("top");
+    let here = top.net(&["R2"], &[]);
+    let off = PartAttrs { kind: PartType::Graphical, ..Default::default() };
+    top.add(Kind::Component(Component { attrs: off, ..part("A1", vec![pin("1", "OUT", here)]) }));
+    assert_eq!(nets([top]).net_of("R2", "1"), Some("Net-(R2-A)"));
+}
+
+#[test]
+fn a_name_with_the_sheets_name_is_another_in_each_use() {
+    let (mut top, mut low) = (Page::new("top"), Page::new("low"));
+    for name in ["One", "Two"] {
+        let end = top.net(&[], &[]);
+        top.below(name, "low", "IN", end);
+    }
+    top.net(&["R1"], &[Global("One_EN")]);
+    top.net(&["R2"], &[Global("Two_EN")]);
+    low.net(&["R3"], &[Global("${SHEETNAME}_EN")]);
+    let n = nets([top, low]);
+    assert_eq!(n.nets.iter().filter(|n| n.name.ends_with("_EN")).map(|n| (n.name.as_str(), n.pins.len())).collect::<Vec<_>>(), [("One_EN", 2), ("Two_EN", 2)]);
+}
+
+#[test]
+fn one_of_several_top_sheets_is_the_first_step_of_a_path() {
+    let (mut one, mut two) = (Page::new("one"), Page::new("two"));
+    for (p, name, r) in [(&mut one, "First", "R1"), (&mut two, "Second", "R2")] {
+        p.sheet.params.push(Param { name: TOP_PARAM.into(), value: name.into() });
+        p.net(&[r], &[Local("SIG")]);
+    }
+    let n = nets([one, two]);
+    assert_eq!((n.net_of("R1", "1"), n.net_of("R2", "1")), (Some("/First/SIG"), Some("/Second/SIG")));
 }
 
 #[test]

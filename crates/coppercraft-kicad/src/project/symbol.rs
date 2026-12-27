@@ -202,18 +202,21 @@ impl Sx<'_> {
         }
         let (params, shown) = self.fields(n, &place, &who);
         let said = |what: &str, v: &str| child_text(n, what) == Some(v);
-        let (no_bom, no_board) = (said("in_bom", "no"), said("on_board", "no"));
-        let kind = match () {
-            () if who.starts_with('#') || power.is_some() => PartType::Graphical,
-            () if no_board && !no_bom => PartType::Mechanical,
-            () if no_bom || self.uses.iter().all(|u| u.no_bom) => PartType::StandardNoBom,
-            () => PartType::Standard,
+        let no_bom = said("in_bom", "no") || self.uses.iter().all(|u| u.no_bom);
+        let no_board = said("on_board", "no") || self.uses.iter().all(|u| u.no_board);
+        let drawing = who.starts_with('#') || power.is_some();
+        let kind = match (no_bom, no_board) {
+            _ if drawing => PartType::Graphical,
+            (true, true) => PartType::Graphical,
+            (false, true) => PartType::Mechanical,
+            (true, false) => PartType::StandardNoBom,
+            (false, false) => PartType::Standard,
         };
-        if kind == PartType::StandardNoBom && no_board {
-            self.notes.note("a part that KiCad keeps off the board goes on it with Update PCB here", &who);
-        }
-        if kind == PartType::Standard && self.uses.iter().any(|u| u.no_bom) {
+        if !no_bom && !drawing && self.uses.iter().any(|u| u.no_bom) {
             self.notes.note("a part that KiCad leaves out of the bill of materials for some uses of its sheet is in it for all here", &who);
+        }
+        if !no_board && !drawing && self.uses.iter().any(|u| u.no_board) {
+            self.notes.note("a part that KiCad keeps off the board for some uses of its sheet is on it for all here", &who);
         }
         let footprint = field("Footprint");
         let component = Component {
@@ -231,7 +234,7 @@ impl Sx<'_> {
             attrs: PartAttrs { kind, locked: said("locked", "yes"), ..Default::default() },
         };
         let id = self.push(n, Kind::Component(component), Style::default());
-        self.placed.push(Placed { id, units, not_fitted: said("dnp", "yes"), drawing: kind == PartType::Graphical });
+        self.placed.push(Placed { id, units, not_fitted: said("dnp", "yes"), drawing });
         self.field_vars.clear();
     }
 

@@ -11,19 +11,28 @@
 //!   A net of a bus takes the name it has in the strongest name of the bus, on whichever sheet that
 //!   is, before the labels on the wires that leave the bus. Only names that count everywhere, and
 //!   labels on sheets the bus does not reach, compete with it.
+//! - Of names that count alike, a power port goes before a hidden pin on its sheet, then the name on
+//!   the highest of the sheets that entries join. Sheets joined only by a name that counts everywhere
+//!   are then equals: the first by the alphabet names the net.
+//! - A part that is not on the board joins its wires but does not name a net.
+//! - With more than one top sheet, each one's name is the first step of its paths.
 
 use crate::joints::{self, Joints};
 use crate::{MAX_BUS, Net, NetIssue, Netlist, PinRef, Uf, Unsure, channels, child_sheet, directives, entry_point, port_ends};
 use coppercraft_model::contact::Lines;
 use coppercraft_model::geom::Point;
-use coppercraft_model::sch::{Component, Kind, PartType, Pin, PortIo, Sheet, SheetSymbol, unit_letters};
+use coppercraft_model::sch::{Component, Kind, Pin, PortIo, Sheet, SheetSymbol, unit_letters};
 use coppercraft_model::{Id, Param, Project};
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The project parameters that hold KiCad's bus aliases: `BusAlias.USB` is the members of `USB`,
 /// with spaces between them.
 pub const ALIAS_PARAM: &str = "BusAlias.";
+
+/// The sheet parameter with KiCad's name of a top sheet, where the project has more than one.
+pub const TOP_PARAM: &str = "TopSheetName";
 
 /// What a name is on, weakest first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -40,6 +49,11 @@ enum Rank {
 impl Rank {
     fn everywhere(self) -> bool {
         self >= Rank::Pin
+    }
+
+    /// A pin counts as much as a power port on another sheet.
+    fn level(self) -> Rank {
+        if self == Rank::Pin { Rank::Power } else { self }
     }
 }
 
@@ -74,10 +88,10 @@ fn range(name: &str) -> Option<Vec<String>> {
 }
 
 /// The prefix and members of `USB{DP DM}`. The braces of `~{RST}`, `^{2}` and `_{IN}` are only how a
-/// text is drawn.
+/// text is drawn, and those of `${NAME}` are a variable's.
 fn braces(name: &str) -> Option<(&str, Vec<&str>)> {
     let inner = name.strip_suffix('}')?;
-    let marks = |c: char| matches!(c, '~' | '^' | '_');
+    let marks = |c: char| matches!(c, '~' | '^' | '_' | '$');
     let open = inner.match_indices('{').map(|m| m.0).find(|&i| !inner[..i].ends_with(marks))?;
     let (mut depth, mut from, mut out) = (0i32, open + 1, vec![]);
     for (i, c) in inner.char_indices().skip_while(|x| x.0 <= open) {
@@ -129,6 +143,8 @@ struct Name {
     drawn: bool,
     /// The net's name in the name of a bus.
     bus: bool,
+    /// What its net is before the names that count everywhere join more to it.
+    near: usize,
 }
 
 struct AtPin {
@@ -140,6 +156,7 @@ struct AtPin {
     whole: String,
     /// On a symbol that is only drawn, as a power flag.
     drawing: bool,
+    on_board: bool,
 }
 
 /// A port or a sheet entry.
@@ -157,6 +174,8 @@ struct Compiler<'a> {
     uf: Uf,
     keys: HashMap<Key, usize>,
     names: Vec<Name>,
+    /// The nodes with a name that joins on every sheet, which is done last.
+    everywhere: Vec<(usize, String)>,
     pins: Vec<AtPin>,
     ports: Vec<Way>,
     entries: Vec<Way>,
@@ -173,6 +192,24 @@ struct Compiler<'a> {
     loose: BTreeSet<(usize, Id)>,
     warnings: Vec<String>,
     aliases: Aliases<'a>,
+    /// Of each compiled sheet.
+    places: Vec<Place>,
+}
+
+/// Where a compiled sheet is in KiCad's names.
+#[derive(Default)]
+struct Place {
+    /// `/` for the top, `/Power/Buck/` below it.
+    path: String,
+    name: String,
+}
+
+impl Place {
+    /// A name with the variables that differ in each use of a sheet filled in.
+    fn fill<'b>(&self, text: &'b str) -> Cow<'b, str> {
+        if !text.contains("${SHEET") { return text.into() }
+        text.replace("${SHEETNAME}", &self.name).replace("${SHEETPATH}", &self.path).into()
+    }
 }
 
 /// What of a sheet is on wires and buses.
@@ -186,7 +223,7 @@ struct Drawn<'a> {
     /// Pins that connect to nothing: where, and which.
     never: Vec<(Point, String)>,
     /// Every name of a bus: (node, rank, bus, name).
-    bus_names: Vec<(usize, Rank, Bus, &'a str)>,
+    bus_names: Vec<(usize, Rank, Bus, String)>,
 }
 
 /// The name KiCad calls a net by, for a net that is named after this pin.
@@ -207,19 +244,19 @@ impl<'a> Compiler<'a> {
         let k = self.key(Key::Sheet(si, text.into()));
         self.uf.join(node, k);
         if rank.everywhere() {
-            let g = self.key(Key::Global(text.into()));
-            self.uf.join(node, g);
+            self.everywhere.push((node, text.into()));
         }
-        self.names.push(Name { node, rank, text: text.into(), sheet: si, drawn, bus: false });
+        self.names.push(Name { node, rank, text: text.into(), sheet: si, drawn, bus: false, near: 0 });
     }
 
     /// A label, port or power port at `at`: the name of a net or a bus.
     fn named(&mut self, d: &mut Drawn<'a>, rank: Rank, si: usize, text: &'a str, at: &[Point]) -> usize {
         let n = self.uf.add();
         d.points.extend(at.iter().map(|p| (n, *p, rank == Rank::Label)));
-        match bus(text, &self.aliases) {
-            Some(b) => d.bus_names.push((n, rank, b, text)),
-            None => self.call(n, rank, si, text, true),
+        let text = self.places[si].fill(text);
+        match bus(&text, &self.aliases) {
+            Some(b) => d.bus_names.push((n, rank, b, text.into_owned())),
+            None => self.call(n, rank, si, &text, true),
         }
         n
     }
@@ -229,16 +266,17 @@ impl<'a> Compiler<'a> {
         let mut same: HashMap<&str, usize> = HashMap::new();
         here().for_each(|p| *same.entry(library_name(p)).or_default() += 1);
         let unit = unit_letters(c);
-        let drawing = c.attrs.kind == PartType::Graphical;
+        let (drawing, on_board) = (c.designator.starts_with('#'), c.attrs.kind.on_board());
         for pin in here() {
             let n = self.uf.add();
             let r = &c.designator;
             // A pin named by its own number has no name.
             let name = library_name(pin);
             let bare = name.is_empty() || name == pin.number;
-            let whole = if bare { format!("{r}-Pad{}", pin.number) } else { format!("{r}{unit}-{name}-Pad{}", pin.number) };
-            let called = if bare || same[name] > 1 { whole.clone() } else { format!("{r}{unit}-{name}") };
-            self.pins.push(AtPin { node: n, pin: PinRef { designator: r.clone(), pin: pin.number.clone() }, called, whole, drawing });
+            let said = name.replace(' ', "_");
+            let whole = if bare { format!("{r}-Pad{}", pin.number) } else { format!("{r}{unit}-{said}-Pad{}", pin.number) };
+            let called = if bare || same[name] > 1 { whole.clone() } else { format!("{r}{unit}-{said}") };
+            self.pins.push(AtPin { node: n, pin: PinRef { designator: r.clone(), pin: pin.number.clone() }, called, whole, drawing, on_board });
             if let Some(net) = pin.power_net() {
                 self.call(n, Rank::Pin, si, net, false);
             }
@@ -263,8 +301,8 @@ impl<'a> Compiler<'a> {
             d.points.push((n, entry_point(ss, e), false));
             let b = bus(&e.name, &self.aliases);
             match &b {
-                Some(b) => d.bus_names.push((n, Rank::Entry, b.clone(), &e.name)),
-                None => self.names.push(Name { node: n, rank: Rank::Entry, text: e.name.clone(), sheet: si, drawn: false, bus: false }),
+                Some(b) => d.bus_names.push((n, Rank::Entry, b.clone(), e.name.clone())),
+                None => self.names.push(Name { node: n, rank: Rank::Entry, text: e.name.clone(), sheet: si, drawn: false, bus: false, near: 0 }),
             }
             if let Some(child) = child {
                 self.entries.push(Way { sheet: si, node: n, name: e.name.clone(), child, bus: b });
@@ -361,7 +399,7 @@ impl<'a> Compiler<'a> {
             on.entry(self.uf.find(b.0)).or_default().push(i);
         }
         for mut here in on.into_values() {
-            here.sort_by_key(|&i| (Reverse(d.bus_names[i].1), d.bus_names[i].3));
+            here.sort_by_key(|&i| (Reverse(d.bus_names[i].1), d.bus_names[i].3.as_str()));
             let first = &d.bus_names[here[0]];
             for &i in &here {
                 let (node, rank, bus, _) = &d.bus_names[i];
@@ -410,16 +448,32 @@ impl<'a> Compiler<'a> {
             }
         }
     }
+
+    fn join_everywhere(&mut self) {
+        for n in &mut self.names {
+            n.near = self.uf.find(n.node);
+        }
+        for (node, text) in std::mem::take(&mut self.everywhere) {
+            let g = self.key(Key::Global(text));
+            self.uf.join(node, g);
+        }
+    }
 }
 
-/// The path of each compiled sheet in KiCad's names: `/` for the top, `/Power/Buck/` below it.
-fn paths(design: &channels::Design) -> Vec<String> {
-    let symbols: HashMap<u64, &str> = design.project.sheets.iter().flat_map(|s| s.items.iter()).filter_map(|i| if let Kind::SheetSymbol(s) = &i.kind { Some((i.id.0, channels::symbol_name(&s.name))) } else { None }).collect();
+fn places(design: &channels::Design) -> Vec<Place> {
+    let sheets = &design.project.sheets;
+    let symbols: HashMap<u64, (&str, usize)> = sheets.iter().enumerate().flat_map(|(si, s)| s.items.iter().map(move |i| (si, i))).filter_map(|(si, i)| if let Kind::SheetSymbol(s) = &i.kind { Some((i.id.0, (channels::symbol_name(&s.name), si))) } else { None }).collect();
     let step = |s: &str| {
-        let (id, number) = s.split_once(':').map_or((s, ""), |(id, n)| (id, n));
-        format!("{}{number}/", id.parse().ok().and_then(|id: u64| symbols.get(&id)).unwrap_or(&""))
+        let (id, number) = s.split_once(':').unwrap_or((s, ""));
+        let (name, on) = id.parse().ok().and_then(|id: u64| symbols.get(&id).copied())?;
+        Some((format!("{name}{number}"), on))
     };
-    design.instances.iter().map(|i| format!("/{}", i.path.split('/').filter(|s| !s.is_empty()).map(step).collect::<String>())).collect()
+    design.instances.iter().enumerate().map(|(si, i)| {
+        let steps: Vec<(String, usize)> = i.path.split('/').filter_map(step).collect();
+        let top = coppercraft_model::param(&sheets[steps.first().map_or(si, |s| s.1)].params, TOP_PARAM);
+        let path = top.into_iter().chain(steps.iter().map(|s| s.0.as_str())).map(|s| format!("{s}/")).collect::<String>();
+        Place { path: format!("/{path}"), name: steps.last().map_or("Root", |s| &s.0).into() }
+    }).collect()
 }
 
 /// The pins and names on one net.
@@ -437,18 +491,28 @@ fn from_pins(g: &Group) -> String {
     if g.unwired || pins.len() < 2 {
         return format!("unconnected-({})", pins.iter().map(|p| p.whole.as_str()).min().unwrap_or(""));
     }
-    let best = pins.iter().map(|p| (p.called == p.whole, p.called.as_str())).min();
+    let on_board = pins.iter().any(|p| p.on_board);
+    let best = pins.iter().filter(|p| p.on_board == on_board).map(|p| (p.called == p.whole, p.called.as_str())).min();
     format!("Net-({})", best.map_or("", |b| b.1))
 }
 
 /// The name of those on a net that KiCad calls it by. `place` is how deep a name's sheet is, and the
 /// name with its path.
 fn strongest<'a>(names: &[&'a Name], place: impl Fn(&Name) -> (usize, String)) -> Option<&'a Name> {
-    let best = |of: &mut dyn Iterator<Item = (Rank, &'a Name)>| of.min_by_key(|(rank, n)| (Reverse(*rank), place(n))).map(|(_, n)| n);
-    let Some(bus) = best(&mut names.iter().filter(|n| n.bus).map(|n| (n.rank, *n))) else { return best(&mut names.iter().map(|n| (n.rank, *n))) };
+    let mut near: BTreeMap<usize, Vec<&Name>> = BTreeMap::new();
+    names.iter().for_each(|n| near.entry(n.near).or_default().push(n));
+    near.values().filter_map(|names| strongest_near(names, &place)).min_by_key(|(rank, n)| (Reverse(*rank), place(n).1)).map(|(_, n)| n)
+}
+
+/// The same for the names that are on one net by wires, buses, sheet entries and names on one sheet.
+fn strongest_near<'a>(names: &[&'a Name], place: impl Fn(&Name) -> (usize, String)) -> Option<(Rank, &'a Name)> {
+    let ports: HashSet<usize> = names.iter().filter(|n| n.rank == Rank::Power).map(|n| n.sheet).collect();
+    let names: Vec<&Name> = names.iter().copied().filter(|n| n.rank != Rank::Pin || !ports.contains(&n.sheet)).collect();
+    let best = |of: &mut dyn Iterator<Item = (Rank, &'a Name)>| of.min_by_key(|(rank, n)| (Reverse(rank.level()), place(n))).map(|(rank, n)| (rank.level(), n));
+    let Some((rank, bus)) = best(&mut names.iter().filter(|n| n.bus).map(|n| (n.rank, *n))) else { return best(&mut names.iter().map(|n| (n.rank, *n))) };
     let reached: HashSet<usize> = names.iter().filter(|n| n.bus).map(|n| n.sheet).collect();
     let others = names.iter().filter(|n| !n.bus && (n.rank.everywhere() || !reached.contains(&n.sheet)));
-    best(&mut others.map(|n| (n.rank, *n)).chain([(bus.rank.max(Rank::Label), bus)]))
+    best(&mut others.map(|n| (n.rank, *n)).chain([(rank.max(Rank::Label), bus)]))
 }
 
 /// The names drawn on one net that differ on the sheet of its own name.
@@ -459,12 +523,13 @@ fn other_names(best: &Name, names: &[&Name]) -> Vec<String> {
 
 pub(crate) fn netlist_of(design: &channels::Design) -> Netlist {
     let project = &*design.project;
-    let mut c = Compiler { aliases: aliases(project), warnings: design.issues.iter().map(|i| i.message.clone()).collect(), ..Default::default() };
+    let mut c = Compiler { aliases: aliases(project), places: places(design), warnings: design.issues.iter().map(|i| i.message.clone()).collect(), ..Default::default() };
     for (si, sheet) in project.sheets.iter().enumerate() {
         c.sheet(project, si, sheet);
     }
     c.go_down(project);
-    let Compiler { mut uf, names, pins, items, port_nodes, entry_nodes, sets, on_blanket, on_bus, unwired, sides, loose, mut warnings, .. } = c;
+    c.join_everywhere();
+    let Compiler { mut uf, names, pins, items, port_nodes, entry_nodes, sets, on_blanket, on_bus, unwired, sides, loose, mut warnings, places, .. } = c;
 
     let mut groups: BTreeMap<usize, Group> = BTreeMap::new();
     for p in &pins {
@@ -480,9 +545,8 @@ pub(crate) fn netlist_of(design: &channels::Design) -> Netlist {
             g.unwired = true;
         }
     }
-    let paths = paths(design);
-    let full = |n: &Name| if n.rank.everywhere() { n.text.clone() } else { format!("{}{}", paths[n.sheet], n.text) };
-    let deep = |n: &Name| paths[n.sheet].matches('/').count();
+    let full = |n: &Name| if n.rank.everywhere() { n.text.clone() } else { format!("{}{}", places[n.sheet].path, n.text) };
+    let deep = |n: &Name| places[n.sheet].path.matches('/').count();
     let mut about = HashMap::new();
     let mut taken: HashMap<String, usize> = HashMap::new();
     let mut root_name: HashMap<usize, String> = HashMap::new();

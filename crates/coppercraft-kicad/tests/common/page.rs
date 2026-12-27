@@ -84,8 +84,8 @@ impl Page {
         let id = uuid();
         let (x, y) = (mm(at.0), mm(at.1));
         let pins: String = pins.iter().enumerate().map(|(i, n)| format!("(pin \"{n}\" input (at {x} {} 180) {FONT} (uuid \"{}\"))", mm(at.1 + 1.0 + i as f64), uuid())).collect();
-        let more = if more.contains("dnp") { more.to_string() } else { format!("(dnp no) {more}") };
-        self.add(&format!("(sheet (at {x} {y}) (size {} {}) (exclude_from_sim no) (in_bom yes) (on_board yes) {more} (stroke (width 0) (type solid)) (fill (color 0 0 0 0)) (uuid \"{id}\") (property \"Sheetname\" \"{name}\" (at {x} {y} 0) {FONT}) (property \"Sheetfile\" \"{file}\" (at {x} {y} 0) {FONT}) {pins})", mm(4.0), mm(6.0)));
+        let flags: String = ["in_bom yes", "on_board yes", "dnp no"].iter().filter(|f| !more.contains(f.split(' ').next().unwrap())).map(|f| format!("({f})")).collect();
+        self.add(&format!("(sheet (at {x} {y}) (size {} {}) (exclude_from_sim no) {flags} {more} (stroke (width 0) (type solid)) (fill (color 0 0 0 0)) (uuid \"{id}\") (property \"Sheetname\" \"{name}\" (at {x} {y} 0) {FONT}) (property \"Sheetfile\" \"{file}\" (at {x} {y} 0) {FONT}) {pins})", mm(4.0), mm(6.0)));
         id
     }
 
