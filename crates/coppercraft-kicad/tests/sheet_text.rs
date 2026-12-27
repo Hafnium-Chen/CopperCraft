@@ -124,6 +124,8 @@ fn plain_labels_have_no_box_and_global_ones_are_off_the_wire() {
     for (id, x, y) in [(51, 200.0, 60.0), (54, 240.0, 60.0), (57, 240.0, 57.46), (60, 200.0, 57.46)] {
         items.extend([wire(id, at(x, y), at(x + 15.0, y)), label(id + 1, at(x + 15.0, y), if y == 60.0 { "ROW1" } else { "ROW2" })]);
     }
+    // A global label on a sloped wire stays where it was or goes to an end, never along the slope.
+    items.extend([wire(71, at(200.0, 20.0), at(231.0, 27.0)), label(72, at(215.5, 23.5), "SLOPE"), label(73, at(231.0, 27.0), "OTHER")]);
     let (dir, sheet) = write(&one_sheet(items), "one-global");
     std::fs::remove_dir_all(dir).ok();
     let found = |name| labels(&sheet, name).into_iter().map(|(k, x, y, a, j)| (k, x.round(), y.round(), a, j)).collect::<Vec<_>>();
@@ -133,6 +135,8 @@ fn plain_labels_have_no_box_and_global_ones_are_off_the_wire() {
     assert_eq!(found("VIN"), [("label", 65.0, 90.0, 0.0, "left bottom".to_string())]);
     assert_eq!(found("TWO"), [("global_label", 200.0, 100.0, 180.0, "right".to_string())]);
     assert_eq!(found("NAMES"), [("global_label", 230.0, 100.0, 0.0, "left".to_string())]);
+    let slope = labels(&sheet, "SLOPE").into_iter().map(|l| (l.0, l.1, l.2)).collect::<Vec<_>>();
+    assert!(matches!(slope[..], [("global_label", x, y)] if [(200.0, 20.0), (215.5, 23.5), (231.0, 27.0)].iter().any(|p| (p.0 - x).abs() < 0.001 && (p.1 - y).abs() < 0.001)), "{slope:?}");
     let boxed = |name: &'static str| found(name).into_iter().filter(|l| l.0 == "global_label").map(|l| l.1).collect::<Vec<_>>();
     assert_eq!((boxed("ROW1"), boxed("ROW2")), (Vec::<f64>::new(), Vec::<f64>::new()));
 }

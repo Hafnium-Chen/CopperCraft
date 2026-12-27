@@ -383,9 +383,15 @@ impl Places<'_> {
             let along = pt(mm(TEXT_MM), 0).rotated(heading(w[0], w[1]));
             for k in 1..=8 {
                 for at in [l.at + along * k, l.at - along * k] {
-                    // Off the wire's own ends, where other things join it.
-                    if distance_to_segment(at, w[0], w[1]) <= ROUNDING && w.iter().all(|p| p.distance(at) > ROUNDING) {
+                    // Off the wire's own ends, where other things join it. A sloped wire's points are
+                    // rounded in the file, so a label along one could end up beside it.
+                    let straight = w[0].x == w[1].x || w[0].y == w[1].y;
+                    if straight && distance_to_segment(at, w[0], w[1]) <= ROUNDING && w.iter().all(|p| p.distance(at) > ROUNDING) {
                         let taken = self.taken(at);
+                        // More or fewer than the wire's two ways: another thing joins it here.
+                        if taken.len() != 2 {
+                            continue;
+                        }
                         tries.extend([90.0, 270.0].map(|a| Written { at, ..here(a) }).into_iter().filter(|w| !taken.contains(&w.angle)).map(|w| (2 + k as usize, w)));
                     }
                 }
