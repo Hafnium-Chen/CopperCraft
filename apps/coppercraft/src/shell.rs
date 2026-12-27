@@ -600,6 +600,11 @@ impl Shell {
         if command == "app.cancel" && net_pick::active() {
             return net_pick::cancel();
         }
+        // Esc while Zoom Area, Highlight Nets and the like wait for a click stops them and nothing else.
+        if command == "app.cancel" && viewcmds::stop() {
+            self.two = Default::default();
+            return;
+        }
         // Esc with the button down on a shape drops the shape and keeps the tool.
         if command == "app.cancel" && self.two_drop() {
             return;
