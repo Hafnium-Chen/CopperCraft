@@ -211,19 +211,18 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # feed.xml carries the signature of each package and is signed itself. Without the key the
-      # release goes out unsigned, and whoever publishes the update feed signs it.
+      # feed.xml carries the signature of each package and is signed itself.
       - name: Sign the packages and the feed that names them
         env:
           SPARKLE_SIGNING_KEY: ${{ secrets.SPARKLE_SIGNING_KEY }}
           TAG: v${{ needs.version.outputs.version }}
         run: |
           if [ -z "$SPARKLE_SIGNING_KEY" ]; then
-            echo "::warning::No SPARKLE_SIGNING_KEY: the release is not signed."
-          else
-            DOWNLOADS_URL="$DOWNLOADS_ADDRESS" bash scripts/ci/sign_feed.sh dist
-            rm dist/appcast.xml
+            echo "::error::The release environment has no SPARKLE_SIGNING_KEY, and a release is never published unsigned."
+            exit 1
           fi
+          DOWNLOADS_URL="$DOWNLOADS_ADDRESS" bash scripts/ci/sign_feed.sh dist
+          rm dist/appcast.xml
           (cd dist && sha256sum -- * >../SHA256SUMS && mv ../SHA256SUMS .)
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
