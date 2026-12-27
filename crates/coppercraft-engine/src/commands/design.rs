@@ -660,10 +660,10 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
 
 /// Keeps at most `limit` of the violations (0 keeps all), in their order. Each kind gets an equal
 /// share, errors first, and what a small kind does not use goes to the others, so hundreds of one
-/// kind cannot hide the rest.
-fn cap(found: &mut Vec<Value>, limit: usize) {
+/// kind cannot hide the rest. Returns the kept indices in `found`.
+fn cap(found: &mut Vec<Value>, limit: usize) -> Vec<usize> {
     if limit == 0 || found.len() <= limit {
-        return;
+        return (0..found.len()).collect();
     }
     let mut kinds: Vec<(bool, &Value, Vec<usize>)> = vec![];
     for (i, v) in found.iter().enumerate() {
@@ -686,8 +686,10 @@ fn cap(found: &mut Vec<Value>, limit: usize) {
             break;
         }
     }
+    let kept: Vec<usize> = keep.iter().enumerate().filter_map(|(i, &k)| k.then_some(i)).collect();
     let mut keep = keep.into_iter();
     found.retain(|_| keep.next() == Some(true));
+    kept
 }
 
 /// Every DRC check of `b` (a board of `p`, or its flattened panel), with Altium's Component
@@ -717,11 +719,11 @@ pub(crate) fn drc(p: &coppercraft_model::Project, b: &coppercraft_model::pcb::Bo
     super::drc_waive::Found { by_box, ..super::drc_waive::split(b, found) }
 }
 
-cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance, component clearance (courtyards, and the 3D bodies against each other and the board edge; on an Altium board whose rule tests 3D bodies, a part with a height but no body counts as a box round its footprint, and `judged_by_box` counts and names those) and unrouted nets. `count` and `errors` are always the true totals and `kinds` counts each kind. Only `limit` violations are listed (default: the board's Board Options, 500; 0 lists all): then `capped` is true, `shown` says how many are listed and `message` says so. Returns the violations, among them one `pour_out_of_date` warning per pour whose fill no longer matches the copper around it (DRC never repours; `stale_pours` lists their ids for pcb.pour.repour) and one `pour_blocked` warning per pour that can never fill because pours of other nets above it cover all of it (pcb.pour.unblock fixes the order). Violations accepted with pcb.drc.waive are not counted: they are under `waived` with their `reason`, and `lapsed_waivers` lists waivers whose violation is gone or has changed.", edits: false, effect: Reads,
+cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance, component clearance (courtyards, and the 3D bodies against each other and the board edge; on an Altium board whose rule tests 3D bodies, a part with a height but no body counts as a box round its footprint, and `judged_by_box` counts and names those) and unrouted nets. `count` and `errors` are always the true totals and `kinds` counts each kind. Only `limit` violations are listed (default: the board's Board Options, 500; 0 lists all): then `capped` is true, `shown` says how many are listed and `message` says so. With `areas: true`, each listed violation that has one also gives `area`: closed outlines of the place at fault in nanometres. Returns the violations, among them one `pour_out_of_date` warning per pour whose fill no longer matches the copper around it (DRC never repours; `stale_pours` lists their ids for pcb.pour.repour) and one `pour_blocked` warning per pour that can never fill because pours of other nets above it cover all of it (pcb.pour.unblock fixes the order). Violations accepted with pcb.drc.waive are not counted: they are under `waived` with their `reason`, and `lapsed_waivers` lists waivers whose violation is gone or has changed.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, limit: Option<usize> }
+        struct A { #[serde(default)] board: usize, limit: Option<usize>, #[serde(default)] areas: bool }
         let a: A = params("pcb.drc", v)?;
         s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         // On a panel: every copy, against its neighbours and the rails.
@@ -736,6 +738,7 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
             j
         };
         let mut violations: Vec<Value> = found.open.iter().map(as_json).collect();
+        let mut sources: Vec<Option<&coppercraft_drc::Violation>> = found.open.iter().map(Some).collect();
         let waived: Vec<Value> = found.waived.iter().map(|(x, reason)| {
             let mut j = as_json(x);
             j["reason"] = json!(reason);
@@ -748,6 +751,7 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
             violations.extend(super::pour::stale_violations(s, a.board, &stale));
         }
         violations.extend(super::pour_manage::blocked_violations(&s.project.boards[a.board]));
+        sources.resize(violations.len(), None);
         // The rules this run checked (defaults stand in for kinds the board has no rule of), so a
         // pass can say what it passed.
         let rules: Vec<Value> = coppercraft_drc::evaluated_rules(b).iter().map(|(k, name)| json!({"name": name, "kind": coppercraft_drc::violation_kind(k).map_or_else(|| json!(k.name()), |v| json!(v))})).collect();
@@ -758,7 +762,16 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
             *n = json!(n.as_u64().unwrap_or(0) + 1);
         }
         let limit = a.limit.unwrap_or_else(|| s.project.boards[a.board].options.as_ref().and_then(|o| o.max_violations).unwrap_or(coppercraft_model::pcb::DEFAULT_MAX_VIOLATIONS));
-        cap(&mut violations, limit);
+        let kept = cap(&mut violations, limit);
+        if a.areas {
+            for (x, &i) in violations.iter_mut().zip(&kept) {
+                let Some(v) = sources.get(i).and_then(|s| *s) else { continue };
+                let area = coppercraft_drc::area(b, v);
+                if !area.is_empty() {
+                    x["area"] = json!(area.iter().map(|poly| poly.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>()).collect::<Vec<_>>());
+                }
+            }
+        }
         let shown = violations.len();
         let mut out = json!({"count": count, "errors": errors, "shown": shown, "capped": shown < count, "kinds": kinds, "violations": violations, "stale_pours": stale, "rules": rules, "waived": waived, "lapsed_waivers": found.lapsed});
         if shown < count {
@@ -1114,9 +1127,9 @@ mod cap_tests {
         let mut found: Vec<Value> = (0..20).map(|_| v("short", "error")).collect();
         found.extend([v("silk_to_silk", "warning"), v("width", "error"), v("width", "error")]);
         let mut all = found.clone();
-        cap(&mut all, 0);
+        let _ = cap(&mut all, 0);
         assert_eq!(all.len(), 23);
-        cap(&mut found, 6);
+        let _ = cap(&mut found, 6);
         let n = |k: &str| found.iter().filter(|x| x["kind"] == k).count();
         assert_eq!((n("short"), n("width"), n("silk_to_silk")), (3, 2, 1));
 
@@ -1140,5 +1153,29 @@ mod cap_tests {
         assert_eq!(report["count"].as_u64(), Some(count));
         assert_eq!(report["rules"].as_array().unwrap().iter().map(|r| r["count"].as_u64().unwrap()).sum::<u64>(), count);
         std::fs::remove_file(report["path"].as_str().unwrap()).ok();
+    }
+}
+
+#[cfg(test)]
+mod area_tests {
+    use super::*;
+
+    #[test]
+    fn pcb_drc_lists_an_area_only_when_asked() {
+        let mut s = crate::session();
+        s.run("project.new", json!({"name": "t"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["2mm", "2mm"], ["8mm", "2mm"]], "width": "0.2mm", "net": "A"})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["2mm", "2.3mm"], ["8mm", "2.3mm"]], "width": "0.2mm", "net": "B"})).unwrap();
+        let clearance = |r: &Value| r["violations"].as_array().unwrap().iter().find(|v| v["kind"] == "clearance").cloned().expect("a clearance violation");
+        let plain = s.run("pcb.drc", json!({"board": 0})).unwrap();
+        assert!(clearance(&plain).get("area").is_none());
+        let with = s.run("pcb.drc", json!({"board": 0, "areas": true})).unwrap();
+        let clr = clearance(&with);
+        let area = clr["area"].as_array().unwrap();
+        assert!(!area.is_empty());
+        assert!(area[0].as_array().unwrap().len() > 2);
+        assert!(area[0][0].is_array() && area[0][0].as_array().unwrap().len() == 2);
     }
 }

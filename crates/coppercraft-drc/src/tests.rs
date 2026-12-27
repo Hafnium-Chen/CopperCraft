@@ -609,3 +609,27 @@ fn an_edge_rule_can_leave_out_the_pours_of_a_polygon_class() {
     let v: Vec<Violation> = run(&b).into_iter().filter(|v| matches!(v.kind, Kind::EdgeClearance | Kind::UncheckedScope)).collect();
     assert_eq!(v.iter().map(|v| v.items.clone()).collect::<Vec<_>>(), [vec![ItemRef::Item(Id(2))]], "{v:?}");
 }
+
+#[test]
+fn a_clearance_fault_has_the_area_between_its_tracks() {
+    let mut b = board();
+    b.items = vec![track(1, n(0), (0.0, 0.0), (5.0, 0.0), 0.2), track(2, n(1), (0.0, 0.3), (5.0, 0.3), 0.2)].into_iter().map(Into::into).collect();
+    let v = run(&b).into_iter().find(|v| v.kind == Kind::Clearance).expect("a clearance violation");
+    let polys = area(&b, &v);
+    assert_eq!(polys.len(), 1);
+    let p = &polys[0];
+    assert!(p.len() > 2, "{p:?}");
+    let (min, max) = p.iter().fold((p[0], p[0]), |(lo, hi), &q| (pt(lo.x.min(q.x), lo.y.min(q.y)), pt(hi.x.max(q.x), hi.y.max(q.y))));
+    let (x0, x1, y0, y1) = (mm(0.0), mm(5.0), mm(0.0), mm(0.3));
+    assert!(min.x >= x0 && max.x <= x1 && min.y >= y0 && max.y <= y1, "{p:?}");
+    assert!(p.iter().all(|q| q.y > y0 && q.y < y1), "the area lies between the two tracks: {p:?}");
+}
+
+#[test]
+fn an_unrouted_net_has_no_area() {
+    let mut b = board();
+    b.items = vec![pad(1, "1", n(0), (0.0, 0.0)), pad(2, "2", n(0), (5.0, 0.0))].into_iter().map(Into::into).collect();
+    let v = run(&b);
+    assert_eq!(kinds(&v), vec![Kind::Unrouted]);
+    assert!(area(&b, &v[0]).is_empty());
+}
