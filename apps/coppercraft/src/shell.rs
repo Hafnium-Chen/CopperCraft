@@ -668,7 +668,7 @@ impl Shell {
             "app.new.schematic" => return self.add_document(DocKind::Schematic),
             "app.new.pcb" => return self.add_document(DocKind::Pcb),
             "app.home" => return self.home_show(),
-            "help.release_notes" => return self.whats_new_show(false),
+            "help.release_notes" => return self.whats_new_show(),
             "help.set_up" => return self.set_up_show(),
             "help.report_bug" => return self.report_show(report::Kind::Bug),
             "help.request_feature" => return self.report_show(report::Kind::Feature),
