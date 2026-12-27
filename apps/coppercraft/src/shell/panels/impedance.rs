@@ -45,6 +45,14 @@ fn shortened(text: &str) -> String {
     out
 }
 
+/// A note wrapped to `width`, the page's own width rather than a scroll area's content width.
+fn note(ui: &mut Ui, width: f32, text: egui::RichText) {
+    ui.scope(|ui| {
+        ui.set_max_width(width);
+        ui.add(egui::Label::new(text).wrap());
+    });
+}
+
 impl Shell {
     /// What `pcb.impedance.suggest` says of board `bi`, worked out again only when the design changes.
     fn impedance_suggest(&mut self, ui: &mut Ui, bi: usize) -> Vec<(Suggestion, bool)> {
@@ -79,6 +87,7 @@ impl Shell {
     pub(super) fn pn_impedance(&mut self, ui: &mut Ui, bi: usize) {
         let mut suggest = if self.session.project.boards.get(bi).is_some_and(|b| b.impedance.is_empty()) { self.impedance_suggest(ui, bi) } else { vec![] };
         let Some(b) = self.session.project.boards.get(bi) else { return };
+        let width = ui.available_width();
         let mm = self.units_mm;
         let len = move |t: String| if t.trim().parse::<f64>().is_ok() { format!("{}{}", t.trim(), if mm { "mm" } else { "mil" }) } else { t };
         let sel_id = egui::Id::unique(("impedance_profile", bi));
@@ -110,7 +119,7 @@ impl Shell {
             }
         });
         let Some(p) = b.impedance.get(sel) else {
-            ui.weak("This board has no impedance profiles saved in it. Add one, and Width or Differential Pairs Routing rules can take their widths from it.");
+            note(ui, width, egui::RichText::new("This board has no impedance profiles saved in it. Add one, and Width or Differential Pairs Routing rules can take their widths from it.").weak());
             if !suggest.is_empty() {
                 ui.add_space(4.0);
                 ui.weak("Texts on the board name these:");
@@ -177,7 +186,6 @@ impl Shell {
                     _ => "default".into(),
                 };
                 let edited = cell(ui, cells, format!("imp:{sel}:gap"), &now, 70.0);
-                ui.weak("(a length, 1.5w for a multiple of the width, or empty for 0.15 mm)");
                 if let Some(t) = edited {
                     let t = t.trim().to_string();
                     let ratio = t.strip_suffix(['w', 'W']).and_then(|r| r.trim().parse::<f64>().ok());
@@ -189,6 +197,9 @@ impl Shell {
                 }
             }
         });
+        if p.differential {
+            note(ui, width, egui::RichText::new("(a length, 1.5w for a multiple of the width, or empty for 0.15 mm)").weak());
+        }
         ui.add_space(4.0);
         let stack = &b.stack;
         let name_of = |l: Option<pcb::Layer>| l.and_then(|l| stack.layers.iter().find(|x| x.layer == Some(l))).map_or("None".to_string(), |x| x.name.clone());
@@ -268,12 +279,46 @@ impl Shell {
             });
             ui.add_space(6.0);
             for w in solved.iter().flatten().filter_map(|x| x.warning.as_ref()) {
-                ui.colored_label(Color32::from_rgb(0xe0, 0xa0, 0x30), format!("{}{}", w[..1].to_uppercase(), &w[1..]));
+                note(ui, width, egui::RichText::new(format!("{}{}", w[..1].to_uppercase(), &w[1..])).color(Color32::from_rgb(0xe0, 0xa0, 0x30)));
             }
-            ui.weak(format!("Worked out from the electric field of the cross-section, to {} for the heights, Dk and copper of the stack. Those vary more than that at the fab, so ask yours to confirm the width. Outer layers are bare copper unless Solder mask is ticked. Widths follow the stack as it changes.", imp::ACCURACY));
+            note(ui, width, egui::RichText::new(format!("Worked out from the electric field of the cross-section, to {} for the heights, Dk and copper of the stack. Those vary more than that at the fab, so ask yours to confirm the width. Outer layers are bare copper unless Solder mask is ticked. Widths follow the stack as it changes.", imp::ACCURACY)).weak());
         });
         ui.data_mut(|d| d.insert_temp(sel_id, sel));
         self.engine_each(ops);
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use egui::{Pos2, Rect, vec2};
+    use serde_json::json;
+
+    #[test]
+    fn the_impedance_hint_and_footnote_wrap_within_a_narrow_page() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.session.run("pcb.impedance.profile", json!({"board": 0, "name": "90R Diff", "target": 90, "differential": true})).unwrap();
+        let (w, h) = (700.0, 900.0);
+        let mut painted: Vec<(String, Rect, Rect)> = vec![];
+        for _ in 0..4 {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, h))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| s.pn_impedance(ui, 0));
+            out.textures_delta.clear();
+            painted.clear();
+            fn texts(clip: Rect, s: &egui::Shape, out: &mut Vec<(String, Rect, Rect)>) {
+                match s {
+                    egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect(), clip)),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| texts(clip, s, out)),
+                    _ => {}
+                }
+            }
+            out.shapes.iter().for_each(|s| texts(s.clip_rect, &s.shape, &mut painted));
+        }
+        assert!(painted.iter().all(|(_, _, clip)| clip.max.x <= w + 0.01), "a clip goes past the right edge");
+        for start in ["(a length", "Worked out from"] {
+            let (text, r, _) = painted.iter().find(|(t, ..)| t.starts_with(start)).unwrap_or_else(|| panic!("no {start}: {:?}", painted.iter().map(|t| &t.0).collect::<Vec<_>>()));
+            assert!(r.right() <= w, "{start} runs past the right edge: {r:?} {text:?}");
+            assert!(r.height() > 20.0 || text.contains('\n'), "{start} did not wrap");
+        }
+    }
+}

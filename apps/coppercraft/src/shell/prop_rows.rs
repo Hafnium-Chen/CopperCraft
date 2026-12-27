@@ -62,14 +62,16 @@ fn elided_font(ui: &Ui, text: &str, font: FontId, colour: Color32, width: f32) -
 }
 
 /// `text` from `left`, centred on the height of `rect`, cut with an ellipsis at `width`.
-fn write(ui: &Ui, rect: Rect, left: f32, text: &str, size: f32, colour: Color32, width: f32) {
-    write_font(ui, rect, left, text, FontId::proportional(size), colour, width);
+fn write(ui: &Ui, rect: Rect, left: f32, text: &str, size: f32, colour: Color32, width: f32) -> bool {
+    write_font(ui, rect, left, text, FontId::proportional(size), colour, width)
 }
 
-/// [`write`] in a font of its own, such as a medium weight.
-pub fn write_font(ui: &Ui, rect: Rect, left: f32, text: &str, font: FontId, colour: Color32, width: f32) {
+/// [`write`] in a font of its own, such as a medium weight. True when the text was cut.
+pub fn write_font(ui: &Ui, rect: Rect, left: f32, text: &str, font: FontId, colour: Color32, width: f32) -> bool {
     let galley = elided_font(ui, text, font, colour, width);
+    let cut = galley.elided;
     ui.painter().galley(pos2(left, rect.center().y - galley.size().y / 2.0), galley, colour);
+    cut
 }
 
 /// What the panel is about, a line under it, and an optional button. True when the button was clicked.
@@ -226,20 +228,25 @@ pub fn say(ui: &mut Ui, label: &str, tip: &str, text: &str, colour: Color32) -> 
 }
 
 fn row_in<R>(ui: &mut Ui, height: f32, label: &str, tip: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let hover = |r: Response| if tip.is_empty() { r } else { r.on_hover_text(tip) };
+    let hover = |r: Response, cut: bool| match (cut, tip.is_empty()) {
+        (true, true) => r.on_hover_text(label),
+        (true, false) => r.on_hover_text(format!("{label}\n{tip}")),
+        (false, true) => r,
+        (false, false) => r.on_hover_text(tip),
+    };
     if ui.available_width() < NARROW {
         return ui
             .vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                hover(ui.label(dim(label, text_size(ui))));
+                hover(ui.label(dim(label, text_size(ui))), false);
                 ui.horizontal(add).inner
             })
             .inner;
     }
     ui.horizontal(|ui| {
         let (rect, r) = ui.allocate_exact_size(vec2(LABEL, height), Sense::hover());
-        write(ui, rect, rect.left(), label, text_size(ui), Tokens::get().text_dim, LABEL);
-        hover(r);
+        let cut = write(ui, rect, rect.left(), label, text_size(ui), Tokens::get().text_dim, LABEL);
+        hover(r, cut);
         add(ui)
     })
     .inner
@@ -507,4 +514,23 @@ pub fn chip_in(ui: &mut Ui, label: &str, tip: &str, on: bool) -> Response {
     ui.painter().rect(rect, 14.0, if on { t.accent_soft } else { Color32::TRANSPARENT }, Stroke::new(1.0, edge), StrokeKind::Inside);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, c);
     r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_cut_name_is_marked_for_its_hover() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 100.0))), ..Default::default() };
+        let mut frame = ctx.run_ui(input, |ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(84.0, 20.0), Sense::hover());
+            let short = write(ui, rect, rect.left(), "Width", 14.0, Color32::WHITE, 84.0);
+            let long = write(ui, rect, rect.left(), "Differential Pairs Routing", 14.0, Color32::WHITE, 84.0);
+            assert!(!short, "a short name fits");
+            assert!(long, "a long name is cut");
+        });
+        frame.textures_delta.clear();
+    }
 }
