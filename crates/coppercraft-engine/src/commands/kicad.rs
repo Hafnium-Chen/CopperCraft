@@ -91,6 +91,7 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use std::collections::BTreeSet;
 
     #[test]
     fn exports_a_board_and_reports_the_files() {
@@ -247,5 +248,149 @@ mod tests {
         again.run("project.open", json!({"path": s.path})).unwrap();
         assert!(again.project.boards == s.project.boards && again.project.sheets == s.project.sheets);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    const FONT: &str = "(effects (font (size 1.27 1.27)))";
+
+    fn yn(v: bool) -> &'static str {
+        if v { "yes" } else { "no" }
+    }
+
+    fn pin(number: &str) -> String {
+        format!("(pin passive line (at 0 0 0) (length 1.27) (name \"~\" {FONT}) (number \"{number}\" {FONT}))")
+    }
+
+    fn library() -> String {
+        let fields = |name: &str| ["Reference", "Value", "Footprint", "Datasheet"].iter().map(|f| format!("(property \"{f}\" \"{name}\" (at 0 0 0) {FONT})")).collect::<String>();
+        format!("(symbol \"L:R\" (in_bom yes) (on_board yes) {} (symbol \"R_1_1\" {} {})) (symbol \"L:U\" (in_bom yes) (on_board yes) {} (symbol \"U_1_1\" {}) (symbol \"U_2_1\" {}))",
+            fields("R"), pin("1"), pin("2"), fields("U"), pin("1"), pin("2"))
+    }
+
+    fn part(id: &str, lib: &str, unit: u32, x: f64, y: f64, dnp: bool, in_bom: bool, value: &str, instances: &str) -> String {
+        format!("(symbol (lib_id \"L:{lib}\") (at {x} {y} 0) (unit {unit}) (exclude_from_sim no) (in_bom {}) (on_board yes) (dnp {}) (uuid \"{id}\") (property \"Reference\" \"R?\" (at {x} {y} 0) {FONT}) (property \"Value\" \"{value}\" (at {x} {y} 0) {FONT}) (property \"Footprint\" \"L:R_0402\" (at {x} {y} 0) {FONT}) {instances})", yn(in_bom), yn(dnp))
+    }
+
+    fn var(name: &str, dnp: Option<bool>, fields: &[(&str, &str)]) -> String {
+        let dnp = dnp.map_or_else(String::new, |yes| format!("(dnp {})", yn(yes)));
+        let fields: String = fields.iter().map(|(n, v)| format!("(field (name \"{n}\") (value \"{v}\"))")).collect();
+        format!("(variant (name \"{name}\") {dnp} {fields})")
+    }
+
+    fn inst(path: &str, reference: &str, unit: u32, variants: &str) -> String {
+        format!("(path \"{path}\" (reference \"{reference}\") (unit {unit}) {variants})")
+    }
+
+    fn instances(paths: &str) -> String {
+        format!("(instances (project \"Demo\" {paths}))")
+    }
+
+    fn sheet_inst(path: &str, page: &str, variants: &str) -> String {
+        format!("(instances (project \"Demo\" (path \"{path}\" (page \"{page}\") {variants})))")
+    }
+
+    fn sheet(id: &str, name: &str, file: &str, x: f64, y: f64, dnp: bool, in_bom: bool, instances: &str) -> String {
+        format!("(sheet (at {x} {y}) (size 4 6) (exclude_from_sim no) (in_bom {}) (on_board yes) (dnp {}) (stroke (width 0) (type solid)) (fill (color 0 0 0 0)) (uuid \"{id}\") (property \"Sheetname\" \"{name}\" (at {x} {y} 0) {FONT}) (property \"Sheetfile\" \"{file}\" (at {x} {y} 0) {FONT}) {instances})", yn(in_bom), yn(dnp))
+    }
+
+    fn page(id: &str, body: &str) -> String {
+        format!("(kicad_sch (version 20260306) (generator \"test\") (generator_version \"10.0\") (uuid \"{id}\") (paper \"A4\")\n(lib_symbols {})\n{body}\n(sheet_instances (path \"/\" (page \"1\"))) (embedded_fonts no))\n", library())
+    }
+
+    fn scratch(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("coppercraft-kicad-variants-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, text) in files {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn kicad_variants_dnp_and_bom_follow_the_schematic() {
+        let root = "00000000-0000-4000-8000-000000000001";
+        let (sa, sb, sc) = ("00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b", "00000000-0000-4000-8000-00000000000c");
+        let (rp, a, b, c) = (format!("/{root}"), format!("/{root}/{sa}"), format!("/{root}/{sb}"), format!("/{root}/{sc}"));
+        let top = page(root, &[
+            part("p1", "R", 1, 10.0, 10.0, false, true, "1k", &instances(&inst(&rp, "R1", 1, &var("Lite", None, &[("Value", "2k")])))),
+            part("p2", "R", 1, 20.0, 10.0, true, true, "10k", &instances(&inst(&rp, "R2", 1, &var("Lite", Some(false), &[])))),
+            part("p3", "R", 1, 30.0, 10.0, false, true, "3k", &instances(&inst(&rp, "R3", 1, &var("Solo", Some(true), &[])))),
+            part("p4", "R", 1, 40.0, 10.0, false, false, "4k", &instances(&inst(&rp, "R4", 1, ""))),
+            part("p6", "R", 1, 10.0, 20.0, false, true, "6k", &instances(&inst(&rp, "R6", 1, &var("Lite", None, &[("Footprint", "X")])))),
+            part("p7", "R", 1, 20.0, 20.0, false, true, "7k", &instances(&inst(&rp, "R7", 1, &var("Lite", None, &[("Footprint", "Y")])))),
+            part("u1", "U", 1, 10.0, 30.0, true, true, "U", &instances(&inst(&rp, "U1", 1, &var("Fit", Some(false), &[])))),
+            part("u2", "U", 2, 20.0, 30.0, false, true, "U", &instances(&inst(&rp, "U1", 2, &format!("{}{}", var("Fit", Some(false), &[]), var("Half", Some(false), &[]))))),
+            sheet(sa, "A", "ch.kicad_sch", 30.0, 20.0, false, true, &sheet_inst(&rp, "2", &var("SheetOff", Some(true), &[]))),
+            sheet(sb, "B", "ch.kicad_sch", 30.0, 30.0, true, true, &sheet_inst(&rp, "3", &var("Lite", Some(false), &[]))),
+            sheet(sc, "C", "bom.kicad_sch", 30.0, 40.0, false, false, &sheet_inst(&rp, "4", "")),
+        ].concat());
+        let ch = page("00000000-0000-4000-8000-000000000002", &[
+            part("c1", "R", 1, 10.0, 10.0, false, true, "10k", &instances(&format!("{} {}",
+                inst(&a, "R10", 1, &var("Lite", None, &[("Value", "47k")])), inst(&b, "R20", 1, "")))),
+            part("c2", "R", 1, 10.0, 20.0, false, true, "20k", &instances(&format!("{} {}",
+                inst(&a, "R11", 1, ""), inst(&b, "R21", 1, "")))),
+        ].concat());
+        let bom = page("00000000-0000-4000-8000-000000000003", &part("c3", "R", 1, 10.0, 10.0, false, true, "30k", &instances(&inst(&c, "R30", 1, ""))));
+        let pro = r#"{"schematic": {"variants": [{"name": "Lite"}, {"name": "Fit"}, {"name": "Half"}]}}"#;
+        let dir = scratch("follow", &[("Demo.kicad_sch", &top), ("ch.kicad_sch", &ch), ("bom.kicad_sch", &bom), ("Demo.kicad_pro", pro)]);
+        let mut s = crate::session();
+        let r = s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pro")})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = &s.project;
+        let names: Vec<&str> = p.variants.iter().map(|v| v.name.as_str()).collect();
+        for name in ["KiCad", "Lite", "Fit", "Half", "Solo", "SheetOff"] {
+            assert!(names.contains(&name), "{name} is missing: {names:?}");
+        }
+        assert!(p.variants.iter().find(|v| v.name == "KiCad").unwrap().active);
+        let warnings: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+        let footprint: Vec<&str> = warnings.iter().copied().filter(|w| w.contains("Footprint")).collect();
+        assert!(footprint.len() == 1 && footprint[0].contains("R6") && footprint[0].contains("R7"), "{warnings:?}");
+        let off = |name: &str| -> BTreeSet<String> { p.variants.iter().find(|v| v.name == name).unwrap().not_fitted.iter().map(|r| r.was().to_string()).collect() };
+        let set = |items: &[&str]| -> BTreeSet<String> { items.iter().map(|s| s.to_string()).collect() };
+        assert_eq!(off("KiCad"), set(&["R2", "R20", "R21", "U1"]));
+        assert_eq!(off("Lite"), set(&["U1"]));
+        assert_eq!(off("Fit"), set(&["R2", "R20", "R21"]));
+        assert_eq!(off("Half"), set(&["R2", "R20", "R21", "U1"]));
+        assert_eq!(off("Solo"), set(&["R2", "R3", "R20", "R21", "U1"]));
+        assert_eq!(off("SheetOff"), set(&["R2", "R10", "R11", "R20", "R21", "U1"]));
+        let overrides: BTreeSet<(String, String, String)> = p.variants.iter().find(|v| v.name == "Lite").unwrap().overrides.iter().map(|(r, q)| (r.was().to_string(), q.name.clone(), q.value.clone())).collect();
+        assert!(overrides.contains(&("R1".into(), "Value".into(), "2k".into())) && overrides.contains(&("R10".into(), "Value".into(), "47k".into())), "{overrides:?}");
+        let lines = |variant: &str| -> BTreeSet<(String, String)> {
+            let rows = coppercraft_outjob::Rows::build(p, None, Some(variant)).unwrap();
+            let mut warnings = vec![];
+            let (_, rows) = rows.bom(&coppercraft_outjob::BomSettings { group: false, columns: vec!["Designator".into(), "Value".into()], ..Default::default() }, &mut warnings);
+            rows.into_iter().map(|r| (r[0].clone(), r[1].clone())).collect()
+        };
+        let pairs = |items: &[(&str, &str)]| -> BTreeSet<(String, String)> { items.iter().map(|(d, v)| (d.to_string(), v.to_string())).collect() };
+        assert_eq!(lines(""), pairs(&[("R1", "1k"), ("R2", "10k"), ("R3", "3k"), ("R6", "6k"), ("R7", "7k"), ("R10", "10k"), ("R11", "20k"), ("R20", "10k"), ("R21", "20k"), ("U1", "U")]));
+        assert_eq!(lines("KiCad"), pairs(&[("R1", "1k"), ("R3", "3k"), ("R6", "6k"), ("R7", "7k"), ("R10", "10k"), ("R11", "20k")]));
+        assert_eq!(lines("Lite"), pairs(&[("R1", "2k"), ("R2", "10k"), ("R3", "3k"), ("R6", "6k"), ("R7", "7k"), ("R10", "47k"), ("R11", "20k"), ("R20", "10k"), ("R21", "20k")]));
+        assert_eq!(lines("Fit"), pairs(&[("R1", "1k"), ("R3", "3k"), ("R6", "6k"), ("R7", "7k"), ("R10", "10k"), ("R11", "20k"), ("U1", "U")]));
+        assert_eq!(lines("Half"), pairs(&[("R1", "1k"), ("R3", "3k"), ("R6", "6k"), ("R7", "7k"), ("R10", "10k"), ("R11", "20k")]));
+        assert_eq!(lines("Solo"), pairs(&[("R1", "1k"), ("R6", "6k"), ("R7", "7k"), ("R10", "10k"), ("R11", "20k")]));
+        assert_eq!(lines("SheetOff"), pairs(&[("R1", "1k"), ("R3", "3k"), ("R6", "6k"), ("R7", "7k")]));
+    }
+
+    #[test]
+    fn a_designator_used_twice_is_one_part_and_one_note() {
+        let root = "00000000-0000-4000-8000-000000000004";
+        let (sa, sb) = ("00000000-0000-4000-8000-00000000000d", "00000000-0000-4000-8000-00000000000e");
+        let (rp, a, b) = (format!("/{root}"), format!("/{root}/{sa}"), format!("/{root}/{sb}"));
+        let top = page(root, &[
+            sheet(sa, "A", "same.kicad_sch", 30.0, 20.0, false, true, &sheet_inst(&rp, "2", "")),
+            sheet(sb, "B", "same.kicad_sch", 30.0, 30.0, false, true, &sheet_inst(&rp, "3", "")),
+        ].concat());
+        let same = page("00000000-0000-4000-8000-000000000005", &part("c1", "R", 1, 10.0, 10.0, false, true, "10k", &instances(&format!("{} {}",
+            inst(&a, "R1", 1, &var("Lite", Some(true), &[])), inst(&b, "R1", 1, &var("Lite", Some(true), &[]))))));
+        let dir = scratch("twice", &[("Demo.kicad_sch", &top), ("same.kicad_sch", &same), ("Demo.kicad_pro", "{}")]);
+        let mut s = crate::session();
+        let r = s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pro")})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!s.project.variants.iter().any(|v| v.name == "KiCad"), "an empty KiCad variant was made");
+        let notes: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("same designator")).collect();
+        assert!(notes.len() == 1 && notes[0].contains("R1"), "{notes:?}");
+        let lite = s.project.variants.iter().find(|v| v.name == "Lite").unwrap();
+        let off: Vec<&str> = lite.not_fitted.iter().map(|r| r.was()).collect();
+        assert_eq!(off, ["R1"]);
     }
 }

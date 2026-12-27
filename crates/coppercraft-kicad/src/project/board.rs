@@ -300,9 +300,10 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
     }
     coppercraft_pour::adopt(&mut board);
     out.project.boards.push(board.into());
-    if !read.not_fitted.is_empty() {
-        out.info.push(format!("{} parts marked Do not populate are not fitted in the variant {VARIANT}", read.not_fitted.len()));
-        out.project.variants.push(StoredVariant { name: VARIANT.into(), not_fitted: read.not_fitted.into_iter().map(PartRef::Legacy).collect(), overrides: vec![], active: true });
+    let off: BTreeSet<String> = read.not_fitted.into_iter().filter(|d| !d.is_empty()).collect();
+    if !off.is_empty() {
+        out.info.push(format!("{} parts marked Do not populate are not fitted in the variant {VARIANT}", off.len()));
+        out.project.variants.push(StoredVariant { name: VARIANT.into(), not_fitted: off.into_iter().map(PartRef::Legacy).collect(), overrides: vec![], active: true });
     }
     Ok(())
 }
