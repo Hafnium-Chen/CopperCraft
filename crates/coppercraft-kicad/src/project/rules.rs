@@ -605,6 +605,10 @@ impl Cx<'_> {
         {
             return Err(format!("{file} is damaged: its version is not a number; restore it from a backup, or correct it under Board Setup > Custom Rules in KiCad"));
         }
+        if !roots.is_empty() && !roots.iter().any(|r| r.head() == Some("version")) {
+            self.notes.fab(&format!("{file} has no (version ...), so KiCad ignores its rules and they are not read here; open and save it in KiCad under Board Setup > Custom Rules"), "");
+            return Ok(vec![]);
+        }
         let mut out = vec![];
         let copper: Vec<(String, String)> = self.copper.iter().cloned().zip(self.shown.iter().cloned()).collect();
         for r in roots.iter().filter(|r| r.head() == Some("rule")) {

@@ -446,6 +446,8 @@ fn damaged_custom_rules_files_are_refused_or_told() {
     assert!(open(&[("b.kicad_pcb", &good), ("b.kicad_dru", "")]).is_ok(), "an empty file has no rules");
     let e = open(&[("b.kicad_pcb", &good), ("b.kicad_dru", "(kicad_pcb (version 20260206))\n")]).unwrap_err();
     assert!(e.contains("b.kicad_dru") && e.contains("not a KiCad custom rules file") && e.contains("Custom Rules"), "{e}");
+    let r = open(&[("b.kicad_pcb", &good), ("b.kicad_dru", "(rule a (constraint clearance (min 1mm)))\n")]).unwrap();
+    assert!(warned(&r, "b.kicad_dru has no (version ...)") && !r.project.boards[0].rules.iter().any(|r| r.name() == "a"), "{:?}", r.warnings);
     let huge = "(version 1)\n(rule \"a\" (constraint clearance (min 100001mm)))\n";
     let r = open(&[("b.kicad_pcb", &good), ("b.kicad_dru", huge)]).unwrap();
     assert!(warned(&r, "b.kicad_dru") && warned(&r, "100001mm") && warned(&r, "Custom Rules"), "{:?}", r.warnings);
