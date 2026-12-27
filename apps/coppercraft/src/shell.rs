@@ -131,6 +131,7 @@ mod home;
 mod jobs;
 mod release_notes;
 mod whats_new;
+mod set_up;
 mod new_project;
 pub(crate) mod prefs;
 mod presets;
@@ -438,6 +439,7 @@ pub struct Shell {
     stopped: Option<export_anyway::Stopped>,
     updates: updates::Updates,
     whats_new: whats_new::State,
+    set_up: set_up::State,
     np: new_project::Dialog,
     /// Schematic annotation preview.
     annotation: Option<annotation::Annotation>,
@@ -545,6 +547,7 @@ impl Shell {
             stopped: None,
             updates: Default::default(),
             whats_new: Default::default(),
+            set_up: Default::default(),
             np: Default::default(),
             annotation: None,
             back_annotate: None,
@@ -816,6 +819,7 @@ impl Shell {
             "app.new.pcb" => return self.add_document(DocKind::Pcb),
             "app.home" => return self.home_show(),
             "help.release_notes" => return self.whats_new_show(false),
+            "help.set_up" => return self.set_up_show(),
             "app.preferences" => return self.prefs_show(),
             "sch.tools.schematic_preferences" => return self.prefs_show_page("schematic"),
             "sch.tools.cross_select_mode" | "pcb.tools.cross_select_mode" => return self.prefs_toggle_cross_select(),
@@ -1508,6 +1512,7 @@ impl eframe::App for Shell {
         self.windows_frame(&ctx);
         self.updates_frame(&ctx);
         self.whats_new_window(&ctx);
+        self.set_up_window(&ctx);
         self.clean_keys(&ctx);
         if !self.home.active && self.annotation.is_none() && !self.job_running() {
             self.handle_keys(&ctx);

@@ -545,6 +545,7 @@ Window
 Help
   Getting Started...                            help.getting_started
   Release Notes                                 help.release_notes
+  Set Up CopperCraft...                         help.set_up
   ---
   CopperCraft Help                              help.altium_help
   Shortcut Keys                                 help.shortcut_keys

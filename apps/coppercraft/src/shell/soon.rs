@@ -404,6 +404,7 @@ pub const BUILT: &[&str] = &[
     "help.getting_started",
     "help.altium_help",
     "help.release_notes",
+    "help.set_up",
     "app.close",
     "app.close_project",
     "app.recent_projects.clear_recent_projects",
