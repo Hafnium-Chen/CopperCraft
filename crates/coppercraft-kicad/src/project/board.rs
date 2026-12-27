@@ -51,6 +51,7 @@ pub(super) struct Cx<'a> {
     pub used: BTreeSet<(u8, String)>,
     pub margins: Margins,
     pub tented: Sides,
+    pub closure: routing::Closure,
     pub edge_clearance: Coord,
     /// Locked objects other than parts.
     pub locked: usize,
@@ -282,13 +283,10 @@ pub(super) fn import(root: &Node, src: &Source, out: &mut Imported) -> Result<()
         flip: Flip::new(copper.len(), &layers::PAIRS), copper, shown,
         nets: Nets::new(root), notes: Notes::default(), own: Own::default(), vars: variables(root, src.name, src.file, src.settings), part_vars: HashMap::new(), used: BTreeSet::new(),
         margins: Margins { ratio: setup("pad_to_paste_clearance_ratio"), ..margins(root, Margins { mask: mm(setup("pad_to_mask_clearance")), paste: mm(setup("pad_to_paste_clearance")), ratio: 0.0 }) },
-        tented: routing::tented(root), edge_clearance: mm(default_edge), locked: 0,
+        tented: routing::tented(root), closure: routing::closure(root), edge_clearance: mm(default_edge), locked: 0,
         items: vec![], pours: Pours::default(), keepouts: vec![], unused: vec![], origins: Origins::new(src.file),
     };
     let mut read = cx.read(root);
-    for how in root.find("setup").map(routing::closed_up).unwrap_or_default() {
-        cx.notes.fab(&format!("the board's vias are to be {how}, which files made here do not say; tell your fab"), "");
-    }
     if let Some(w) = stack::setup(root, "solder_mask_min_width").filter(|w| *w > 0.0) {
         cx.notes.fab(&format!("KiCad leaves out solder mask narrower than {w} mm between openings, and files made here keep it; tell your fab, or make the openings smaller"), "");
     }
