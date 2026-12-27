@@ -25,14 +25,22 @@ pub(super) enum CloseTabs { One, Others, All, Type }
 
 struct DragTab(DocKey);
 
-/// The menu of a tab; `out` when it can have a window of its own.
-fn close_menu(resp: &Response, tab: usize, count: usize, same_type: usize, group: bool, out: bool, act: &mut Option<Act>) {
+/// The menu of a tab; `out` when it can have a window of its own, `moves` the other windows it can go to.
+fn close_menu(resp: &Response, tab: usize, key: &DocKey, count: usize, same_type: usize, group: bool, out: bool, moves: &[(String, usize)], act: &mut Option<Act>) {
     resp.context_menu(|ui| {
-        if out {
-            if ui.button("Open in Its Own Window").clicked() {
-                *act = Some(Act::Out(tab, doc_windows::beside(ui.ctx())));
-                ui.close();
+        if out && ui.button("Open in Its Own Window").clicked() {
+            *act = Some(Act::Out(tab, doc_windows::beside(ui.ctx())));
+            ui.close();
+        }
+        if !group {
+            for (label, target) in moves {
+                if ui.button(label).clicked() {
+                    *act = Some(Act::Move { from: key.clone(), target: *target, after: false });
+                    ui.close();
+                }
             }
+        }
+        if out || !group && !moves.is_empty() {
             ui.separator();
         }
         let mut item = |label: &str, command, enabled| {
@@ -266,7 +274,8 @@ impl Shell {
                 reorder_on_drop(&resp, ui, i, &self.docs[i].key, true, act);
                 let out = self.out_on_drop(&resp, i, act);
                 let same = types.iter().filter(|&&ty| ty == types[i]).count();
-                close_menu(&resp, i, count, same, false, out, act);
+                let moves = self.window_moves(&self.docs[i].key);
+                close_menu(&resp, i, &self.docs[i].key, count, same, false, out, &moves, act);
             };
             // Leave room for the variant list or the window's panel buttons at the end of the row.
             if width <= ui.available_width() - 160.0 {
@@ -289,7 +298,7 @@ impl Shell {
                     let (resp, ..) = tab(ui, ty, &format!("{label} ({}){marker}     ", of.len()), false, fill, false, true);
                     super::prop_rows::chevron(ui, egui::pos2(resp.rect.max.x - 15.0, resp.rect.center().y), true, ui.visuals().weak_text_color());
                     let resp = resp.on_hover_text(format!("{} open {label} documents", of.len()));
-                    close_menu(&resp, of[0], count, of.len(), true, false, act);
+                    close_menu(&resp, of[0], &self.docs[of[0]].key, count, of.len(), true, false, &[], act);
                     egui::Popup::menu(&resp).show(|ui| {
                         for &i in &of {
                             ui.horizontal(|ui| {
@@ -301,7 +310,8 @@ impl Shell {
                                 }
                                 reorder_on_drop(&resp, ui, i, &self.docs[i].key, false, act);
                                 let out = self.out_on_drop(&resp, i, act);
-                                close_menu(&resp, i, count, of.len(), false, out, act);
+                                let moves = self.window_moves(&self.docs[i].key);
+                                close_menu(&resp, i, &self.docs[i].key, count, of.len(), false, out, &moves, act);
                             });
                         }
                         if act.is_some() {
