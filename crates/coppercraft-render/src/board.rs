@@ -191,6 +191,12 @@ pub fn board_extent(b: &pcb::Board) -> Rect {
     r
 }
 
+/// The area of the board itself: its outline, or all that is on it when it has none.
+pub fn outline_extent(b: &pcb::Board) -> Rect {
+    let r: Rect = outline_points(b).into_iter().collect();
+    if r.is_empty() { board_extent(b) } else { r }
+}
+
 /// Which layers to draw: `None` for the default set.
 pub fn board_png(b: &pcb::Board, layers: Option<&[pcb::Layer]>, size: u32) -> Result<Vec<u8>, String> {
     let extent = board_extent(b);

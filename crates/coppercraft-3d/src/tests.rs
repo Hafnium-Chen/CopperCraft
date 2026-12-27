@@ -35,7 +35,7 @@ fn the_usb_board_has_every_layer_and_a_body_for_every_component() {
     // The board is 1.58 mm of stack plus 0.02 mm of mask; the box spans the outline and the
     // tallest part (the USB-C receptacle, 3.2 mm) above the top copper.
     assert!((b.thickness - 1.6).abs() < 1e-6, "{}", b.thickness);
-    let ext = coppercraft_render::board_extent(&board);
+    let ext = coppercraft_render::outline_extent(&board);
     let (w, h) = (geo::mm(ext.width()), geo::mm(ext.height()));
     let size = b.bounds.max - b.bounds.min;
     assert!(size.x >= w - 1e-3 && size.x < w + 3.0, "{size:?} vs {w} x {h}");
