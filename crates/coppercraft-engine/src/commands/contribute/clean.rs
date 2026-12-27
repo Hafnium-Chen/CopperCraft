@@ -197,7 +197,7 @@ fn clean_font(f: &pcb::TextFont) -> pcb::TextFont {
 }
 
 /// A path into the 3D model library KiCad installs, which is the same on every computer.
-fn stock_model(path: &str) -> bool {
+pub fn stock_model(path: &str) -> bool {
     let Some((var, rest)) = path.strip_prefix("${KICAD").and_then(|p| p.split_once("_3DMODEL_DIR}/")) else { return false };
     let plain = |s: &str| !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-+,()".contains(c));
     let ext = rest.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());

@@ -46,7 +46,7 @@ fn arc(at: impl Fn(Xy) -> Point, s: Xy, m: Xy, e: Xy) -> Option<Arc> {
         return Some(Arc { centre: pt((a.x + across.x) / 2, (a.y + across.y) / 2), radius, start: 0.0, sweep: 360.0 });
     }
     let f = |p: Point| (p.x as f64 / 1e6, p.y as f64 / 1e6);
-    arc3(f(at(s)), f(at(m)), f(at(e))).filter(|a| a.radius < mm(10_000.0) && !a.is_dot())
+    arc3(f(at(s)), f(at(m)), f(at(e))).filter(|a| !a.is_dot())
 }
 
 fn arc_or_line(at: impl Fn(Xy) -> Point, s: Xy, m: Xy, e: Xy) -> Edge {

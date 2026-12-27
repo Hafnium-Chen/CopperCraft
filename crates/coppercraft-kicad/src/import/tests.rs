@@ -473,3 +473,17 @@ fn a_through_hole_custom_pads_shapes_are_on_every_copper_layer() {
     assert_eq!(added(&outer.footprint), [Layer::MultiLayer; 2]);
     assert!(outer.warnings.iter().any(|w| w.contains("pad 1") && w.contains("every copper layer")), "{:?}", outer.warnings);
 }
+
+#[test]
+fn a_library_file_with_an_absurd_number_is_refused_by_name() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-absurd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (land, symbols) = (dir.join("R.kicad_mod"), dir.join("L.kicad_sym"));
+    std::fs::write(&land, "(footprint \"R\" (layer \"F.Cu\") (tedit 5E300123)\n (pad \"1\" smd rect (at -9e18 0) (size 1 1) (layers \"F.Cu\")))").unwrap();
+    std::fs::write(&symbols, "(kicad_symbol_lib (version 20231120)\n (symbol \"R\" (symbol \"R_1_1\" (pin passive line (at inf 0 0) (length 1) (name \"~\") (number \"1\")))))").unwrap();
+    let e = read_footprint(&land).err().unwrap();
+    assert!(e.contains("R.kicad_mod: ") && e.contains("line 2") && e.contains("-9e18"), "{e}");
+    let e = pair(&symbols, "R", &land).unwrap_err();
+    assert!(e.contains("L.kicad_sym: ") && e.contains("line 2") && e.contains("inf"), "{e}");
+    std::fs::remove_dir_all(dir).ok();
+}

@@ -84,11 +84,16 @@ pub(crate) fn arc3(s: (f64, f64), m: (f64, f64), e: (f64, f64)) -> Option<Arc> {
     let sq = |p: (f64, f64)| p.0 * p.0 + p.1 * p.1;
     let ux = (sq(s) * (m.1 - e.1) + sq(m) * (e.1 - s.1) + sq(e) * (s.1 - m.1)) / d;
     let uy = (sq(s) * (e.0 - m.0) + sq(m) * (s.0 - e.0) + sq(e) * (m.0 - s.0)) / d;
+    let radius = (s.0 - ux).hypot(s.1 - uy);
+    // So wide an arc is a line.
+    if radius >= 10_000.0 {
+        return None;
+    }
     let ang = |p: (f64, f64)| (p.1 - uy).atan2(p.0 - ux).to_degrees();
     let (a0, am, a1) = (ang(s), ang(m), ang(e));
     let ccw = norm(a1 - a0);
     let sweep = if norm(am - a0) <= ccw { ccw } else { ccw - 360.0 };
-    Some(Arc { centre: pt(mm(ux), mm(uy)), radius: mm(((s.0 - ux).powi(2) + (s.1 - uy).powi(2)).sqrt()), start: a0, sweep })
+    Some(Arc { centre: pt(mm(ux), mm(uy)), radius: mm(radius), start: a0, sweep })
 }
 
 pub(crate) fn xy_list(n: &Node) -> Vec<(f64, f64)> {
@@ -481,7 +486,7 @@ fn place_models(footprint: &mut Footprint, models: Vec<(String, ModelPlacement)>
 /// Read a `.kicad_mod` file, with the model paths that KiCad takes from the project's folder
 /// (`${KIPRJMOD}/...`, or relative) made whole.
 pub fn read_footprint(path: &Path) -> Result<ParsedFootprint, String> {
-    let mut p = parse_footprint(&read(path)?)?;
+    let mut p = parse_footprint(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
     let project = std::path::absolute(path).ok().and_then(|f| f.ancestors().skip(1).find(|d| holds_project(d)).map(Path::to_path_buf));
     for m in std::iter::once(&mut p.model3d).chain(p.footprint.bodies.iter_mut().map(|b| &mut b.file)).filter(|m| !m.is_empty()) {
         let own = m.strip_prefix("${KIPRJMOD}").map(|r| r.trim_start_matches(['/', '\\']));
@@ -801,7 +806,7 @@ pub fn import(symbols: &Path, footprints: &[PathBuf], opts: &Options) -> Result<
     let lib = symbols.file_stem().and_then(|s| s.to_str()).unwrap_or("library").to_string();
     let text = read(symbols)?;
     let mut report = Report::default();
-    let (all, skipped) = parse_symbols(&text, &lib)?;
+    let (all, skipped) = parse_symbols(&text, &lib).map_err(|e| format!("{}: {e}", symbols.display()))?;
     report.skipped = skipped.into_iter().filter(|(n, _)| opts.only.is_empty() || opts.only.contains(n)).collect();
     let mut cache: HashMap<PathBuf, Result<ParsedFootprint, String>> = HashMap::new();
     for (mut imp, fp_ref) in all {
@@ -841,7 +846,7 @@ pub fn import(symbols: &Path, footprints: &[PathBuf], opts: &Options) -> Result<
 /// One symbol of a `.kicad_sym` file bound to one `.kicad_mod` file, whatever footprint the symbol names.
 pub fn pair(symbols: &Path, name: &str, footprint: &Path) -> Result<Imported, String> {
     let lib = symbols.file_stem().and_then(|s| s.to_str()).unwrap_or("library").to_string();
-    let (all, _) = parse_symbols(&read(symbols)?, &lib)?;
+    let (all, _) = parse_symbols(&read(symbols)?, &lib).map_err(|e| format!("{}: {e}", symbols.display()))?;
     let have: Vec<String> = all.iter().map(|(i, _)| i.part.source.rsplit(':').next().unwrap_or("").to_string()).collect();
     let (mut imp, _) = all.into_iter().find(|(i, _)| i.part.source.rsplit(':').next() == Some(name)).ok_or_else(|| format!("no symbol `{name}` in {} (it has {} symbols, such as {})", symbols.display(), have.len(), have.iter().take(5).cloned().collect::<Vec<_>>().join(", ")))?;
     let p = read_footprint(footprint)?;

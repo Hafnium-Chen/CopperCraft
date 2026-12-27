@@ -1,11 +1,25 @@
 //! Open a KiCad project, and export the whole project as a KiCad 10 project.
 
 use crate::{Command, Error, params};
+use super::contribute::clean::stock_model;
 use serde::Deserialize;
 use serde_json::json;
+use std::path::{Component, Path};
 
 pub fn all() -> Vec<&'static Command> {
     vec![&PROJECT_IMPORT_KICAD, &EXPORT_KICAD]
+}
+
+/// Where to read the 3D model that a board in `dir` names. One relative to the project that leads out
+/// of its folder stays relative, which is not read.
+fn model_file(dir: &Path, file: &str) -> String {
+    let own = file.strip_prefix("${KIPRJMOD}").map(|r| r.trim_start_matches(['/', '\\']));
+    if own.is_none() && (file.starts_with("${") || Path::new(file).is_absolute()) {
+        return file.into();
+    }
+    let rest = own.unwrap_or(file).replace('\\', "/");
+    let inside = Path::new(&rest).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if inside { dir.join(rest).to_string_lossy().into_owned() } else { format!("./{rest}") }
 }
 
 cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Replace the open project with a KiCad 8, 9 or 10 project: give its .kicad_pro, .kicad_pcb, top .kicad_sch or its folder. The sheets come across with their hierarchy, repeated sheets (each use keeps its own designators), symbols and fields, labels, buses, drawings, pictures and variants, and the nets are those KiCad finds, with its names: the project is set to the KiCad net scope (sch.set_net_scope). From the board the layer stack, nets, net classes, design rules (from the .kicad_pro and .kicad_dru), footprints with their 3D models, tracks, arcs, vias, zones (kept as pours with their stored fill), drawings, text, dimensions and board outline come across; every object records the KiCad file and uuid it came from. The KiCad files are not changed. Save it with project.save; sch.design.make_schematic_library then puts its parts in the project's own library. Parts open in the editor are closed without saving; `parts_closed` lists them. `warnings` lists what differs from the KiCad project or was not imported: read it before ordering; `info` lists notes that need no action. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
@@ -15,13 +29,15 @@ cmd!(PROJECT_IMPORT_KICAD, "project.import_kicad", "Import KiCad Project", "Repl
         struct A { path: std::path::PathBuf }
         let a: A = params("project.import_kicad", v)?;
         let mut imp = coppercraft_kicad::project::import_project(&a.path).map_err(Error::Refused)?;
-        // KiCad's own models are found by their variable; the project's go with the design. One that is
-        // not there keeps its name from the project's folder, never the folder itself.
+        // KiCad's own models are found by their variable; the others go with the design. One that is
+        // not there keeps its file name alone, as its folder tells of the computer it was on.
         let dir = std::mem::take(&mut imp.dir);
-        let missing = super::part_3d::embed_named(&mut imp.project, |file| match file.strip_prefix("${KIPRJMOD}/") {
-            Some(rest) => Some(dir.join(rest).to_string_lossy().into_owned()),
-            None => (!file.starts_with("${")).then(|| file.to_string()),
-        });
+        let missing = super::part_3d::embed_named(&mut imp.project, |file| (!stock_model(file)).then(|| model_file(&dir, file)));
+        for body in imp.project.boards.iter_mut().flat_map(|b| &mut b.components).flat_map(|c| &mut c.footprint.bodies) {
+            if !stock_model(&body.file) {
+                body.file = body.file.rsplit(['/', '\\', ':']).next().unwrap_or_default().to_string();
+            }
+        }
         if !missing.is_empty() {
             let more = if missing.len() > 5 { ", ..." } else { "" };
             imp.warnings.push(format!("{} 3D models could not be read as STEP files, so 3D shows those parts without them: {}{more}", missing.len(), missing[..missing.len().min(5)].join(", ")));
@@ -110,7 +126,7 @@ mod tests {
         assert!(s.dirty && s.path.is_none());
         let bodies = &s.project.boards[0].components[0].footprint.bodies;
         assert!(bodies[0].model.is_some() && bodies[0].file.is_empty() && s.project.models.len() == 1);
-        assert!(bodies[1].model.is_none() && bodies[1].file == "${KIPRJMOD}/gone.step" && bodies[2].file.starts_with("${KICAD10_3DMODEL_DIR}"));
+        assert!(bodies[1].model.is_none() && bodies[1].file == "gone.step" && bodies[2].file.starts_with("${KICAD10_3DMODEL_DIR}"));
         let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("STEP")).collect();
         assert!(said.len() == 1 && said[0].starts_with("1 3D models") && said[0].contains("gone.step"), "{said:?}");
         assert_eq!(std::fs::read_to_string(dir.join("Demo.kicad_pcb")).unwrap(), board);
@@ -130,6 +146,48 @@ mod tests {
             assert!(s.project == before, "{file}");
         }
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A model that is read goes with the design; of one that is not, only the file name does.
+    #[test]
+    fn the_folders_of_3d_models_stay_out_of_the_design() {
+        let top = std::env::temp_dir().join(format!("coppercraft-kicad-models-{}", std::process::id()));
+        let dir = top.join("board");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for f in ["board/sub/a.step", "board/sub/b.step", "board/sub/c.step", "outside.step"] {
+            std::fs::write(top.join(f), format!("ISO-10303-21;\n/* {f} */\nEND-ISO-10303-21;\n")).unwrap();
+        }
+        let whole = dir.join("sub/c.step").to_string_lossy().replace('\\', "/");
+        let read = ["sub/a.step", "${KIPRJMOD}/sub/b.step", &whole];
+        let not = [
+            "/Users/ann/Private Client/m0.step", "C:\\Users\\ann\\Private Client\\m1.step", "\\\\server\\Private Client\\m2.step", "~/Private Client/m3.step",
+            "${ANNS_MODELS}/Private Client/m4.step", "${KICAD10_3DMODEL_DIR}/../Private Client/m5.step", "${KIPRJMOD}/Private Client/m6.step", "Private Client/m7.step",
+            "../outside.step", "${KIPRJMOD}/../outside.step", "sub/../../outside.step", "..\\outside.step",
+        ];
+        let models: String = read.iter().chain(&not).map(|f| format!("(model \"{}\" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))", f.replace('\\', "\\\\"))).collect();
+        std::fs::write(dir.join("Demo.kicad_pcb"), format!(
+            "(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user))
+              (footprint \"L:R\" (layer \"F.Cu\") (uuid \"a\") (at 10 10) (property \"Reference\" \"R1\" (at 0 0) (layer \"F.SilkS\") (uuid \"b\")) {models}))"
+        )).unwrap();
+        let mut s = crate::session();
+        s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pcb")})).unwrap();
+        let bodies = &s.project.boards[0].components[0].footprint.bodies;
+        assert!(bodies.len() == read.len() + not.len() && bodies[..read.len()].iter().all(|b| b.model.is_some() && b.file.is_empty()));
+        let names: Vec<&str> = bodies[read.len()..].iter().map(|b| b.file.as_str()).collect();
+        assert_eq!(names, ["m0.step", "m1.step", "m2.step", "m3.step", "m4.step", "m5.step", "m6.step", "m7.step", "outside.step", "outside.step", "outside.step", "outside.step"]);
+        assert!(bodies[read.len()..].iter().all(|b| b.model.is_none()));
+        s.run("project.save_as", json!({"path": top.join("ours")})).unwrap();
+        let saved = s.path.clone().unwrap();
+        let mut boards = 0;
+        for f in std::fs::read_dir(saved.parent().unwrap()).unwrap().flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|e| e == "ccpcb")) {
+            let text = std::fs::read_to_string(&f).unwrap();
+            boards += 1;
+            for no in ["Private Client", "ann", "server", "ANNS_MODELS", "KIPRJMOD", "..", "coppercraft-kicad-models"] {
+                assert!(!text.contains(no), "{no} is in the saved board");
+            }
+        }
+        assert_eq!(boards, 1);
+        std::fs::remove_dir_all(top).ok();
     }
 
     /// A sheet with two resistors in a row, the second in another footprint.

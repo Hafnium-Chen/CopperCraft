@@ -531,7 +531,7 @@ fn update_board(s: &mut Session, board: usize, grid: Coord, gate: &mut super::ec
         let want: Vec<(usize, Option<pcb::NetId>)> = comp.footprint.items.iter().enumerate().filter_map(|(k, item)| {
             let pcb::Kind::Pad(pad) = &item.kind else { return None };
             let name = netlist.net_of(&comp.designator, of.get(pad.name.as_str()).copied().unwrap_or(&pad.name));
-            if name.is_some_and(|n| pad.net.is_some_and(|on| twin_of(&b.nets[on.0 as usize].name, n))) { return None }
+            if name.is_some_and(|n| pad.net.and_then(|on| b.nets.get(on.0 as usize)).is_some_and(|on| twin_of(&on.name, n))) { return None }
             let net = name.and_then(|n| b.nets.iter().position(|x| x.name == n)).map(|i| pcb::NetId(i as u32));
             ((pad.net != net || item.net != net) && (pad.net.or(item.net) == net || gate.may(Eco::ChangePadNet, &format!("{}.{}", comp.designator, pad.name)))).then_some((k, net))
         }).collect();
@@ -878,6 +878,26 @@ pub(super) fn project_dir(p: &std::path::Path) -> std::path::PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pad_on_a_net_the_board_does_not_have_is_put_right() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", serde_json::json!({"name": "B"})).unwrap();
+        s.run("sch.sheet.add", serde_json::json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", serde_json::json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("sch.place.wire", serde_json::json!({"sheet": 0, "points": [["800mil", "1000mil"], ["600mil", "1000mil"]]})).unwrap();
+        s.run("sch.place.net_label", serde_json::json!({"sheet": 0, "at": ["600mil", "1000mil"], "text": "VIN"})).unwrap();
+        s.run("pcb.update_from_schematic", serde_json::json!({})).unwrap();
+        let good = s.project.boards[0].components.clone();
+        for item in &mut s.project.boards[0].components[0].footprint.items {
+            if let pcb::Kind::Pad(pad) = &mut item.kind && pad.net.is_some() {
+                (pad.net, item.net) = (Some(pcb::NetId(99_999)), Some(pcb::NetId(99_999)));
+            }
+        }
+        assert!(s.project.boards[0].components != good);
+        s.run("pcb.update_from_schematic", serde_json::json!({})).unwrap();
+        assert!(s.project.boards[0].components == good);
+    }
+
     #[test]
     fn placing_a_locked_part_is_refused() {
         let mut s = crate::session();

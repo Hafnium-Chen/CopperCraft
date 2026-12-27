@@ -55,6 +55,41 @@ fn versions_are_told_apart() {
     assert!(warned(&open(&[("b.kicad_pcb", &board(20_991_231, ""))]).unwrap(), "newer KiCad"));
 }
 
+/// Each number of a board in turn made absurd: refused by its file and line, or read, never a crash.
+#[test]
+fn absurd_numbers_are_refused() {
+    let whole = board(20_260_206, r#"(net 1 INF)
+ (footprint "L:R" (layer "F.Cu") (uuid "5E300123") (at 10 10 90) (property "Reference" "R1" (at 0 0) (layer "F.SilkS") (uuid "b") (effects (font (size 1 1) (thickness 0.15))))
+  (fp_arc (start 0 0) (mid 1 1) (end 2 0) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "c"))
+  (pad "1" thru_hole roundrect (at 1 2 30) (size 1 2) (drill oval 0.5 1 (offset 0.1 0.1)) (layers "*.Cu" "*.Mask") (roundrect_rratio 0.25) (solder_mask_margin 0.1) (net "A") (uuid "d"))
+  (model "x.step" (offset (xyz 1 2 3)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 90))))
+ (segment (start 1 1) (end 5 1) (width 0.2) (layer "F.Cu") (net "A") (uuid "e"))
+ (arc (start 1 1) (mid 2 2) (end 3 1) (width 0.2) (layer "F.Cu") (net "A") (uuid "f"))
+ (via (at 5 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "A") (uuid "g"))
+ (gr_circle (center 5 5) (end 6 5) (stroke (width 0.1) (type solid)) (fill no) (layer "F.SilkS") (uuid "h"))
+ (gr_text "T" (at 3 3 45) (layer "F.SilkS") (uuid "i") (effects (font (size 1 1) (thickness 0.15))))
+ (zone (net "A") (layer "F.Cu") (uuid "j") (hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.25) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts (xy 1 1) (xy 9 1) (xy 9 9))))"#);
+    assert!(open(&[("b.kicad_pcb", &whole)]).is_ok(), "a net INF and an id 5E300123 are names");
+    let number = |w: &str| w.parse::<f64>().is_ok_and(f64::is_finite);
+    let (mut at, mut tried) = (0, 0);
+    for word in whole.split_inclusive([' ', '(', ')', '\n']) {
+        let text = word.trim_end_matches([' ', '(', ')', '\n']);
+        if number(text) {
+            for bad in ["1e300", "-9e18", "inf", "NaN", "9999", "-9999"] {
+                let odd = format!("{}{bad}{}", &whole[..at], &whole[at + text.len()..]);
+                if let Err(e) = open(&[("b.kicad_pcb", &odd)]) {
+                    assert!(e.starts_with("b.kicad_pcb "), "{e}");
+                }
+                tried += 1;
+            }
+        }
+        at += word.len();
+    }
+    assert!(tried > 300, "{tried}");
+    let far = whole.replace("(at 5 5)", "(at 1e300 5)");
+    refused(&[("b.kicad_pcb", &far)], &["b.kicad_pcb is damaged", "line 14", "1e300", "at most 10 m"]);
+}
+
 #[test]
 fn a_file_cut_short_is_refused() {
     let whole = board(20_260_206, "(segment\n (start 1 1)\n (end 5 1)\n (width 0.2)\n (layer \"F.Cu\")\n (net \"A\")\n (uuid \"00000000-0000-4000-8000-000000000001\")\n)");

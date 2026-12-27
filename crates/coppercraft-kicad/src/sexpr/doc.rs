@@ -35,6 +35,17 @@ pub struct Ref<'a> {
     i: u32,
 }
 
+/// The farthest place and the largest size that is read, in millimetres. KiCad's boards end at 2.1 m.
+const FARTHEST: f64 = 10_000.0;
+
+/// Whether the numbers in a list of this name are places, sizes, or shares of one. Others hold ids and
+/// names, and those can look like a number: 5E300123 is one of KiCad 5's.
+fn measures(head: &str) -> bool {
+    matches!(head, "at" | "xy" | "xyz" | "start" | "mid" | "end" | "center" | "size" | "offset" | "rect_delta" | "width" | "height" | "length" | "radius" | "thickness" | "drill" | "paper" | "scale"
+        | "clearance" | "min_thickness" | "thermal_gap" | "thermal_bridge_width" | "solder_mask_margin" | "solder_paste_margin" | "solder_paste_margin_ratio" | "solder_paste_ratio" | "chamfer_ratio"
+        | "roundrect_rratio" | "pad_to_mask_clearance" | "pad_to_paste_clearance" | "pad_to_paste_clearance_ratio" | "solder_mask_min_width")
+}
+
 /// A damaged file: what is wrong and on which line.
 fn damaged(text: &str, at: usize, what: &str) -> String {
     let line = 1 + text.as_bytes()[..at.min(text.len())].iter().filter(|b| **b == b'\n').count();
@@ -48,8 +59,21 @@ impl Doc {
         match doc.roots().nth(1) {
             _ if doc.spans.is_empty() => Err("the file is empty: get a new copy".into()),
             Some(more) => Err(damaged(&doc.text, more.range().start, "there is more after the end of the first list")),
-            None => Ok(doc),
+            None => doc.measured(),
         }
+    }
+
+    /// The file, unless a place or size in it is one no drawing has: it would not fit our numbers.
+    fn measured(self) -> Result<Doc, String> {
+        for list in (0..self.spans.len() as u32).map(|i| Ref { doc: &self, i }).filter(|r| r.is_list() && measures(r.head())) {
+            for v in list.children().skip(1).filter(|v| !v.is_list()) {
+                let word = v.text().unwrap_or_default();
+                if word.parse::<f64>().is_ok_and(|v| !(-FARTHEST..=FARTHEST).contains(&v)) {
+                    return Err(damaged(&self.text, v.range().start, &format!("({} ..) has the number {word}, and KiCad's drawings are at most 10 m wide", list.head())));
+                }
+            }
+        }
+        Ok(self)
     }
 
     /// Read a file of any number of lists, with comment lines that start with `#` (`.kicad_dru`).
