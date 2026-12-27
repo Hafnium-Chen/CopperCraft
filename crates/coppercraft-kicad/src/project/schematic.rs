@@ -157,7 +157,7 @@ impl<'a> Sx<'a> {
     }
 
     pub(super) fn resolve(&mut self, text: &str, who: &str) -> String {
-        resolved(text, |v| self.field_vars.get(&v.to_uppercase()).or_else(|| self.vars.get(v)).cloned(), &mut self.notes, who)
+        resolve_vars(&self.field_vars, self.vars, text, &mut self.notes, who)
     }
 
     /// The same for the name of a net on the sheet of `file`. What differs by the use of that sheet
@@ -596,6 +596,11 @@ struct Changes {
     values: BTreeMap<(String, String), Param>,
 }
 
+/// `text` with the variables of a part's fields and its sheet filled in.
+fn resolve_vars(fields: &Vars, vars: &Vars, text: &str, notes: &mut Notes, who: &str) -> String {
+    resolved(text, |v| fields.get(&v.to_uppercase()).or_else(|| vars.get(v)).cloned(), notes, who)
+}
+
 /// What a variant changes that our overrides cannot hold.
 const CANNOT: [(&str, &str); 4] = [
     ("in_bom", "a variant changes whether a part is in the bill of materials, which it cannot here"),
@@ -639,7 +644,7 @@ fn unit_off(p: &Placed, unit: &Unit, u: &Use, name: &str) -> bool {
 }
 
 /// What KiCad does not fit, and its own variants.
-fn variants(tree: &Tree, placed: &[Vec<Placed>], settings: &Value, out: &mut Imported) {
+fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Value, out: &mut Imported) {
     let mut names: BTreeSet<String> = BTreeSet::new();
     for v in settings["schematic"]["variants"].as_array().into_iter().flatten() {
         if let Some(name) = v["name"].as_str().or(v.as_str()).filter(|n| !n.is_empty()) {
@@ -657,6 +662,14 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], settings: &Value, out: &mut Imp
         }
     }
     let mut changes: BTreeMap<String, Changes> = names.into_iter().map(|name| (name, Changes::default())).collect();
+    let fields: HashMap<(usize, Id), Vars> = out.project.sheets.iter().enumerate().flat_map(|(file, sheet)| {
+        sheet.items.iter().filter_map(move |item| {
+            let Kind::Component(c) = &item.kind else { return None };
+            let mut vars: Vars = c.params.iter().map(|p| (p.name.to_uppercase(), p.value.clone())).collect();
+            vars.insert("REFERENCE".into(), c.designator.clone());
+            Some(((file, item.id), vars))
+        })
+    }).collect();
     let (mut off, mut occurrences) = (BTreeSet::new(), BTreeMap::<(String, u32), usize>::new());
     let (mut notes, mut seen) = (Notes::default(), BTreeSet::new());
     for (file, parts) in placed.iter().enumerate() {
@@ -683,7 +696,9 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], settings: &Value, out: &mut Imp
                         if ["Footprint", "Reference"].iter().any(|n| field.eq_ignore_ascii_case(n)) {
                             told(&mut notes, &mut seen, &format!("a variant changes the {field}, which it cannot here"), designator);
                         } else if !field.is_empty() {
-                            values.insert((unit.designator.clone(), field.to_ascii_lowercase()), Param { name: field.into(), value: value.into() });
+                            let empty = Vars::new();
+                            let value = resolve_vars(fields.get(&(file, p.id)).unwrap_or(&empty), &texts[file].fixed, value, &mut notes, designator);
+                            values.insert((unit.designator.clone(), field.to_ascii_lowercase()), Param { name: field.into(), value });
                         }
                     }
                     for (word, text) in CANNOT {
@@ -812,7 +827,7 @@ pub(super) fn import(dir: &Path, name: &str, tops: &[(PathBuf, String)], setting
     let ids = symbols(&tree, &out.project);
     out.project.params.extend(net_variables(&tree, &texts, &varying, &ids));
     name_channels(&tree, &placed, &ids, &mut out.project);
-    variants(&tree, &placed, settings, out);
+    variants(&tree, &placed, &texts, settings, out);
     link_board(&ids, out);
     Ok(())
 }

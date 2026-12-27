@@ -393,6 +393,19 @@ mod tests {
     }
 
     #[test]
+    fn a_variant_field_fills_in_text_variables() {
+        let root = "00000000-0000-4000-8000-000000000014";
+        let rp = format!("/{root}");
+        let top = page(root, &part("p1", "R", 1, 10.0, 10.0, false, true, "1k", &instances(&inst(&rp, "R1", 1, &var("V", None, &[("Value", "${RV}")])))));
+        let dir = scratch("vars", &[("Demo.kicad_sch", &top), ("Demo.kicad_pro", r#"{"text_variables": {"RV": "77k"}}"#)]);
+        let mut s = crate::session();
+        s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pro")})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let v = s.project.variants.iter().find(|v| v.name == "V").unwrap();
+        assert!(v.overrides.iter().any(|(r, p)| r.was() == "R1" && p.name == "Value" && p.value == "77k"), "{:?}", v.overrides);
+    }
+
+    #[test]
     fn a_designator_used_twice_is_one_part_and_one_note() {
         let root = "00000000-0000-4000-8000-000000000004";
         let (sa, sb) = ("00000000-0000-4000-8000-00000000000d", "00000000-0000-4000-8000-00000000000e");
