@@ -312,7 +312,7 @@ impl Look<'_> {
                     _ => (f.now.as_str(), ""),
                 };
                 if let Some(v) = rows::row(ui, label, tip, |ui| boxed(ui, 0.0, now, unit)) {
-                    set(f.ed, json!(v));
+                    set(f.ed, if f.prop == "mask_expansion" && v.trim().is_empty() { Value::Null } else { json!(v) });
                 }
             }
             Ed::Lines => {
@@ -408,6 +408,8 @@ fn hint(prop: &str) -> &'static str {
         "violation" => "What this marker keeps out of the electrical check",
         "locked" => "Clicks and drags leave it alone",
         "plated" => "Copper goes through the hole",
+        "mask" => "Where solder mask leaves a via or pad bare",
+        "mask_expansion" => "How far the mask opening reaches past the copper; negative shrinks it, empty follows the board rules",
         _ => "",
     }
 }

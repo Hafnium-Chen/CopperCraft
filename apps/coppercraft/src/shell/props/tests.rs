@@ -134,6 +134,20 @@ fn half_a_point_moves_only_that_half() {
 }
 
 #[test]
+fn a_via_can_be_covered_or_opened_in_properties() {
+    let mut s = board();
+    pick(&mut s, &[VIA]);
+    let shown = words(&mut s);
+    for text in ["Solder mask", "Openings", "Covered both sides", "Opening past pad"] {
+        assert!(has(&shown, text), "{text} is missing from {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
+    }
+    s.set_prop("mask", json!("open_top"));
+    let b = &s.session.project.boards[0];
+    let pcb::Kind::Via(v) = &b.items.iter().find(|i| i.id.0 == VIA).unwrap().kind else { panic!() };
+    assert_eq!(v.mask.open, pcb::Sides { top: true, bottom: false });
+}
+
+#[test]
 fn a_polygon_and_a_text_take_their_own_commands() {
     let mut s = board();
     pick(&mut s, &[POUR]);

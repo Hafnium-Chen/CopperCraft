@@ -16,7 +16,17 @@ use std::collections::HashMap;
 /// Pad shapes: the name on screen and in commands.
 const SHAPES: &[(&str, &str)] = &[("Round", "\"round\""), ("Rectangular", "\"rect\""), ("Octagonal", "\"octagon\""), ("Rounded Rectangle", "\"roundrect\"")];
 const CONNECT: &[(&str, &str)] = &[("Board rule", "\"rule\""), ("Relief", "\"relief\""), ("Relief, 45 degrees", "\"relief45\""), ("Direct", "\"direct\""), ("No Connect", "\"none\"")];
+const MASK: &[(&str, &str)] = &[("Covered both sides", "\"covered\""), ("Open on top", "\"open_top\""), ("Open on bottom", "\"open_bottom\""), ("Open both sides", "\"open\"")];
 const SIDES: &[(&str, &str, &str)] = &[("\"top\"", "Top", "On the top side"), ("\"bottom\"", "Bottom", "On the bottom side")];
+
+fn mask_word(open: pcb::Sides) -> &'static str {
+    MASK[match (open.top, open.bottom) {
+        (false, false) => 0,
+        (true, false) => 1,
+        (false, true) => 2,
+        (true, true) => 3,
+    }].1
+}
 
 /// A value before it is written out, so that many objects are compared without making text.
 #[derive(Clone, PartialEq)]
@@ -106,8 +116,9 @@ fn what(k: &Kind) -> What {
     }
 }
 
-/// The rows of a primitive. Where it is only shows for `one`.
-fn kind_rows(k: &Kind, net: Option<NetId>, one: bool, f: &mut Rows) {
+/// The rows of a primitive. Where it is only shows for `one`; `editable` is false inside a part,
+/// and `last` is the board's bottom copper layer.
+fn kind_rows(k: &Kind, net: Option<NetId>, one: bool, editable: bool, last: u8, f: &mut Rows) {
     const G: &str = "General";
     if !matches!(k, Kind::Text(_) | Kind::Dimension(_) | Kind::Pad(_) | Kind::Pour(_)) {
         f.add(G, "Net", "net", Ed::Net, V::Net(net));
@@ -139,6 +150,10 @@ fn kind_rows(k: &Kind, net: Option<NetId>, one: bool, f: &mut Rows) {
             }
             f.add("Location", "Start Layer", "from", Ed::From(Of::Copper), V::Layer(v.from));
             f.add("Location", "End Layer", "to", Ed::From(Of::Copper), V::Layer(v.to));
+            if editable {
+                f.add("Solder mask", "Openings", "mask", Ed::Pick(MASK), V::Str(mask_word(v.mask.open)));
+                f.add("Solder mask", "Opening past pad", "mask_expansion", Ed::Len, v.mask.expansion.map_or(V::Str("rule"), V::Len));
+            }
         }
         Kind::Pad(p) => {
             f.add(G, "Designator", "name", Ed::Text, V::Word(p.name.clone()));
@@ -159,6 +174,20 @@ fn kind_rows(k: &Kind, net: Option<NetId>, one: bool, f: &mut Rows) {
             let shapes = [pcb::PadShape::Round, pcb::PadShape::Rect, pcb::PadShape::Octagon, pcb::PadShape::RoundRect(25)];
             f.add("Shape", "Shape", "shape", Ed::Pick(SHAPES), V::Str(shapes.iter().position(same).map_or("", |n| SHAPES[n].1)));
             f.at("Shape", ["Size X", "Size Y"], ["size_x", "size_y"], p.size);
+            if editable {
+                let (top, bottom) = (p.layer == Layer::Copper(0), p.layer == Layer::Copper(last));
+                let open = if p.hole.is_some() {
+                    pcb::Sides { top: !p.expansion.tented.top, bottom: !p.expansion.tented.bottom }
+                } else if top {
+                    pcb::Sides { top: !p.expansion.tented.top, bottom: false }
+                } else if bottom {
+                    pcb::Sides { top: false, bottom: !p.expansion.tented.bottom }
+                } else {
+                    Default::default()
+                };
+                f.add("Solder mask", "Openings", "mask", Ed::Pick(MASK), V::Str(mask_word(open)));
+                f.add("Solder mask", "Opening past pad", "mask_expansion", Ed::Len, p.expansion.mask.map_or(V::Str("rule"), V::Len));
+            }
         }
         Kind::Pour(p) => {
             f.add(G, "Net", "net", Ed::Net, V::Net(net));
@@ -317,6 +346,7 @@ impl Shell {
     /// The view of a selection on a board.
     pub(super) fn board_view(&self, board: usize, sel: &[Sel]) -> Option<View> {
         let b = self.session.project.boards.get(board)?;
+        let last = b.stack.copper_count().max(2) as u8 - 1;
         let places = Places::new(b, sel);
         let one = sel.len() == 1;
         let mut buckets: Vec<Bucket> = ALL.iter().map(|_| Bucket { auto: Some(true), ..Default::default() }).collect();
@@ -329,7 +359,7 @@ impl Shell {
                 Sel::Part { id, item, .. } => {
                     let Some((c, k)) = places.part(id).and_then(|c| Some((c, view::part_item_of(b, c, item)?))) else { continue };
                     let net = if let Kind::Pad(p) = &k { p.net } else { None };
-                    kind_rows(&k, net, one, &mut buf);
+                    kind_rows(&k, net, one, false, last, &mut buf);
                     if matches!(k, Kind::Text(_)) {
                         // Its words are the part's own.
                         if let Some(r) = buf.0.iter_mut().find(|r| r.prop == "text") {
@@ -346,7 +376,7 @@ impl Shell {
                 }
                 Sel::Board { id, .. } => {
                     if let Some(i) = places.item(id) {
-                        kind_rows(&i.kind, net_of(i), one, &mut buf);
+                        kind_rows(&i.kind, net_of(i), one, true, last, &mut buf);
                         what(&i.kind)
                     } else if let Some(c) = places.part(id) {
                         component_rows(c, one, &mut buf);
