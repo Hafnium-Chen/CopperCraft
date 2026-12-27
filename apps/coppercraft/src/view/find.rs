@@ -329,25 +329,6 @@ pub fn label_owner(c: &sch::Component) -> String {
     if c.part_count > 1 { format!("{}#{}", c.designator, c.part) } else { c.designator.clone() }
 }
 
-/// A footprint's pads and lines on the board.
-pub fn footprint_box(c: &pcb::Component) -> coppercraft_model::geom::Rect {
-    let mut r = coppercraft_model::geom::Rect::new(c.placement.at, c.placement.at);
-    for i in &c.footprint.items {
-        match &i.kind {
-            pcb::Kind::Pad(p) => {
-                let half = p.size.x.max(p.size.y) / 2;
-                r = r.union(coppercraft_model::geom::Rect::new(c.placement.apply(p.at), c.placement.apply(p.at)).inflate(half));
-            }
-            pcb::Kind::Track { a, b, .. } => {
-                r.add(c.placement.apply(*a));
-                r.add(c.placement.apply(*b));
-            }
-            _ => {}
-        }
-    }
-    r
-}
-
 /// The box a selected board item or component is outlined with.
 pub fn board_item_box(b: &pcb::Board, id: u64) -> Option<coppercraft_model::geom::Rect> {
     if let Some(c) = b.components.iter().find(|c| c.id.0 == id) {
