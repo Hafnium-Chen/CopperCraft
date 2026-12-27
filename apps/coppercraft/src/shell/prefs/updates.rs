@@ -19,6 +19,7 @@ const SOURCE: &str = "/etc/apt/sources.list.d/coppercraft.sources";
 enum Act {
     Check,
     Restart,
+    Install,
 }
 
 impl Shell {
@@ -28,6 +29,10 @@ impl Shell {
         match act {
             Some(Act::Check) => self.check_for_updates(),
             Some(Act::Restart) => self.guard(After::Restart),
+            Some(Act::Install) => {
+                let ctx = ui.ctx().clone();
+                self.install_offered(&ctx);
+            }
             None => {}
         }
     }
@@ -103,29 +108,53 @@ fn status(ui: &mut egui::Ui, view: &View, channel: Channel, beta: bool) -> Optio
         }
         State::Ready(version) => (t.accent, format!("{version} is ready.")),
         State::Offered(version) => (t.accent, format!("{version} is available.")),
+        State::Installing(version) => (t.accent, format!("Installing {version}.")),
+        State::Installed(version) => (t.accent, format!("{version} is installed.")),
+        State::NotInstalled { version, why } => (t.warning, format!("Could not install {version}: {}.", why.trim_end_matches('.'))),
         State::Failed(why) => (t.form_dim, format!("Could not check: {}.{last}", why.trim_end_matches('.'))),
     };
     let act = line(ui, colour, &text, |ui| match view.state {
         State::Ready(_) => main_button(ui, "Restart to Update", true).clicked().then_some(Act::Restart),
-        State::Checking | State::Downloading { .. } => None,
+        State::Installed(_) => main_button(ui, "Restart", true).clicked().then_some(Act::Restart),
+        State::Offered(_) if view.installs => main_button(ui, "Update", true).clicked().then_some(Act::Install),
+        State::NotInstalled { .. } => button(ui, "Try Again").clicked().then_some(Act::Install),
+        State::Checking | State::Downloading { .. } | State::Installing(_) => None,
         _ => button(ui, "Check Now").clicked().then_some(Act::Check),
     });
     match &view.state {
         State::Downloading { .. } => note(ui, "You can keep working. It installs when you quit."),
         State::Ready(_) => note(ui, "It installs when you quit. You are asked about unsaved work first."),
+        State::Installing(_) => note(ui, "You can keep working."),
+        State::Installed(_) => note(ui, "Restart to use it."),
+        State::Offered(_) if view.installs => note(ui, "It asks for your password. You can keep working."),
         State::Offered(_) if system => {
             note(ui, "Your system's software updater installs it with your other updates, or run:");
-            ui.add(Label::new(RichText::new(UPGRADE).monospace().size(t.font_small).color(t.form_ink)).wrap());
+            command(ui);
         }
-        _ if system => note(ui, "Your system looks for updates and installs them with your other updates."),
+        State::NotInstalled { .. } => {
+            note(ui, "You can also run:");
+            command(ui);
+        }
+        _ if system => note(ui, "It checks when it starts and every hour. Your system's software updater installs updates too."),
         _ => note(ui, "It checks when it starts and every hour."),
     }
     if system {
         let to = if channel == Channel::Main { Channel::Staging } else { Channel::Main };
-        let command = format!("sudo sed -i 's,/apt/{}/,/apt/{}/,' {SOURCE} && {UPGRADE}", channel.id(), to.id());
+        let command = format!("sudo sed -i -E '{}' {SOURCE} && {UPGRADE}", switch(channel, to));
         copy(ui, &format!("Copy Command to Switch to {}", name(to)), command);
     }
     act
+}
+
+fn command(ui: &mut egui::Ui) {
+    let t = solidcraft_theme::Tokens::get();
+    ui.add(Label::new(RichText::new(UPGRADE).monospace().size(t.font_small).color(t.form_ink)).wrap());
+}
+
+/// The `sed -E` script that moves the source to another channel: the end of its Suites line, which is
+/// `main/`, or for a source from before 0.2 `raw/branch/main/apt/main/`.
+fn switch(from: Channel, to: Channel) -> String {
+    format!(r"s,^(Suites: *(.*/)?){}(/?) *$,\1{}\3,", from.id(), to.id())
 }
 
 fn name(channel: Channel) -> &'static str {

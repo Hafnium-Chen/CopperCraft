@@ -35,6 +35,10 @@ Signed-By: /usr/share/keyrings/$key
 SOURCE
 chmod 644 "$package/usr/share/coppercraft/apt.sources"
 install -m755 postinst postrm "$package/DEBIAN/"
+# What the app's Update button runs, as root and only after the password.
+mkdir -p "$package/usr/lib/coppercraft" "$package/usr/share/polkit-1/actions"
+install -m755 update "$package/usr/lib/coppercraft/update"
+install -m644 app.coppercraft.update.policy "$package/usr/share/polkit-1/actions/"
 cat >> "$package/DEBIAN/control" <<'CONTROL'
  .
  Installing this package adds the CopperCraft apt repository to
