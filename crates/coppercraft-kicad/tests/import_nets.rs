@@ -531,3 +531,19 @@ fn small_sheets_have_the_nets_kicad_finds() {
     }
     assert!(wrong.is_empty(), "{wrong}");
 }
+
+/// Three fields of a sheet, each made of the next one three times.
+#[test]
+fn variables_in_a_circle_stop_growing() {
+    let dir = temp_dir("circle");
+    let (mut top, mut sub) = (Page::new(), Page::new());
+    let circle = fields(&[("A", "${B}${B}${B}"), ("B", "${C}${C}${C}"), ("C", "${A}${A}${A}")]);
+    let root = format!("/{}", top.id);
+    let id = format!("{root}/{}", top.sheet("Sub", "sub.kicad_sch", (30.0, 10.0), &circle, &[]));
+    texts(&mut sub, &[id], &["${A}_G", "${SHEETNAME}_G"]);
+    save(&dir, &[("p", &top), ("sub", &sub)], "{}");
+    let p = import_project(&dir.join("p.kicad_pro")).unwrap().project;
+    std::fs::remove_dir_all(&dir).ok();
+    let long = format!("{p:?}").len();
+    assert!(long < 4_000_000, "{long}");
+}

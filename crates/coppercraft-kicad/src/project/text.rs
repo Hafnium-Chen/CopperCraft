@@ -65,15 +65,19 @@ pub(super) fn hidden(n: &Node) -> bool {
     pin_hidden(n) || n.find("effects").is_some_and(pin_hidden)
 }
 
+/// The longest text variables make, in bytes: one that would go past it is left as it is written.
+pub(super) const LONGEST: usize = 64 * 1024;
+
 /// `text` with each `${NAME}` of KiCad's that `get` knows replaced. Capitals count in NAME.
 pub(super) fn fill(text: &str, mut get: impl FnMut(&str) -> Option<String>) -> String {
+    let mut get = |name: &str, len: usize| get(name).filter(|v| len + v.len() <= LONGEST);
     let mut out = String::new();
     let mut rest = text;
     while let Some(i) = rest.find("${") {
         let Some(len) = rest[i..].find('}') else { break };
         let name = &rest[i + 2..i + len];
         out.push_str(&rest[..i]);
-        match get(name) {
+        match get(name, out.len()) {
             Some(v) => out.push_str(&v),
             None => out.push_str(&rest[i..=i + len]),
         }

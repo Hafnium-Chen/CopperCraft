@@ -2,7 +2,7 @@
 
 use super::board::variables;
 use super::sheets::{Tree, Use, sheet_field};
-use super::text::fill;
+use super::text::{LONGEST, fill};
 use crate::import::child_text;
 use crate::sexpr::Node;
 use serde_json::Value;
@@ -85,8 +85,22 @@ pub(super) fn of_sheets(tree: &Tree, project: &str, tops: &[(PathBuf, String)], 
         for (k, v) in [("SHEETNAME", u.names.last().map_or(root, String::as_str)), ("SHEETPATH", &format!("/{path}")), ("SHEETFILE", file)] {
             vars.insert(k.into(), v.into());
         }
+        let own = vars.clone();
+        let mut long = HashSet::new();
         for _ in 0..NESTED {
-            let more: Vars = vars.iter().filter(|v| v.1.contains("${")).map(|(k, v)| (k.clone(), fill(v, |n| vars.get(n).filter(|_| n != k).cloned()))).collect();
+            let mut more = Vars::new();
+            for (k, v) in vars.iter().filter(|(_, v)| v.contains("${")) {
+                if long.contains(k) {
+                    continue;
+                }
+                let mut size = v.len();
+                let new = fill(v, |n| vars.get(n).filter(|_| n != k).inspect(|v| size += v.len()).cloned());
+                // Variables that go round in a circle only grow.
+                if size > LONGEST {
+                    long.insert(k.clone());
+                }
+                more.insert(k.clone(), if size > LONGEST { own[k].clone() } else { new });
+            }
             vars.extend(more);
         }
         out[u.file].each.push(vars);
