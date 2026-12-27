@@ -546,6 +546,45 @@ fn a_custom_rule_with_no_least_size_keeps_the_boards() {
     assert_eq!(found(&board(r#""via_diameter": "ignore""#), Kind::ViaSize), 2);
 }
 
+/// Rules for a net each, and rules of the same kind that all hold for one net, above three net classes.
+#[test]
+fn many_custom_rules_stay_few() {
+    use coppercraft_drc::Kind;
+    let class = |name: &str, width: f64, via: f64| format!(r#"{{"name": "{name}", "track_width": {width}, "via_diameter": {via}, "via_drill": 0.3}}"#);
+    let classes = [class("Default", 0.2, 0.6), class("P", 0.5, 0.8), class("Q", 0.6, 0.9), class("R", 0.7, 1.0)].join(", ");
+    let project = format!(r#"{{"board": {{"design_settings": {{"rules": {{"min_track_width": 0.1, "min_via_diameter": 0.4}}}}}}, "net_settings": {{"classes": [{classes}],
+        "netclass_patterns": [{{"netclass": "P", "pattern": "n0"}}, {{"netclass": "Q", "pattern": "n1"}}, {{"netclass": "R", "pattern": "n2"}}]}}}}"#);
+    let open = |custom: &str| {
+        let dir = temp_dir("many");
+        let items = [track("F.Cu", 0.0, 0.15, "n0"), track("F.Cu", 5.0, 0.15, "n30"), track("F.Cu", 10.0, 0.15, "other"), via(0.0, 0.45, "n1"), via(5.0, 0.45, "other")].concat();
+        std::fs::write(dir.join("b.kicad_pcb"), format!("{HEAD}{items})\n")).unwrap();
+        std::fs::write(dir.join("b.kicad_pro"), &project).unwrap();
+        std::fs::write(dir.join("b.kicad_dru"), format!("(version 1)\n{custom}")).unwrap();
+        let start = std::time::Instant::now();
+        let r = import_project(&dir.join("b.kicad_pcb")).unwrap();
+        println!("{} rules in {:?}", r.project.boards[0].rules.len(), start.elapsed());
+        std::fs::remove_dir_all(&dir).ok();
+        r
+    };
+    let rules = |n: usize, net: &dyn Fn(usize) -> String, limits: &dyn Fn(usize) -> String| (0..n).map(|i| format!("(rule r{i} {} (condition \"{}\"))\n", limits(i), net(i))).collect::<String>();
+    let own = |i: usize| format!("A.NetName == 'n{i}'");
+    let least = |_: usize| "(constraint track_width (min 0.2mm)) (constraint via_diameter (min 0.5mm) (opt 0.6mm))".to_string();
+    let r = open(&rules(40, &own, &least));
+    let b = &r.project.boards[0];
+    assert!(b.rules.len() < 400, "{}", b.rules.len());
+    assert_eq!((found(b, Kind::Width), found(b, Kind::ViaSize)), (2, 1));
+    assert!(!r.warnings.iter().any(|w| w.contains("is not checked here")), "{:?}", r.warnings);
+    // The same limits for things that can be the same, and at last one that differs.
+    let like = |i: usize| format!("A.NetName == 'n*{}'", "?".repeat(i % 7));
+    let r = open(&rules(40, &like, &least));
+    assert!(r.project.boards[0].rules.len() < 400, "{}", r.project.boards[0].rules.len());
+    // Each says something else of what the others leave out: there is no short way to say it.
+    let each = |i: usize| format!("(constraint via_diameter ({} {}mm))", ["min", "opt", "max"][i % 3], [0.4, 0.6, 1.5][i % 3] + i as f64 / 100.0);
+    let r = open(&rules(40, &like, &each));
+    assert!(r.project.boards[0].rules.len() < 4100, "{}", r.project.boards[0].rules.len());
+    assert!(r.warnings.iter().any(|w| w.contains("b.kicad_dru is not checked here, because") && w.contains("more than 4000 rules")), "{:?}", r.warnings);
+}
+
 /// Two pads of the name 1, of which one has a clearance, and a pad that asks a solid zone for a relief.
 #[test]
 fn pads_keep_their_clearance_and_the_reliefs_of_a_solid_zone() {

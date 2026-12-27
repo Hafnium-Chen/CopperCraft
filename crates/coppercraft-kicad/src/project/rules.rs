@@ -10,8 +10,9 @@ use crate::import::child_text;
 use crate::sexpr::{Doc, Node};
 use coppercraft_model::copper::name;
 use coppercraft_model::pcb::{Layer, NetClass, PadClass, Rule, RuleKind};
-use coppercraft_model::rules::RuleSet;
+use coppercraft_model::rules::{Expr, Func, RuleSet};
 use serde_json::Value;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// A net class: its values are millimetres, and none where the class leaves them to the default.
 struct Class {
@@ -182,79 +183,178 @@ fn sizes(kind: &RuleKind) -> &'static [[&'static str; 3]] {
     }
 }
 
-/// `r` with the sizes it leaves out from the rules `below` it, once for each that says them differently.
-fn filled(r: &Rule, below: &[&Rule]) -> Vec<Rule> {
-    let keys = sizes(&r.kind());
-    let from = |o: &Rule| {
-        let mut r = r.clone();
-        keys.iter().flatten().filter(|k| r.get(k).is_none()).filter_map(|k| Some((*k, o.get(k)?.to_string()))).collect::<Vec<_>>().into_iter().for_each(|(k, v)| r.set(k, v));
-        for [min, liked, max] in keys {
-            let at = |k: &str| r.length(k).map(|l| l.0);
-            let over = [(min, at(liked) < at(min)), (max, at(max).is_some() && at(liked) > at(max))].into_iter().find(|(_, over)| *over && at(liked).is_some());
-            if let Some(v) = over.and_then(|(k, _)| r.get(k)).map(str::to_string) {
-                r.set(liked, v);
-            }
+/// The values of a rule's `sizes`, in nanometres.
+type Sizes = [Option<i64>; 6];
+
+/// `own` with what it leaves out from `below`, and its preferred size within its limits.
+fn filled(own: &Sizes, below: &Sizes) -> Sizes {
+    let mut out: Sizes = std::array::from_fn(|i| own[i].or(below[i]));
+    for s in out.chunks_exact_mut(3) {
+        if s[1].is_some() && s[1] < s[0] {
+            s[1] = s[0];
+        } else if s[2].is_some() && s[1] > s[2] {
+            s[1] = s[2];
         }
-        r
-    };
-    let mut out: Vec<Rule> = below.iter().map(|o| {
-        let mut r = from(o);
-        r.set_scope1(&both(r.scope1(), o.scope1()));
-        r
-    }).collect();
-    let last = below.last().filter(|o| o.scope1() == "All").map(|o| from(o));
-    if last.as_ref().is_none_or(|l| out.iter().all(|r| r.values() == l.values())) {
-        out.clear();
-    }
-    if out.is_empty() {
-        out.push(last.unwrap_or_else(|| r.clone()));
     }
     out
 }
 
-/// The rules of the board: the custom ones in front, each settled with those it stands above.
-fn settled(custom: Vec<(Rule, Stands)>, mut rules: Vec<Rule>) -> Vec<Rule> {
-    for (r, stands) in custom.into_iter().rev() {
-        // Nothing gets past a rule for all.
-        let mut open = true;
-        let reached: Vec<bool> = rules.iter().map(|o| {
-            let here = open && o.kind() == r.kind();
-            open &= !(here && o.queries().0.is_all() && (!o.kind().is_binary() || o.queries().1.is_all()));
-            here
-        }).collect();
-        let below: Vec<&Rule> = rules.iter().zip(&reached).filter(|(_, here)| **here).map(|(o, _)| o).collect();
-        let gap = |r: &Rule| r.length("GAP").map_or(0, |l| l.0);
-        match stands {
-            Stands::Filled => {
-                let new = filled(&r, &below);
-                rules.splice(0..0, new);
+/// The most rules the custom ones can become.
+const MOST: usize = 4000;
+
+/// A rule on its way to the board, and what those above it need to know of it.
+struct Made {
+    rule: Rule,
+    /// The custom rule it is of, by its place.
+    of: Option<usize>,
+    /// The same for all made at once of one rule, and 0 for the board's own.
+    group: usize,
+    sizes: Sizes,
+    /// It holds for no net but these.
+    nets: Vec<String>,
+    /// The board's own rules it stands before, by their place.
+    roots: Vec<usize>,
+    /// The sizes of each rule that decides where this one does not.
+    before: Vec<Sizes>,
+}
+
+impl Made {
+    fn new(rule: Rule, of: Option<usize>, group: usize) -> Made {
+        fn nets(e: &Expr, out: &mut Vec<String>) {
+            match e {
+                Expr::And(a, b) => [a, b].into_iter().for_each(|e| nets(e, out)),
+                Expr::Call(Func::InNet, net) => out.extend(net.first().map(|n| n.trim().to_ascii_lowercase())),
+                _ => {}
             }
-            Stands::Through if below.iter().any(|o| gap(o) >= gap(&r)) => {
-                rules = rules.into_iter().zip(reached).flat_map(|(o, here)| {
-                    let mut out = vec![];
-                    if here && gap(&o) < gap(&r) {
-                        let two = r.kind().is_binary();
-                        let mut pairs = vec![(o.scope1().to_string(), o.scope2().to_string())];
-                        if two && o.scope1() != o.scope2() && r.scope1() != r.scope2() {
-                            pairs.push((o.scope2().into(), o.scope1().into()));
-                        }
-                        for (a, b) in pairs {
-                            let mut r = r.clone();
-                            r.set_scope1(&both(r.scope1(), &a));
-                            if two {
-                                r.set_scope2(&both(r.scope2(), &b));
-                            }
-                            out.push(r);
-                        }
+        }
+        let mut sizes = Sizes::default();
+        for (to, key) in sizes.iter_mut().zip(self::sizes(&rule.kind()).as_flattened()).filter(|(_, k)| !k.is_empty()) {
+            *to = rule.length(key).map(|l| l.0);
+        }
+        let mut made = Made { of, group, sizes, nets: vec![], roots: vec![], before: vec![], rule };
+        nets(&made.rule.queries().0.expr, &mut made.nets);
+        made
+    }
+
+    /// Whether nothing can fit both.
+    fn apart(&self, o: &Made) -> bool {
+        self.nets.iter().any(|a| o.nets.iter().any(|b| a != b))
+    }
+
+    /// `rule` also within `scope`, with these sizes.
+    fn sized(&self, scope: &str, sizes: &Sizes, roots: Vec<usize>, before: Vec<Sizes>) -> Made {
+        let mut rule = self.rule.clone();
+        rule.set_scope1(&both(self.rule.scope1(), scope));
+        for (i, key) in self::sizes(&rule.kind()).as_flattened().iter().enumerate() {
+            if let Some(v) = sizes[i].filter(|_| sizes[i] != self.sizes[i]) {
+                rule.set(key, mm_text(v as f64 / 1e6));
+            }
+        }
+        Made { roots, before, ..Made::new(rule, self.of, self.group) }
+    }
+
+    /// This rule with the sizes it leaves out from those `below` it, once for each that says them
+    /// differently. None when that is more than `room`.
+    fn copies(&self, below: &[&Made], room: usize) -> Option<Vec<Made>> {
+        let below: Vec<&Made> = below.iter().copied().filter(|o| !self.apart(o)).collect();
+        let Some(last) = below.last().filter(|o| o.rule.scope1() == "All") else { return Some(vec![self.sized("All", &self.sizes, vec![], vec![])]) };
+        // From the last on: the rule below, the sizes with it, and the sizes of all it may stand for.
+        let mut out: Vec<(&Made, Sizes, Vec<Sizes>)> = vec![];
+        for group in below.chunk_by(|a, b| a.group == b.group).rev() {
+            // Above this rule another can be no different from what is below it: its copies are not needed.
+            let same = |o: &&Made| {
+                let sizes = filled(&self.sizes, &o.sizes);
+                !o.before.is_empty() && o.before.iter().all(|s| filled(&self.sizes, s) == sizes)
+            };
+            if group[0].group > 0 && !out.is_empty() && group.iter().all(same) {
+                for o in group {
+                    for (_, _, before) in out.iter_mut().filter(|(c, _, before)| !before.contains(&o.sizes) && c.roots.iter().any(|r| o.roots.contains(r))) {
+                        before.push(o.sizes);
                     }
-                    out.push(o);
-                    out
-                }).collect();
+                }
+            } else {
+                out.extend(group.iter().rev().map(|o| (*o, filled(&self.sizes, &o.sizes), vec![o.sizes])));
             }
-            _ => rules.insert(0, r),
+            if out.len() > room {
+                return None;
+            }
+        }
+        let sizes = filled(&self.sizes, &last.sizes);
+        if out.iter().all(|c| c.1 == sizes) {
+            let roots: BTreeSet<usize> = out.iter().flat_map(|c| c.0.roots.iter().copied()).collect();
+            let before: BTreeSet<Sizes> = out.into_iter().flat_map(|c| c.2).collect();
+            return Some(vec![self.sized("All", &sizes, roots.into_iter().collect(), before.into_iter().collect())]);
+        }
+        Some(out.into_iter().rev().map(|(o, sizes, before)| self.sized(o.rule.scope1(), &sizes, o.roots.clone(), before)).collect())
+    }
+}
+
+/// Puts one rule of a custom one before those it stands above. False when they become more than `most`.
+fn put(r: Made, stands: Stands, told: &mut Vec<Made>, most: usize) -> bool {
+    // Nothing gets past a rule for all.
+    let (kind, mut open) = (r.rule.kind(), true);
+    let reached: Vec<bool> = told.iter().map(|o| {
+        let here = open && o.rule.kind() == kind;
+        open &= !(here && o.rule.queries().0.is_all() && (!kind.is_binary() || o.rule.queries().1.is_all()));
+        here
+    }).collect();
+    let gap = |r: &Made| r.rule.length("GAP").map_or(0, |l| l.0);
+    let below: Vec<&Made> = told.iter().zip(&reached).filter(|(_, here)| **here).map(|(o, _)| o).collect();
+    match stands {
+        Stands::Filled => {
+            let Some(new) = r.copies(&below, most.saturating_sub(told.len())) else { return false };
+            told.splice(0..0, new);
+        }
+        Stands::Through if below.iter().any(|o| gap(o) >= gap(&r)) => {
+            let own = gap(&r);
+            if told.len() + 2 * below.iter().filter(|o| gap(o) < own).count() > most {
+                return false;
+            }
+            *told = std::mem::take(told).into_iter().zip(reached).flat_map(|(o, here)| {
+                let mut out = vec![];
+                if here && gap(&o) < own {
+                    let two = kind.is_binary();
+                    let (a, b) = (o.rule.scope1(), o.rule.scope2());
+                    let mut pairs = vec![(a, b)];
+                    if two && a != b && r.rule.scope1() != r.rule.scope2() {
+                        pairs.push((b, a));
+                    }
+                    for (a, b) in pairs {
+                        let mut rule = r.rule.clone();
+                        rule.set_scope1(&both(rule.scope1(), a));
+                        if two {
+                            rule.set_scope2(&both(rule.scope2(), b));
+                        }
+                        out.push(Made::new(rule, r.of, r.group));
+                    }
+                }
+                out.push(o);
+                out
+            }).collect();
+        }
+        _ => told.insert(0, r),
+    }
+    told.len() <= most
+}
+
+/// The rules of the board: the custom ones in front, each settled with those it stands above. Then
+/// the names of the custom ones left out because all would be too many.
+fn settled(custom: Vec<Vec<(Rule, Stands)>>, rules: Vec<Rule>) -> (Vec<Rule>, Vec<String>) {
+    let mut told: Vec<Made> = rules.into_iter().enumerate().map(|(i, r)| Made { roots: vec![i], ..Made::new(r, None, 0) }).collect();
+    let (most, mut group, mut left) = (told.len() + MOST, 0, vec![]);
+    for (of, made) in custom.into_iter().enumerate().rev() {
+        let called = made.first().map_or(String::new(), |(r, _)| r.name().to_string());
+        let fits = made.into_iter().rev().all(|(r, stands)| {
+            group += 1;
+            put(Made::new(r, Some(of), group), stands, &mut told, most)
+        });
+        // One read in part would not be the check its author asked for.
+        if !fits {
+            told.retain(|o| o.of != Some(of));
+            left.push(called);
         }
     }
-    rules
+    (told.into_iter().map(|o| o.rule).collect(), left)
 }
 
 /// The rules one custom rule makes, or why it makes none: one read in part would not be the
@@ -415,7 +515,7 @@ impl Cx<'_> {
         // A pad's own clearance goes before every rule in KiCad, custom ones too.
         let own = self.own_rules(least("min_clearance").unwrap_or(0.0));
         let custom = self.custom_rules(rules)?;
-        if custom.iter().any(|(_, stands)| *stands == Stands::Through) && root.find_all("via").any(|v| matches!(v.arg(0), Some("blind" | "buried" | "micro"))) {
+        if custom.iter().flatten().any(|(_, stands)| *stands == Stands::Through) && root.find_all("via").any(|v| matches!(v.arg(0), Some("blind" | "buried" | "micro"))) {
             self.notes.note("a custom rule for some layers is checked between blind or buried vias as between vias through the whole board", "");
         }
         let mut out = clearances(&classes, least("min_clearance").unwrap_or(0.0));
@@ -459,16 +559,13 @@ impl Cx<'_> {
         out.extend(own.joins);
         // KiCad always checks these.
         out.extend(RuleSet::starter().rules.into_iter().filter(|r| matches!(r.kind(), RuleKind::ShortCircuit | RuleKind::UnRoutedNet | RuleKind::ModifiedPolygon | RuleKind::PolygonConnect)));
-        let out = own.clearances.into_iter().chain(settled(custom, out));
-        // Our own export says some rules in the project's settings and in the rules file.
-        let mut told: Vec<Rule> = vec![];
-        for r in out {
-            let same = |o: &Rule| o.kind() == r.kind() && o.queries() == r.queries() && o.values() == r.values();
-            if !told.iter().any(same) {
-                told.push(r);
-            }
+        let (out, left) = settled(custom, out);
+        for name in left {
+            self.notes.fab(&format!("a custom rule of {} is not checked here, because with it the custom rules become more than {MOST} rules; join rules that differ only in their nets under Board Setup > Custom Rules in KiCad", self.rules_file()), &name);
         }
-        let mut out = told;
+        // Our own export says some rules in the project's settings and in the rules file.
+        let mut told = HashSet::new();
+        let mut out: Vec<Rule> = own.clearances.into_iter().chain(out).filter(|r| told.insert(format!("{:?} {:?} {:?}", r.kind(), r.queries(), r.values()))).collect();
         // KiCad compares courtyards and no 3D bodies, and is content with fewer spokes than it makes.
         let spokes = design["min_resolved_spokes"].as_i64().unwrap_or(2);
         for r in &mut out {
@@ -479,21 +576,27 @@ impl Cx<'_> {
             }
         }
         ignored(&mut out, &settings["board"]["design_settings"]["rule_severities"]);
-        for i in 0..out.len() {
-            let place = out[..i].iter().filter(|r| r.kind() == out[i].kind()).count() as i64 + 1;
-            out[i].set_priority(place);
-            if out[i].kind() == RuleKind::HoleSize {
-                out[i].set("ABSOLUTEVALUES", "TRUE");
+        let mut places: HashMap<String, i64> = HashMap::new();
+        for r in &mut out {
+            let place = places.entry(r.kind().to_string()).or_default();
+            *place += 1;
+            r.set_priority(*place);
+            if r.kind() == RuleKind::HoleSize {
+                r.set("ABSOLUTEVALUES", "TRUE");
             }
         }
         let classes = classes.into_iter().filter(|c| c.name != "Default").map(|c| NetClass { name: c.name, nets: c.nets }).collect();
         Ok((out, classes, own.classes))
     }
 
+    fn rules_file(&self) -> String {
+        format!("{}.kicad_dru", self.file.trim_end_matches(".kicad_pcb"))
+    }
+
     /// The rules of the `.kicad_dru` file, the one that decides first in front: it is last there.
-    fn custom_rules(&mut self, text: Option<&str>) -> Result<Vec<(Rule, Stands)>, String> {
+    fn custom_rules(&mut self, text: Option<&str>) -> Result<Vec<Vec<(Rule, Stands)>>, String> {
         let Some(text) = text else { return Ok(vec![]) };
-        let file = format!("{}.kicad_dru", self.file.trim_end_matches(".kicad_pcb"));
+        let file = self.rules_file();
         let doc = Doc::parse_many(text).map_err(|e| format!("{file} is damaged: {e}; correct it under Board Setup > Custom Rules in KiCad"))?;
         let roots: Vec<Node> = doc.roots().map(|r| r.to_node()).collect();
         if let Some(bad) = roots.iter().find(|r| !matches!(r.head(), Some("version" | "rule"))) {
@@ -509,7 +612,7 @@ impl Cx<'_> {
         let copper: Vec<(String, String)> = self.copper.iter().cloned().zip(self.shown.iter().cloned()).collect();
         for r in roots.iter().filter(|r| r.head() == Some("rule")) {
             match custom(r, &copper) {
-                Ok(rules) => out.extend(rules.into_iter().rev()),
+                Ok(rules) => out.push(rules),
                 Err(why) => self.notes.fab(&format!("a custom rule of {file} is not checked here, because {why}"), r.arg(0).unwrap_or("")),
             }
         }
@@ -521,6 +624,7 @@ impl Cx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use coppercraft_model::rules::{ObjectInfo, ObjectKind};
 
     #[test]
     fn conditions_are_read_whole_or_not_at_all() {
@@ -591,11 +695,11 @@ mod tests {
     /// As `told`, of the custom rules `text` above the clearances of a class HV (1 mm), Fine (0.1 mm) and the default.
     fn above(text: &str) -> Vec<Rule> {
         let copper = ["F.Cu", "In1.Cu", "B.Cu"].map(|l| (l.to_string(), l.to_string()));
-        let read = Doc::parse_many(text).unwrap().roots().flat_map(|r| custom(&r.to_node(), &copper).unwrap()).collect();
+        let read = Doc::parse_many(text).unwrap().roots().map(|r| custom(&r.to_node(), &copper).unwrap()).collect();
         let mut below = clearances(&[class("Default", Some(0.2), &[]), class("Fine", Some(0.1), &["a"]), class("HV", Some(1.0), &["b"])], 0.0);
         below.extend(rule(RuleKind::Width, "W", ("InNetClass('HV')", ""), &[("MINLIMIT", Some(0.15)), ("PREFEREDWIDTH", Some(0.6))]));
         below.extend(rule(RuleKind::Width, "W", ("All", ""), &[("MINLIMIT", Some(0.15)), ("PREFEREDWIDTH", Some(0.2))]));
-        settled(read, below)
+        settled(read, below).0
     }
 
     #[test]
@@ -620,5 +724,50 @@ mod tests {
         assert_eq!(widths("(max 0.5mm)"), [(hv(), Some(150_000), Some(500_000), Some(500_000)), ("All".into(), Some(150_000), Some(200_000), Some(500_000))]);
         assert_eq!(widths("(opt 0.3mm)"), [("All".into(), Some(150_000), Some(300_000), None)]);
         assert_eq!(widths("(min 0.1mm) (opt 0.3mm)"), [("All".into(), Some(100_000), Some(300_000), None)]);
+    }
+
+    /// What an object gets is what KiCad gives it, taken from the custom rules one by one: the first
+    /// that fits, and for what that leaves out the next.
+    #[test]
+    fn rules_left_out_change_nothing() {
+        struct Thing(&'static str, Vec<String>);
+        impl ObjectInfo for Thing {
+            fn kind(&self) -> ObjectKind {
+                ObjectKind::Track
+            }
+            fn net(&self) -> Option<&str> {
+                Some(self.0)
+            }
+            fn net_classes(&self) -> &[String] {
+                &self.1
+            }
+        }
+        let things = ["a", "b", "ab", "c"].iter().flat_map(|n| [vec![], vec!["P"], vec!["Q"], vec!["P", "Q"]].map(|c| Thing(n, c.iter().map(|c| c.to_string()).collect()))).collect::<Vec<_>>();
+        let mut seed = 7_u64;
+        let mut any = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let size = |r: &Rule| Made::new(r.clone(), None, 0).sizes;
+        for round in 0..300 {
+            let mut limits = |scope: &str, all: bool| {
+                let mut one = |some: bool| (some || any(2) == 0).then(|| [0.1, 0.2, 0.3][any(3) as usize]);
+                let values = [("MINLIMIT", one(all)), ("PREFEREDWIDTH", one(true)), ("MAXLIMIT", one(false).map(|v| v + 0.1))];
+                let from = usize::from(!all && one(false).is_some());
+                rule(RuleKind::Width, "r", (scope, ""), &values[from..]).unwrap_or_else(|| rule(RuleKind::Width, "r", (scope, ""), &values).unwrap())
+            };
+            let base: Vec<Rule> = [("InNetClass('P')", true), ("InNetClass('Q')", true), ("All", true)].iter().map(|(s, all)| limits(s, *all)).collect();
+            let custom: Vec<Rule> = (0..7).map(|i| {
+                let scope = ["InNet('a')", "InNet('b')", "Net Like 'a*'", "InNetClass('P')", "All", "not InNet('a')"][(round * 7 + i * i + round / 6) % 6];
+                limits(scope, false)
+            }).collect();
+            let (told, left) = settled(custom.iter().map(|r| vec![(r.clone(), Stands::Filled)]).collect(), base.clone());
+            assert!(left.is_empty());
+            for t in &things {
+                let first = |rules: &[Rule]| size(rules.iter().find(|r| r.queries().0.matches(t)).unwrap());
+                let should = custom.iter().rev().filter(|r| r.queries().0.matches(t)).fold(first(&base), |below, r| filled(&size(r), &below));
+                assert_eq!(first(&told), should, "round {round}: {} {:?}", t.0, t.1);
+            }
+        }
     }
 }
