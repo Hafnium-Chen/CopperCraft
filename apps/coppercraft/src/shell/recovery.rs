@@ -773,6 +773,77 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The question about the work a crash left is answered with `button`; returns what it said.
+    fn answer(ctx: &egui::Context, s: &mut Shell, button: &str) -> String {
+        use super::super::popout::fake;
+        fake::pass(ctx, vec![], |ui| s.recovery(ui.ctx()));
+        let text = fake::pass(ctx, vec![], |ui| s.recovery(ui.ctx())).0;
+        let at = text.iter().find(|t| t.0 == button).expect("the button").1.center();
+        for events in fake::click(at) {
+            fake::pass(ctx, events, |ui| s.recovery(ui.ctx()));
+        }
+        text.iter().map(|t| t.0.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    /// The document in front, when it has a tab and Home is not over it.
+    fn in_front(s: &Shell) -> Option<(super::super::DocKind, usize)> {
+        let doc = s.docs.get(s.active).filter(|_| !s.home.active && !s.pn_none_open())?;
+        Some((doc.kind, doc.index))
+    }
+
+    /// #1286: a saved project opens with its tabs closed, and behind Home at start. Recover shows
+    /// it; Discard leaves that as it is.
+    #[test]
+    fn recovering_a_saved_project_shows_it() {
+        use super::super::DocKind;
+        for (resuming, button) in [(false, "Recover"), (true, "Recover"), (true, "Discard")] {
+            let ctx = super::super::popout::fake::context();
+            let mut s = Shell::new(&ctx, None);
+            let dir = std::env::temp_dir().join(format!("cc-recover-shown-{resuming}-{button}-{}", std::process::id()));
+            let file = dir.join("Work.ccprj");
+            std::fs::create_dir_all(&dir).unwrap();
+            s.engine_now("project.save", serde_json::json!({"path": file})).unwrap();
+            s.engine("sch.place.text", serde_json::json!({"sheet": 0, "at": [0, 0], "text": "Lost"})).unwrap();
+            coppercraft_engine::autosave::write(&s.session).unwrap();
+            s.no_project();
+            s.home_show();
+            s.home.resuming = resuming;
+            s.open_reporting(&file);
+            assert!(s.pn_none_open() && s.home.active == resuming, "the case under test");
+            answer(&ctx, &mut s, button);
+            let recovered = button == "Recover";
+            assert_eq!(s.session.project.sheets[0].items.len(), usize::from(recovered));
+            assert_eq!(in_front(&s), recovered.then_some((DocKind::Schematic, 0)), "{button}, at start: {resuming}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// #1286: the same for a project that was never saved, and for a part open without a project.
+    #[test]
+    fn recovering_what_was_never_saved_shows_it() {
+        use super::super::{DocKind, panels::PART_DOC};
+        for part in [false, true] {
+            let ctx = super::super::popout::fake::context();
+            let mut s = Shell::new(&ctx, None);
+            let dir = std::env::temp_dir().join(format!("cc-recover-unsaved-{part}-{}", std::process::id()));
+            let mut crashed = coppercraft_engine::session();
+            crashed.unsaved_autosave = dir.join("crashed");
+            let work = if part { ("part.new", serde_json::json!({"id": "LOST-1", "prefix": "U"})) } else { ("pcb.board.add", serde_json::json!({"name": "Lost"})) };
+            crashed.run(work.0, work.1).unwrap();
+            crashed.dirty = !part;
+            coppercraft_engine::autosave::write(&crashed).unwrap();
+            coppercraft_engine::autosave::let_go(&crashed);
+            s.no_project();
+            s.session.unsaved_autosave = dir.join("own");
+            s.home_show();
+            s.offer_recovery(None);
+            answer(&ctx, &mut s, "Recover");
+            let (kind, index) = in_front(&s).unwrap_or_else(|| panic!("nothing in front, a part: {part}"));
+            assert!(if part { index >= PART_DOC } else { (kind, index) == (DocKind::Pcb, 0) }, "{part}: {index}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     /// A shell on a project saved in a folder of its own, with a change not saved yet.
     fn changed(name: &str) -> (egui::Context, Shell, std::path::PathBuf) {
         let ctx = egui::Context::default();
