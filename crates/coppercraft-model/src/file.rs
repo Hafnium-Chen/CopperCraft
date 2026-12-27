@@ -60,7 +60,7 @@ pub const PROJECT_FORMAT: &str = "ccprj 1";
 /// The newest formats of a sheet and a board. A file has the lowest number that keeps all it
 /// holds: see [`format`].
 pub const SHEET_FORMAT: &str = "ccsch 2";
-pub const BOARD_FORMAT: &str = "ccpcb 3";
+pub const BOARD_FORMAT: &str = "ccpcb 4";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

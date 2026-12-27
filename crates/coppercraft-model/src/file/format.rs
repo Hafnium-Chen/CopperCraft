@@ -25,7 +25,10 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 /// `ccpcb 2`: solder mask on pads and vias, the chosen stackup, Altium's layer numbers, hidden
 /// layers, accepted violations, pad and polygon classes, mechanical layer pairs, what a keepout keeps out,
 /// what an import could not hold, and the scale and path of a 3D model.
-/// `ccpcb 3`: tracks with settings of their own in the Altium file.
+///
+/// `ccpcb 3`: a polygon's smallest piece of copper, and dead copper taken out of one without a net.
+///
+/// `ccpcb 4`: tracks with settings of their own in the Altium file.
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
     if !b.own_settings.is_empty() {
         return BOARD_FORMAT;
@@ -35,6 +38,10 @@ pub(super) fn of_board(b: &pcb::Board) -> &'static str {
         pcb::Kind::Via(v) => !v.mask.is_tented(),
         _ => false,
     };
+    let pour = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Pour(p) if p.settings.min_island.is_some() || p.settings.remove_dead);
+    if b.items.iter().chain(&b.shelved).any(|i| pour(i)) {
+        return "ccpcb 3";
+    }
     let body = |x: &pcb::Body| !x.file.is_empty() || x.placement.as_ref().is_some_and(|p| p.scaled());
     let newer = b.stackup.is_some()
         || !b.pad_classes.is_empty()

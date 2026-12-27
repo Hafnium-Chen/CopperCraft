@@ -20,7 +20,7 @@ const ROUND: f32 = 8.0;
 macro_rules! pictures {
     ($($name:literal),*) => { [$(($name, include_bytes!(concat!("../../assets/whats-new/", $name, ".png")) as &[u8])),*] };
 }
-const PICTURES: [(&str, &[u8]); 4] = pictures!("altium-changes", "back-to-altium", "dragging", "change-orders");
+const PICTURES: [(&str, &[u8]); 8] = pictures!("rounded-tuning", "same-place", "both-editors", "align-menu", "altium-changes", "back-to-altium", "dragging", "change-orders");
 
 #[derive(Default)]
 pub struct State {
