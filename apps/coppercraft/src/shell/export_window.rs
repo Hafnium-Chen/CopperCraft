@@ -224,14 +224,14 @@ fn changed_at(file: &Path) -> Option<i64> {
 }
 
 /// "Overwrites file from 12:30pm"; the newest one's time for a row of several files.
-fn overwrites(row: &Row, now: &jiff::Zoned) -> String {
+fn overwrites(row: &Row, now: &jiff::ZonedDateTime) -> String {
     let files = match row.replaces {
         0 => return String::new(),
         1 => "Overwrites file".to_string(),
         n => format!("Overwrites {n} files"),
     };
     let Some(at) = row.old.and_then(|s| jiff::Timestamp::from_second(s).ok()) else { return files };
-    let at = at.to_zoned(now.time_zone().clone());
+    let at = at.to_zoned_datetime(now.time_zone().clone());
     let when = if at.date() == now.date() {
         at.strftime("%-I:%M%P").to_string()
     } else if now.date().yesterday().is_ok_and(|d| d == at.date()) {
@@ -368,7 +368,7 @@ impl ExportWindow {
                 if replaced > 0 {
                     ui.label(if replaced == 1 { "1 file in this folder is overwritten.".to_string() } else { format!("{replaced} files in this folder are overwritten.") });
                 }
-                table(ui, &rows(self.kind, &l.files), |row| overwrites(row, &jiff::Zoned::now()));
+                table(ui, &rows(self.kind, &l.files), |row| overwrites(row, &jiff::ZonedDateTime::now()));
                 notes(ui, l, show_all);
                 if folder_line(ui, &l.dir, true) {
                     *act = Some(Act::ChangeFolder);
@@ -380,7 +380,7 @@ impl ExportWindow {
                 }
                 ui.label("The files would not match the design.");
                 if let Some(l) = listing {
-                    table(ui, &rows(self.kind, &l.files), |row| overwrites(row, &jiff::Zoned::now()));
+                    table(ui, &rows(self.kind, &l.files), |row| overwrites(row, &jiff::ZonedDateTime::now()));
                     notes(ui, l, show_all);
                     folder_line(ui, &l.dir, false);
                 }
@@ -693,7 +693,7 @@ mod tests {
 
     #[test]
     fn a_row_says_how_old_the_file_it_overwrites_is() {
-        let now: jiff::Zoned = "2026-12-27T18:40:00+09:00[Asia/Tokyo]".parse().unwrap();
+        let now: jiff::ZonedDateTime = "2026-12-27T18:40:00+09:00[Asia/Tokyo]".parse().unwrap();
         let text = |replaces, at: Option<&str>| {
             let old = at.map(|t| format!("{t}+09:00").parse::<jiff::Timestamp>().unwrap().as_second());
             overwrites(&Row { name: String::new(), what: "", count: 3, bytes: 0, replaces, old }, &now)
@@ -771,7 +771,7 @@ mod tests {
     fn ready_export_button_gives_export() {
         let ctx = egui::Context::default();
         let mut w = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: None, params: serde_json::json!({}), run: 0, state: State::Ready(sample()), show_all: false };
-        let (_, texts) = frame(&ctx, &mut w, vec![]);
+        frame(&ctx, &mut w, vec![]);
         let (_, texts) = frame(&ctx, &mut w, vec![]);
         let at = texts.iter().find(|t| t.0 == "Export").expect("the Export button").1.center();
         let mut got = None;
