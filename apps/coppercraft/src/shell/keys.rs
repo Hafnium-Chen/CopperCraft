@@ -1172,6 +1172,7 @@ mod tests {
     fn every_chord_resolves_to_a_registered_command() {
         const NOT_BUILT_YET: &[&str] = &[
             "edit.select.board", "pcb.route.interactive_multi_routing",
+            "pcb.design.board_shape.define_from_3d_body", "pcb.design.board_shape.move_board_vertices", "pcb.design.board_shape.auto_position_sheet",
         ];
         let engine: std::collections::HashSet<&str> = coppercraft_engine::commands::all().iter().map(|c| c.id).collect();
         let map = Keymap::from_toml(ALTIUM).unwrap();

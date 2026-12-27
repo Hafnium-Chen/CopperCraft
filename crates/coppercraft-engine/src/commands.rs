@@ -59,6 +59,7 @@ pub mod altium_reload;
 mod dimension_more;
 mod fab_table;
 mod impedance;
+mod impedance_suggest;
 pub(crate) mod areas;
 pub(crate) mod align;
 mod trackedit;
@@ -230,6 +231,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(dimension_more::all());
     v.extend(fab_table::all());
     v.extend(impedance::all());
+    v.extend(impedance_suggest::all());
     v.extend(paste_special::all());
     v.extend(backanno::all());
     v.extend(back_annotate::all());
