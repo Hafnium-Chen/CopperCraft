@@ -35,7 +35,9 @@ fn file(drills: &[&Drill], function: &str) -> String {
     let (kind, span_kind) = (function.split(',').next().unwrap_or(""), function.rsplit(',').next().unwrap_or(""));
     for (i, (dia, protection)) in tools.iter().enumerate() {
         if let Some(p) = protection {
-            let _ = writeln!(s, "; #@! TA.AperFunction,{kind},{span_kind},ViaDrill,{}", p.code());
+            // The Gerber format has one VI for both sides and for one.
+            let code = if matches!(p, ViaProtection::VIa | ViaProtection::VIb) { "VI" } else { p.code() };
+            let _ = writeln!(s, "; #@! TA.AperFunction,{kind},{span_kind},ViaDrill,{code}");
         }
         let _ = writeln!(s, "T{}C{}", i + 1, mm(*dia));
         if protection.is_some() {

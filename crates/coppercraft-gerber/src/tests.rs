@@ -583,6 +583,10 @@ fn via_protection_gets_its_own_tool_and_attribute() {
     assert_eq!(holes, [(mm(8.0), mm(5.0)), (mm(10.0), mm(5.0))]);
     assert_eq!(back.skipped, 0);
 
+    b.items = vec![via(8.0, Some(ViaProtection::VIb)).into()];
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(f["demo-PTH.drl"].contains("ViaDrill,VI\n"), "the format has no VIa or VIb");
+
     let f: HashMap<_, _> = render(&board(), &Options::default()).into_iter().collect();
     assert!(f.iter().filter(|(n, _)| n.ends_with(".drl")).all(|(_, t)| !t.contains("AperFunction")));
 }
