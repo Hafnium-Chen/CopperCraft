@@ -8,7 +8,7 @@
 use crate::fields::TEXT_MM;
 use crate::util::quarter;
 use coppercraft_connect::channels::Design;
-use coppercraft_connect::{Netlist, PinRef, entry_point, port_ends};
+use coppercraft_connect::{NetScope, Netlist, PinRef, entry_point, net_scope, port_ends};
 use coppercraft_model::contact::{Contacts, ROUNDING};
 use coppercraft_model::geom::{Point, Rect, distance_to_segment, mm, pt};
 use coppercraft_model::sch::{Kind, Label, LabelRoom, PinType, Sheet, parse_overbar};
@@ -30,8 +30,8 @@ pub fn as_drawn(l: &Label, local: bool) -> Written {
 
 /// Names whose labels all stay global: names on a net with more than one name, members of a bus,
 /// and nets named by a port, sheet entry, power port or hidden power pin, because KiCad picks the
-/// name of such a net by its own rules.
-pub fn entangled(design: &Design, nets: &Netlist) -> HashSet<String> {
+/// name of such a net by its own rules. Each with whether a net has another name beside it.
+pub fn entangled(design: &Design, nets: &Netlist) -> HashMap<String, bool> {
     let mut on: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     let mut out: HashSet<String> = HashSet::new();
     let pins: HashMap<&PinRef, &str> = nets.nets.iter().flat_map(|n| n.pins.iter().map(|p| (p, n.name.as_str()))).collect();
@@ -77,9 +77,8 @@ pub fn entangled(design: &Design, nets: &Netlist) -> HashSet<String> {
             }
         }
     }
-    out.extend(on.into_values().filter(|names| names.len() > 1).flatten().map(str::to_string));
-    out.extend(unpinned_names(design));
-    out
+    let mixed = on.into_values().filter(|names| names.len() > 1).flatten().map(str::to_string).chain(unpinned_names(design));
+    out.into_iter().map(|n| (n, false)).collect::<HashMap<_, _>>().into_iter().chain(mixed.map(|n| (n, true))).collect()
 }
 
 /// Names of labels joined by wires on a sheet with no part pins, so the netlist does not list them.
@@ -134,7 +133,7 @@ fn unpinned_names(design: &Design) -> HashSet<String> {
 
 /// Names whose labels are all plain: every label of the name is on one sheet, that sheet is used
 /// once, and the name is not entangled.
-pub fn plain_names(design: &Design, entangled: &HashSet<String>) -> HashSet<String> {
+pub fn plain_names(design: &Design, entangled: &HashMap<String, bool>) -> HashSet<String> {
     let mut sheets: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
     for (si, sheet) in design.project.sheets.iter().enumerate() {
         for i in &sheet.items {
@@ -144,7 +143,7 @@ pub fn plain_names(design: &Design, entangled: &HashSet<String>) -> HashSet<Stri
         }
     }
     sheets.into_iter().filter_map(|(name, on)| {
-        if entangled.contains(name) || on.len() != 1 {
+        if entangled.contains_key(name) || on.len() != 1 {
             return None;
         }
         let si = *on.iter().next()?;
@@ -209,14 +208,15 @@ fn sheet_paths(design: &Design) -> Vec<Vec<String>> {
 }
 
 /// KiCad's name for each net of `nets` that differs from ours: a net named only by plain labels
-/// takes the path of its sheet (`/SDA`, `/Power/SDA`); a global label, a port, a power symbol or an
-/// entangled net keeps our name.
+/// takes the path of its sheet (`/SDA`, `/Power/SDA`); a global label or an entangled net keeps our
+/// name.
 pub fn kicad_names(design: &Design, nets: &Netlist) -> HashMap<String, String> {
     let project = &*design.project;
     let entangled = entangled(design, nets);
     let plain = plain_names(design, &entangled);
     let paths = sheet_paths(design);
     let global = !coppercraft_connect::hierarchical(project);
+    let own_names = net_scope(project) == NetScope::KiCad;
     let mut labels: HashMap<&str, (usize, &str)> = HashMap::new();
     for (si, sheet) in project.sheets.iter().enumerate() {
         for i in &sheet.items {
@@ -228,7 +228,11 @@ pub fn kicad_names(design: &Design, nets: &Netlist) -> HashMap<String, String> {
     }
     let mut out = HashMap::new();
     for net in &nets.nets {
-        if entangled.contains(&net.name) {
+        if entangled.contains_key(&net.name) {
+            // In KiCad's own scope the name is KiCad's already, its path's slashes and all.
+            if own_names {
+                continue;
+            }
             let name = escaped(&net.name);
             if name != net.name {
                 out.insert(net.name.clone(), name);
@@ -344,7 +348,9 @@ impl Places<'_> {
         let off = |w: &Written| !taken.contains(&w.angle);
         // Each with its rank, so the labels of one name can be compared too.
         let mut tries: Vec<(usize, Written)> = [own, here(0.0), here(180.0)].into_iter().filter(off).map(|w| (0, w)).collect();
-        let wire = self.wires().find(|p| p.windows(2).any(|w| distance_to_segment(l.at, w[0], w[1]) <= ROUNDING));
+        // Where wires cross, the label is what joins them, so it stays there.
+        let mut through = self.wires().filter(|p| p.windows(2).any(|w| distance_to_segment(l.at, w[0], w[1]) <= ROUNDING));
+        let wire = through.next().filter(|_| through.next().is_none());
         if let Some(points) = wire {
             for end in [points.first(), points.last()].into_iter().flatten().filter(|&&q| self.free_end(q)) {
                 tries.push((1, Written { at: *end, angle: quarter(self.taken(*end)[0] + 180.0), ..own }));
@@ -376,13 +382,13 @@ impl Places<'_> {
 /// How each net label of `sheet` is written, by its place in the items, where names reach every
 /// sheet. `entangled` are the names whose labels stay global and `plain` those whose labels are all
 /// plain.
-pub fn place(sheet: &Sheet, entangled: &HashSet<String>, plain: &HashSet<String>) -> HashMap<usize, Written> {
+pub fn place(sheet: &Sheet, entangled: &HashMap<String, bool>, plain: &HashSet<String>) -> HashMap<usize, Written> {
     let mut by_name: BTreeMap<&str, Vec<(usize, &Label)>> = BTreeMap::new();
     let mut carried: HashSet<&str> = HashSet::new();
     for (ii, i) in sheet.items.iter().enumerate() {
         match &i.kind {
             Kind::NetLabel(l) => by_name.entry(&l.text).or_default().push((ii, l)),
-            // These are global in KiCad too, so they give the net its name.
+            // These are global in KiCad too, so they give a net with no other name its name.
             Kind::Port(p) => { carried.insert(&p.name); }
             Kind::PowerPort(p) => { carried.insert(&p.net); }
             _ => {}
@@ -392,12 +398,12 @@ pub fn place(sheet: &Sheet, entangled: &HashSet<String>, plain: &HashSet<String>
     bare.items.retain(|i| !matches!(i.kind, Kind::NetLabel(_)));
     let mut places = Places { sheet, room: LabelRoom::new(&bare), written: HashMap::new() };
     places.written.extend(by_name.iter().flat_map(|(&name, labels)| labels.iter().map(move |&(ii, l)| (ii, (name, as_drawn(l, true))))));
-    by_name.retain(|name, _| !plain.contains(*name) && !carried.contains(name));
+    by_name.retain(|name, _| !plain.contains(*name) && (entangled.get(*name) == Some(&true) || !carried.contains(name)));
     // Three times: a box has no room above a plain label's text but has above another box, so what is
     // clear goes first, and what never is clear is written last where it is least bad.
     for last in [false, false, true] {
         for (&name, labels) in &by_name {
-            let all = entangled.contains(name);
+            let all = entangled.contains_key(name);
             let mut best: Vec<_> = labels.iter().map(|&(ii, l)| {
                 let ((blocked, rank), w) = places.global(ii, l);
                 let under = !all && labels.iter().any(|&(k, l)| k != ii && places.boxed_over(name, &as_drawn(l, true)));

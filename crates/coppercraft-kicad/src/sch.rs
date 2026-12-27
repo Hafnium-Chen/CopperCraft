@@ -352,7 +352,7 @@ pub struct Ctx<'a> {
     /// The same by designator, for a board part whose unique id is no schematic part's.
     pub refs: &'a mut HashMap<String, String>,
     /// Net names whose labels all stay global ([`labels::entangled`]).
-    pub entangled: &'a HashSet<String>,
+    pub entangled: &'a HashMap<String, bool>,
     /// Names whose labels are all plain ([`labels::plain_names`]).
     pub plain: &'a HashSet<String>,
 }

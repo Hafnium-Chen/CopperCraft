@@ -725,3 +725,48 @@ fn nets_kicad_joins_or_leaves_apart_are_warned_about() {
     }
     assert!(wrong.is_empty(), "{wrong}");
 }
+
+/// Designs whose labels must stay where they are, or stay global, for KiCad to have our nets.
+fn kept_labels() -> Vec<(&'static str, Project)> {
+    let two = |a: &dyn Fn(&mut Draw), b: &dyn Fn(&mut Draw)| {
+        let (mut x, mut y) = (Draw::new(1, "A"), Draw::new(2, "B"));
+        a(&mut x);
+        b(&mut y);
+        project(vec![x, y])
+    };
+    // R1 and R2 on wires that cross at (120, 100), with only the label there to join them.
+    let crossing = |d: &mut Draw| {
+        d.r("R1", 100.0, 100.0).wire(&[(105.08, 100.0), (140.0, 100.0)]).r("R2", 125.08, 80.0).wire(&[(120.0, 80.0), (120.0, 120.0)]).label(120.0, 100.0, "CR");
+    };
+    let elsewhere = |d: &mut Draw| { d.r("R3", 100.0, 100.0).label(105.08, 100.0, "CR"); };
+    // A bus drawn first, over the label of the wire between R1 and R2.
+    let under_bus = |d: &mut Draw| {
+        d.add(item(1, Kind::Bus { points: vec![pt(mm(120.0), mm(80.0)), pt(mm(120.0), mm(120.0))], style: Default::default() }));
+        d.r("R1", 100.0, 100.0).r("R2", 150.0, 100.0).wire(&[(105.08, 100.0), (144.92, 100.0)]).label(120.0, 100.0, "CR");
+    };
+    vec![
+        ("crossing", two(&crossing, &elsewhere)),
+        ("under-bus", two(&under_bus, &elsewhere)),
+        // VCC has a power port of the name elsewhere on the sheet, and another name on its own net.
+        ("beside-power", two(&|d| { d.pair("R1", "R2", 100.0).label(115.0, 100.0, "VCC").power(120.0, 100.0, "AAA"); d.pair("R3", "R4", 60.0).power(120.0, 60.0, "VCC"); }, &|d| { d.r("R9", 100.0, 100.0); })),
+        ("beside-port", two(&|d| { d.pair("R1", "R2", 100.0).label(112.0, 100.0, "AB").port(120.0, 100.0, "ZZ"); d.pair("R3", "R4", 60.0).power(120.0, 60.0, "AB"); }, &|d| { d.r("R9", 100.0, 100.0); })),
+    ]
+}
+
+#[test]
+fn a_label_that_joins_or_names_a_net_still_does_in_kicad() {
+    let cli = kicad_cli();
+    let mut wrong = String::new();
+    for (tag, p) in kept_labels() {
+        let dir = temp_dir(tag);
+        coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+        let written = joined_on_sheet(&dir.join("A.kicad_sch"));
+        std::fs::remove_dir_all(&dir).ok();
+        let ours: Groups = coppercraft_connect::netlist(&p).nets.iter().map(|n| n.pins.iter().filter(|p| p.designator != "R3" || !matches!(tag, "crossing" | "under-bus")).map(|p| format!("{}.{}", p.designator, p.pin)).collect::<BTreeSet<_>>()).filter(|g| g.len() > 1).collect();
+        if ours != written {
+            wrong += &format!("{tag}\n  ours:    {ours:?}\n  written: {written:?}\n");
+        }
+        wrong += &cli.as_ref().and_then(|c| differences(c, &p, tag)).unwrap_or_default();
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
