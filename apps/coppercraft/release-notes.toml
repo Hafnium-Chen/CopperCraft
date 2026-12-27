@@ -22,7 +22,7 @@ topic = "Boards you have or import"
 headline = "Bring your KiCad project"
 picture = "kicad-open"
 picture_text = "A board opened from a KiCad project, with its sheets and board in the Projects panel"
-about = "Open a KiCad 8, 9 or 10 project, board or top sheet with File > Open. You get the sheets, the board, the design rules, the variants and the 3D models. The KiCad files are not changed."
+about = "Open a KiCad 8, 9 or 10 project, board or top sheet with File > Open or File > Import > KiCad Project. You get the sheets, the board, the design rules, the variants and the 3D models. The KiCad files are not changed."
 
 [[release.item]]
 title = "New layer stack page"
@@ -47,6 +47,11 @@ headline = "Know what an export will write"
 picture = "export-window"
 picture_text = "The export window listing Gerber files, with the ones it will overwrite"
 about = "KiCad and Gerber exports list their files before they write them. A file that will be overwritten says so, with the time of the old one."
+
+[[release.item]]
+title = "CopperCraft is open source"
+topic = "The app"
+about = "The licence is now the GNU GPL, version 3 or later, and the source is on GitHub at github.com/Impedance-Works/CopperCraft. Your designs stay yours."
 
 [[release.item]]
 title = "35 more fonts"
