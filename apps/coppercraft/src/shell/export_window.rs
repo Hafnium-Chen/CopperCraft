@@ -40,6 +40,7 @@ struct Group {
     name: String,
     what: &'static str,
     combine: bool,
+    last: String,
     count: usize,
     bytes: u64,
     replaces: usize,
@@ -48,14 +49,35 @@ struct Group {
 impl Group {
     fn add(&mut self, file: &File) {
         self.count += 1;
+        self.last = bottom(&file.name).to_string();
         self.bytes += file.bytes;
         self.replaces += usize::from(file.replaces);
     }
 
     fn row(self) -> Row {
-        let name = if self.combine && self.count > 1 { format!("{} and {} more", self.name, self.count - 1) } else { self.name };
+        let name = match self.count {
+            2 if self.combine => format!("{}, {}", self.name, unshared(&self.name, &self.last)),
+            n if self.combine && n > 2 => format!("{} and {} more", self.name, n - 1),
+            _ => self.name,
+        };
         Row { name, what: self.what, count: self.count, bytes: self.bytes, replaces: self.replaces }
     }
+}
+
+/// `b` without the board's name that `a` starts with too: "B_Mask.gbr" after "Hub-F_Mask.gbr".
+fn unshared<'a>(a: &str, b: &'a str) -> &'a str {
+    let same = a.char_indices().zip(b.chars()).find(|((_, x), y)| x != y).map_or(0, |((i, _), _)| i);
+    a[..same].rfind('-').map_or(b, |i| &b[i + 1..])
+}
+
+/// The order of the list, by what a file is. Copper comes first, from the top down.
+fn rank(what: &str) -> usize {
+    const ORDER: [&str; 19] = [
+        "Project, net classes", "Schematic", "Board", "Symbol library", "Footprint library", "3D models", "Design rules", "Drawing sheet", "Library lists",
+        "Top copper", "Inner copper", "Bottom copper", "Solder mask", "Paste", "Silkscreen", "Board outline", "Drill holes", "Job file", "",
+    ];
+    let what = if what.starts_with("Inner copper") { "Inner copper" } else { what };
+    ORDER.iter().position(|w| *w == what).unwrap_or(ORDER.len())
 }
 
 /// Group `files` into the rows of `kind`'s list. Every file is in exactly one row.
@@ -66,9 +88,10 @@ pub fn rows(kind: &Kind, files: &[File]) -> Vec<Row> {
         if let Some(g) = groups.iter_mut().find(|g| g.key == key) {
             g.add(file);
         } else {
-            groups.push(Group { key, name, what, combine, count: 1, bytes: file.bytes, replaces: usize::from(file.replaces) });
+            groups.push(Group { key, name, what, combine, last: String::new(), count: 1, bytes: file.bytes, replaces: usize::from(file.replaces) });
         }
     }
+    groups.sort_by_key(|g| (rank(g.what), INNER.iter().position(|w| *w == g.what)));
     groups.into_iter().map(Group::row).collect()
 }
 
@@ -76,7 +99,9 @@ fn describe(kind: &Kind, file: &File, i: usize) -> (String, String, &'static str
     if kind.command == "export.kicad" {
         kicad_file(&file.name, i)
     } else {
-        (format!("#{i}"), file.name.clone(), gerber_what(&file.name), false)
+        let what = gerber_what(&file.name);
+        let paired = matches!(what, "Solder mask" | "Paste" | "Silkscreen" | "Drill holes");
+        (if paired { what.to_string() } else { format!("#{i}") }, file.name.clone(), what, paired)
     }
 }
 
@@ -313,9 +338,7 @@ impl ExportWindow {
                 if replaced > 0 {
                     ui.label(if replaced == 1 { "1 file in this folder is replaced.".to_string() } else { format!("{replaced} files in this folder are replaced.") });
                 }
-                for row in rows(self.kind, &l.files) {
-                    draw_row(ui, &row, if row.replaces > 0 { "Replaces" } else { "" });
-                }
+                table(ui, &rows(self.kind, &l.files), |row| if row.replaces > 0 { "Replaces".to_string() } else { String::new() });
                 notes(ui, l, show_all);
                 if folder_line(ui, &l.dir, true) {
                     *act = Some(Act::ChangeFolder);
@@ -327,9 +350,7 @@ impl ExportWindow {
                 }
                 ui.label("The files would not match the design.");
                 if let Some(l) = listing {
-                    for row in rows(self.kind, &l.files) {
-                        draw_row(ui, &row, if row.replaces > 0 { "Replaces" } else { "" });
-                    }
+                    table(ui, &rows(self.kind, &l.files), |row| if row.replaces > 0 { "Replaces".to_string() } else { String::new() });
                     notes(ui, l, show_all);
                     folder_line(ui, &l.dir, false);
                 }
@@ -348,9 +369,7 @@ impl ExportWindow {
             State::Done(l) => {
                 let total: u64 = l.files.iter().map(|f| f.bytes).sum();
                 ui.label(format!("{} file{}, {}", l.files.len(), if l.files.len() == 1 { "" } else { "s" }, file_size(total)));
-                for row in rows(self.kind, &l.files) {
-                    draw_row(ui, &row, &file_size(row.bytes));
-                }
+                table(ui, &rows(self.kind, &l.files), |row| file_size(row.bytes));
                 notes(ui, l, show_all);
                 folder_line(ui, &l.dir, false);
             }
@@ -424,34 +443,62 @@ impl ExportWindow {
             let text = if replaced > 0 {
                 format!("{replaced} replaced, {} new", l.files.len().saturating_sub(replaced))
             } else {
-                format!("{} files", l.files.len())
+                format!("{} file{}", l.files.len(), if l.files.len() == 1 { "" } else { "s" })
             };
             ui.label(text);
         }
     }
 }
 
-fn draw_row(ui: &mut egui::Ui, row: &Row, right: &str) {
-    ui.horizontal(|ui| {
-        ui.label(&row.name);
-        if !row.what.is_empty() {
-            ui.label(row.what);
+const ROW: f32 = 24.0;
+
+/// The files in a frame: name, what it is, and `right` at the end of the line.
+fn table(ui: &mut egui::Ui, rows: &[Row], right: impl Fn(&Row) -> String) {
+    if rows.is_empty() {
+        return;
+    }
+    let line = ui.visuals().widgets.noninteractive.bg_stroke;
+    let (all, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW * rows.len() as f32), egui::Sense::hover());
+    ui.painter().rect_stroke(all, 4.0, line, egui::StrokeKind::Inside);
+    for (i, row) in rows.iter().enumerate() {
+        let top = all.top() + ROW * i as f32;
+        if i > 0 {
+            ui.painter().hline(all.x_range(), top, line);
         }
-        if !right.is_empty() {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(right));
-        }
-    });
+        let cell = |from: f32, to: f32| egui::Rect::from_min_max(egui::pos2(all.left() + from, top), egui::pos2(all.left() + to, top + ROW));
+        let (middle, end) = ((all.width() * 0.5).round(), all.width() - 10.0);
+        let what = if row.name.ends_with('/') { format!("{}, {} file{}", row.what, row.count, if row.count == 1 { "" } else { "s" }) } else { row.what.to_string() };
+        put(ui, cell(10.0, middle - 10.0), egui::Align::Min, RichText::new(&row.name));
+        put(ui, cell(middle, end - 70.0), egui::Align::Min, RichText::new(what).weak());
+        put(ui, cell(end - 64.0, end), egui::Align::Max, RichText::new(right(row)).weak());
+    }
+}
+
+fn put(ui: &mut egui::Ui, at: egui::Rect, side: egui::Align, text: RichText) {
+    if text.is_empty() {
+        return;
+    }
+    let layout = if side == egui::Align::Max { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
+    ui.scope_builder(egui::UiBuilder::new().max_rect(at).layout(layout), |ui| ui.add(egui::Label::new(text).truncate()));
 }
 
 fn notes(ui: &mut egui::Ui, l: &Listing, show_all: &mut bool) {
-    if !l.unmapped.is_empty() {
-        ui.label(format!("{} design rules have no KiCad equivalent and are left out.", l.unmapped.len()));
-    }
+    let rules = match l.unmapped.len() {
+        0 => String::new(),
+        1 => "1 design rule has no KiCad equivalent and is left out.".to_string(),
+        n => format!("{n} design rules have no KiCad equivalent and are left out."),
+    };
     if !l.unmapped.is_empty() || l.warnings.len() > 5 {
-        let label = if *show_all { "Hide" } else { "Show All" };
-        if button(ui, label).clicked() {
-            *show_all = !*show_all;
-        }
+        ui.horizontal(|ui| {
+            if !rules.is_empty() {
+                ui.label(rules);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.link(if *show_all { "Hide" } else { "Show All" }).clicked() {
+                    *show_all = !*show_all;
+                }
+            });
+        });
     }
     if *show_all {
         for rule in &l.unmapped {
@@ -469,28 +516,37 @@ fn notes(ui: &mut egui::Ui, l: &Listing, show_all: &mut bool) {
 
 fn folder_line(ui: &mut egui::Ui, folder: &Path, change: bool) -> bool {
     let mut changed = false;
-    ui.horizontal(|ui| {
+    ui.add_space(4.0);
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 32.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.label("Folder");
-        folder_path(ui, folder);
-        if change && button(ui, "Change...").clicked() {
-            changed = true;
-        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            changed = change && button(ui, "Change...").clicked();
+            let (at, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::hover());
+            let v = ui.visuals();
+            ui.painter().rect(at, 4.0, v.extreme_bg_color, v.widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+            let inside = at.shrink2(egui::vec2(8.0, 0.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(inside).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| folder_path(ui, folder));
+        });
     });
     changed
 }
 
 fn folder_path(ui: &mut egui::Ui, folder: &Path) {
     let full = folder.display().to_string();
-    ui.add(egui::Label::new(short_path(&full)).truncate()).on_hover_text(full);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    ui.add(egui::Label::new(short_path(folder, home.as_deref())).truncate()).on_hover_text(full);
 }
 
-fn short_path(path: &str) -> String {
-    let n = path.chars().count();
-    if n <= 48 {
-        return path.to_string();
+/// `path` from the home folder on, and without its middle when it is long.
+fn short_path(path: &Path, home: Option<&Path>) -> String {
+    let inside = home.filter(|h| h.components().count() > 1).and_then(|h| path.strip_prefix(h).ok());
+    let text = inside.map_or_else(|| path.display().to_string(), |p| Path::new("~").join(p).display().to_string());
+    let n = text.chars().count();
+    if n <= 60 {
+        return text;
     }
-    let head: String = path.chars().take(20).collect();
-    let tail: String = path.chars().skip(n - 24).collect();
+    let head: String = text.chars().take(20).collect();
+    let tail: String = text.chars().skip(n - 36).collect();
     format!("{head}...{tail}")
 }
 
@@ -579,8 +635,26 @@ mod tests {
         ]);
         let got = rows(&KINDS[1], &list);
         let whats: Vec<&str> = got.iter().map(|r| r.what).collect();
-        assert_eq!(whats, vec!["Top copper", "Bottom copper", "Inner copper 2", "Solder mask", "Paste", "Silkscreen", "Board outline", "Drill holes", "Job file", ""]);
+        assert_eq!(whats, vec!["Top copper", "Inner copper 2", "Bottom copper", "Solder mask", "Paste", "Silkscreen", "Board outline", "Drill holes", "Job file", ""]);
         assert_eq!(got.iter().map(|r| r.count).sum::<usize>(), list.len());
+    }
+
+    #[test]
+    fn both_sides_share_a_row() {
+        let list = files(&["Hub-B_Mask.gbr", "Hub-F_Mask.gbr", "Hub-NPTH.drl", "Hub-PTH.drl", "Hub-PTH-L1-L2.drl"]);
+        let got = rows(&KINDS[1], &list);
+        assert_eq!(got.iter().map(|r| (r.name.as_str(), r.count)).collect::<Vec<_>>(), [("Hub-B_Mask.gbr, F_Mask.gbr", 2), ("Hub-NPTH.drl and 2 more", 3)]);
+        assert_eq!(rows(&KINDS[0], &files(&["fp-lib-table", "sym-lib-table"]))[0].name, "fp-lib-table, sym-lib-table");
+    }
+
+    #[test]
+    fn a_folder_is_shown_from_home_on() {
+        let home = Some(Path::new("/Users/me"));
+        assert_eq!(short_path(Path::new("/Users/me/a/kicad"), home), "~/a/kicad".replace('/', std::path::MAIN_SEPARATOR_STR));
+        assert_eq!(short_path(Path::new("/Users/meg/kicad"), home), "/Users/meg/kicad");
+        assert_eq!(short_path(Path::new("/tmp/kicad"), Some(Path::new("/"))), "/tmp/kicad");
+        let long = short_path(Path::new(&format!("/tmp/{}/gerbers", "x".repeat(80))), home);
+        assert!(long.contains("...") && long.ends_with("/gerbers") && long.chars().count() == 59, "{long}");
     }
 
     #[test]
