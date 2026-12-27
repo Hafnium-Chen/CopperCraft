@@ -105,15 +105,15 @@ struct Probe<'a> {
 }
 
 impl Probe<'_> {
-    fn takes<T: DeserializeOwned>(&self, at: &[Step], change: Change) -> bool {
+    fn takes<T: DeserializeOwned>(&self, at: &[Step], change: &Change) -> bool {
         let mut text = String::new();
-        write(self.root, Some(at), &change, &mut text);
+        write(self.root, Some(at), change, &mut text);
         serde_json::from_str::<T>(&text).is_ok()
     }
 
     /// Whether the type reads this name at this place.
     fn knows<T: DeserializeOwned>(&self, at: &[Step], given: bool, name: &str) -> bool {
-        given && !self.takes::<T>(at, Change::Twice(name)) || !self.takes::<T>(at, Change::Garbage(name))
+        given && !self.takes::<T>(at, &Change::Twice(name)) || !self.takes::<T>(at, &Change::Garbage(name))
     }
 
     fn names(&self) -> impl Iterator<Item = &str> {
@@ -135,9 +135,9 @@ impl Probe<'_> {
                     [k.as_str(), tag]
                 })).collect::<Vec<_>>().join("\u{1}");
                 // A value that may be anything (such as the params of another command) is left alone.
-                if !self.seen.insert(shape) || !at.is_empty() && self.takes::<T>(at, Change::True) { return }
+                if !self.seen.insert(shape) || !at.is_empty() && self.takes::<T>(at, &Change::True) { return }
                 // A map of typed values refuses a new name too, so it has no unknown ones.
-                if self.takes::<T>(at, Change::Garbage("\u{1}")) {
+                if self.takes::<T>(at, &Change::Garbage("\u{1}")) {
                     let unknown: Vec<&String> = o.keys().filter(|k| !self.knows::<T>(at, true, k)).collect();
                     // A map of anything takes every name: a struct reads at least one.
                     if !unknown.is_empty() && (at.is_empty() || unknown.len() < o.len() || self.names().any(|n| !o.contains_key(n) && self.knows::<T>(at, false, n))) {
