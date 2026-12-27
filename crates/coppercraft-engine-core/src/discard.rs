@@ -165,10 +165,13 @@ impl Session {
         let p = &mut self.project;
         p.sheets.retain_mut(|s| !chosen.contains(&s.id) || saved.sheets.iter().find(|x| x.id == s.id).map(|x| s.clone_from(x)).is_some());
         p.boards.retain_mut(|b| !chosen.contains(&b.id) || saved.boards.iter().find(|x| x.id == b.id).map(|x| b.clone_from(x)).is_some());
-        // The change orders made since are discarded with their board; undo brings back both.
-        let gone = |o: &coppercraft_model::change_order::ChangeOrder| chosen.contains(&o.board) && !saved.change_orders.iter().any(|x| x.id == o.id);
-        if p.change_orders.iter().any(gone) {
-            p.change_orders.retain(|o| !gone(o));
+        // The boards' change orders go back too: those made since leave, and one undone since is
+        // not undone. Undo brings back both.
+        let theirs = saved.change_orders.iter().filter(|o| chosen.contains(&o.board));
+        let mut orders: Vec<_> = p.change_orders.iter().filter(|o| !chosen.contains(&o.board)).chain(theirs).cloned().collect();
+        orders.sort_by_key(|o| o.id);
+        if *p.change_orders != orders {
+            p.change_orders = orders.into();
         }
         self.project_generation = self.project_generation.wrapping_add(1);
         self.selection.clear();

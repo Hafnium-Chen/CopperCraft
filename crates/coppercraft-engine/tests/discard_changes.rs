@@ -224,3 +224,22 @@ fn a_design_with_no_file_yet_is_unsaved_from_the_start() {
     assert_ne!(rig.s.document_change_revision(), seen);
     assert_eq!(rig.changed(), ["Top", "Power", "Board"]);
 }
+
+/// Update PCB, saved, then undone: the order is not undone any more once the board is back.
+#[test]
+fn a_saved_update_undone_since_comes_back_with_its_change_order() {
+    let mut rig = Rig::new("order");
+    rig.part(0, "R9");
+    rig.run("pcb.update_from_schematic", json!({}));
+    rig.run("project.save", json!({}));
+    let was = rig.s.project.clone();
+    let undone = |rig: &Rig| rig.s.project.change_orders.iter().map(|o| o.undone).collect::<Vec<_>>();
+    assert_eq!(undone(&rig), [false, false]);
+    rig.s.undo().unwrap();
+    assert_eq!((rig.changed(), undone(&rig)), (vec!["Board".to_string()], vec![false, true]));
+    rig.discard(&["Board"]).unwrap();
+    assert!(rig.s.project.boards[0] == was.boards[0] && rig.s.project.change_orders == was.change_orders);
+    assert!(!rig.s.dirty && rig.changed().is_empty(), "nothing is left unsaved");
+    rig.s.undo().unwrap();
+    assert_eq!((rig.changed(), undone(&rig)), (vec!["Board".to_string()], vec![false, true]));
+}

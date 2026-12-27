@@ -9,6 +9,8 @@ struct Rig {
     s: Shell,
     dir: std::path::PathBuf,
     text: Vec<(String, Rect)>,
+    /// The windows beside the main one.
+    own: Vec<fake::Seen>,
 }
 
 impl Drop for Rig {
@@ -50,7 +52,7 @@ impl Rig {
         s.rebuild_docs();
         s.home.active = false;
         s.dev.frame = 1;
-        let mut rig = Rig { ctx, s, dir, text: vec![] };
+        let mut rig = Rig { ctx, s, dir, text: vec![], own: vec![] };
         (0..3).for_each(|_| rig.frame(vec![]));
         assert_eq!(rig.tabs(), ["Top", "Power", "Board"]);
         rig
@@ -68,7 +70,7 @@ impl Rig {
 
     fn frame(&mut self, events: Vec<Event>) {
         let s = &mut self.s;
-        self.text = fake::pass(&self.ctx, events, |ui| {
+        (self.text, self.own) = fake::pass(&self.ctx, events, |ui| {
             let ctx = ui.ctx().clone();
             s.jobs_frame(&ctx);
             s.windows_frame(&ctx);
@@ -78,7 +80,55 @@ impl Rig {
             s.recovery(&ctx);
             s.windows_show(&ctx);
             s.finish_key_save(&ctx);
-        }).0;
+        });
+    }
+
+    /// A frame with `events` for the second window.
+    fn other(&mut self, events: Vec<Event>) {
+        fake::send(events, false);
+        self.frame(vec![]);
+    }
+
+    /// Put these documents in a second window, the last one in front.
+    fn apart(&mut self, names: &[&str]) {
+        let first = self.doc(names[0]);
+        self.s.window_open(first, doc_windows::beside(&self.ctx));
+        for name in &names[1..] {
+            let (from, to) = (self.key_of(name), self.key_of(names[0]));
+            self.s.tabs_move(&from, &to, true);
+        }
+        let last = self.doc(names[names.len() - 1]);
+        let ctx = self.ctx.clone();
+        self.s.work_in(&ctx, last);
+        (0..3).for_each(|_| self.frame(vec![]));
+        assert_eq!(self.own.len(), 1);
+    }
+
+    /// The tab called `name` in the second window.
+    fn own_tab(&self, name: &str) -> Option<Rect> {
+        self.own.first()?.text.iter().find(|t| plain(&t.0) == name && t.1.center().y < 40.0).map(|t| t.1)
+    }
+
+    /// Click the x of a tab in the second window.
+    fn own_x(&mut self, name: &str) {
+        let tab = self.own_tab(name).unwrap_or_else(|| panic!("no tab {name} in the window"));
+        fake::click(pos2(tab.right() + 14.0, tab.center().y)).into_iter().for_each(|e| self.other(e));
+        (0..3).for_each(|_| self.frame(vec![]));
+    }
+
+    /// Type into the Comment of R1 in the second window's Properties.
+    fn type_in_window(&mut self) {
+        let id = self.s.session.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap().id.0;
+        self.s.session.selection = vec![coppercraft_engine::Sel::Board { board: 0, id }];
+        (0..3).for_each(|_| self.frame(vec![]));
+        let label = self.own[0].text.iter().find(|t| t.0 == "Comment").expect("the Comment field").1;
+        fake::click(pos2(label.left() + 110.0, label.center().y)).into_iter().for_each(|e| self.other(e));
+        self.other(vec![Event::Text("QZX".into())]);
+        assert!(self.s.typing() && !self.typed(), "typed, and not in the design yet");
+    }
+
+    fn typed(&self) -> bool {
+        serde_json::to_string(&self.s.session.project).unwrap().contains("QZX")
     }
 
     fn tabs(&self) -> Vec<&str> {
@@ -403,4 +453,65 @@ fn text_being_typed_counts_as_a_change() {
     (0..3).for_each(|_| rig.frame(vec![]));
     assert!(rig.s.session.dirty, "the text went into the design");
     assert!(rig.asks(), "and closing asks about it");
+}
+
+/// One of two tabs in the second window: the main window asks, and the other tab stays there.
+#[test]
+fn a_tab_of_the_second_window_asks_and_takes_each_answer() {
+    for answer in ["Save", "Don't Save", "Cancel"] {
+        let mut rig = Rig::new("own-tab");
+        let was = rig.s.session.project.sheets[1].clone();
+        rig.apart(&["Board", "Power"]);
+        rig.edit(1);
+        rig.own_x("Power");
+        assert!(rig.asks(), "{answer}: closed without asking");
+        assert!(rig.question().starts_with("Power.ccsch has changes"), "{answer}: {}", rig.question());
+        rig.answer(answer);
+        (0..2).for_each(|_| rig.frame(vec![]));
+        let stays = answer == "Cancel";
+        assert!(!rig.asks(), "{answer}");
+        assert_eq!((rig.tabs().contains(&"Power"), rig.own_tab("Power").is_some()), (stays, stays), "{answer}");
+        assert!(rig.own_tab("Board").is_some(), "{answer}: the other tab stays in the window");
+        assert_eq!(rig.s.session.dirty, stays, "{answer}");
+        assert_eq!(rig.s.session.project.sheets[1] == was, answer == "Don't Save", "{answer}");
+    }
+}
+
+/// The text goes into the design first, then its tab asks, and Don't Save takes it out again.
+#[test]
+fn text_being_typed_in_the_second_window_counts_as_a_change() {
+    for by_x in [true, false] {
+        let mut rig = Rig::new("own-typed");
+        let was = rig.s.session.project.boards[0].clone();
+        rig.apart(&["Board"]);
+        rig.type_in_window();
+        if by_x {
+            rig.own_x("Board");
+        } else {
+            rig.s.dispatch("window.close_document");
+            (0..4).for_each(|_| rig.frame(vec![]));
+        }
+        assert!(rig.typed(), "x {by_x}: the text went into the design");
+        assert!(rig.asks() && rig.question().starts_with("Board.ccpcb has changes"), "x {by_x}: {}", rig.question());
+        rig.answer("Don't Save");
+        (0..2).for_each(|_| rig.frame(vec![]));
+        assert!(rig.own.is_empty() && !rig.s.typing() && !rig.s.edit_ending(), "x {by_x}: its window is gone and forgotten");
+        assert!(rig.s.session.project.boards[0] == was && !rig.s.session.dirty, "x {by_x}");
+        assert_eq!(rig.tabs(), ["Top", "Power"], "x {by_x}");
+    }
+}
+
+/// A window that went away while a field of it had the keyboard holds up no closing.
+#[test]
+fn a_window_that_is_gone_is_not_being_typed_in() {
+    let mut rig = Rig::new("own-gone");
+    rig.apart(&["Board"]);
+    rig.type_in_window();
+    let (board, top) = (rig.key_of("Board"), rig.key_of("Top"));
+    rig.s.tabs_move(&board, &top, true);
+    assert!(!rig.s.typing());
+    rig.edit(0);
+    rig.s.dt_close_docs(vec![top]);
+    (0..2).for_each(|_| rig.frame(vec![]));
+    assert!(rig.asks());
 }

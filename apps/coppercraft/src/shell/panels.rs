@@ -431,6 +431,7 @@ fn cell(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str
 }
 
 fn cell_as(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, edit: impl Fn(&mut String) -> egui::TextEdit<'_>) -> Option<String> {
+    let key = super::prop_rows::window_key(ui, key);
     let buf = cells.entry(key.clone()).or_insert_with(|| now.to_string());
     let mut r = ui.add(edit(buf));
     if now.chars().count() as f32 * 6.0 > r.rect.width() {

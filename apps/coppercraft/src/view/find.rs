@@ -31,6 +31,44 @@ pub fn component_box(c: &sch::Component) -> coppercraft_model::geom::Rect {
     if r.is_empty() { coppercraft_model::geom::Rect::new(c.placement.at, c.placement.at) } else { r }
 }
 
+/// Where a blanket draws its flag at the edge: its lines, the "i" circle and the place its name
+/// goes. None when it has no points.
+pub(super) struct BlanketFlag {
+    pub triangle: [Point; 3],
+    pub lines: Vec<Vec<Point>>,
+    pub circle: Option<(Point, Coord)>,
+    pub label: Option<(Point, (f64, f64))>,
+}
+
+pub(super) fn blanket_flag(b: &sch::Blanket) -> Option<BlanketFlag> {
+    let l = look::blanket(b)?;
+    let (lines, circle, label) = if b.name.is_empty() && b.tag.is_none() {
+        (vec![], None, None)
+    } else if b.is_diff_pair() {
+        (look::diff_pair(l.stem[0], b.tag.map_or(90.0, |t| t.1)).to_vec(), None, None)
+    } else {
+        (vec![l.stem.to_vec()], Some(l.circle), (!b.name.is_empty()).then_some((l.label, l.anchor)))
+    };
+    Some(BlanketFlag { triangle: l.triangle, lines, circle, label })
+}
+
+/// The box of a blanket: its outline and the flag at its edge, so a click on either picks it.
+fn blanket_box(b: &sch::Blanket) -> coppercraft_model::geom::Rect {
+    let mut r = b.bbox();
+    let Some(m) = blanket_flag(b) else { return r };
+    r = r.union(m.triangle.iter().copied().collect());
+    if !m.lines.is_empty() {
+        r = r.union(m.lines.iter().flatten().copied().collect());
+    }
+    if let Some((at, radius)) = m.circle {
+        r = r.union(coppercraft_model::geom::Rect::new(at, at).inflate(radius));
+    }
+    if let Some((at, anchor)) = m.label {
+        r = r.union(label_box(&pcb::TextFont::Stroke, &sch::LabelPlace { text: b.name.clone(), at, anchor, size: look::TEXT_H, angle: 0.0, flipped: false }));
+    }
+    r
+}
+
 /// The box a selected sheet item is outlined with.
 pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
     let at = |q: Point, d: Coord| coppercraft_model::geom::Rect::new(q, q).inflate(d);
@@ -52,7 +90,7 @@ pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
             coppercraft_model::geom::Rect::new(lo, hi)
         },
         sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => coppercraft_model::geom::Rect::new(*a, *b),
-        sch::Kind::Blanket(b) => b.bbox(),
+        sch::Kind::Blanket(b) => blanket_box(b),
         sch::Kind::ParameterSet(p) => {
             let tip = Point::polar(p.at, 2_540_000, p.angle + 90.0);
             coppercraft_model::geom::Rect::new(p.at, tip).inflate(1_016_000)

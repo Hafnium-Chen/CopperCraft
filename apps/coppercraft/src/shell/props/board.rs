@@ -18,6 +18,21 @@ const SHAPES: &[(&str, &str)] = &[("Round", "\"round\""), ("Rectangular", "\"rec
 const CONNECT: &[(&str, &str)] = &[("Board rule", "\"rule\""), ("Relief", "\"relief\""), ("Relief, 45 degrees", "\"relief45\""), ("Direct", "\"direct\""), ("No Connect", "\"none\"")];
 const MASK: &[(&str, &str)] = &[("Covered both sides", "\"covered\""), ("Open on top", "\"open_top\""), ("Open on bottom", "\"open_bottom\""), ("Open both sides", "\"open\"")];
 const SIDES: &[(&str, &str, &str)] = &[("\"top\"", "Top", "On the top side"), ("\"bottom\"", "Bottom", "On the bottom side")];
+pub(super) const PROTECTION: &[(&str, &str)] = &[
+    ("None", "null"),
+    ("Type Ia, tented, one side", "\"Ia\""),
+    ("Type Ib, tented, both sides", "\"Ib\""),
+    ("Type IIa, tented and covered, one side", "\"IIa\""),
+    ("Type IIb, tented and covered, both sides", "\"IIb\""),
+    ("Type IIIa, plugged, one side", "\"IIIa\""),
+    ("Type IIIb, plugged, both sides", "\"IIIb\""),
+    ("Type IVa, plugged and covered, one side", "\"IVa\""),
+    ("Type IVb, plugged and covered, both sides", "\"IVb\""),
+    ("Type V, filled", "\"V\""),
+    ("Type VIa, filled and covered, one side", "\"VIa\""),
+    ("Type VIb, filled and covered, both sides", "\"VIb\""),
+    ("Type VII, filled and capped", "\"VII\""),
+];
 
 fn mask_word(open: pcb::Sides) -> &'static str {
     MASK[match (open.top, open.bottom) {
@@ -26,6 +41,13 @@ fn mask_word(open: pcb::Sides) -> &'static str {
         (false, true) => 2,
         (true, true) => 3,
     }].1
+}
+
+fn protection_word(p: Option<pcb::ViaProtection>) -> &'static str {
+    match p {
+        None => PROTECTION[0].1,
+        Some(p) => pcb::ViaProtection::ALL.iter().position(|&x| x == p).map_or(PROTECTION[0].1, |n| PROTECTION[n + 1].1),
+    }
 }
 
 /// A value before it is written out, so that many objects are compared without making text.
@@ -152,6 +174,7 @@ fn kind_rows(k: &Kind, net: Option<NetId>, one: bool, editable: bool, last: u8, 
             f.add("Location", "End Layer", "to", Ed::From(Of::Copper), V::Layer(v.to));
             if editable {
                 f.add("Solder mask", "Openings", "mask", Ed::Pick(MASK), V::Str(mask_word(v.mask.open)));
+                f.add("Solder mask", "Protection", "protection", Ed::Pick(PROTECTION), V::Str(protection_word(v.mask.protection)));
                 f.add("Solder mask", "Opening past pad", "mask_expansion", Ed::Len, v.mask.expansion.map_or(V::Str("rule"), V::Len));
             }
         }
@@ -512,7 +535,7 @@ fn corners_row(v: &mut View, k: &Kind) {
     let rows = &mut v.groups[0].rows;
     let at = rows.iter().position(|r| r.label == "Layer").map_or(rows.len(), |n| n + 1);
     rows.insert(at, Field { section: "General", label: "Corners".into(), prop: String::new(), ed: Ed::Info, now: ring.len().to_string() });
-    v.foot = "Round grip: slide the edge. Its neighbours keep their angle.\nSquare grip: move one corner.\nShift with a round grip: add a corner. Delete while holding a square one: remove it.\nCtrl: off the grid. Esc: put it back.".into();
+    v.foot = "Round grip: slide the edge. Its neighbours keep their angle.\nSquare grip: move one corner.\nShift with a round grip, or Ctrl-click an edge: add a corner. Delete while holding a square one: remove it.\nCtrl: off the grid. Esc: put it back.".into();
 }
 
 /// The pour's place among all of the board's, as Polygon Pour Manager numbers them.

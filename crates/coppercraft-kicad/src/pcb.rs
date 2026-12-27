@@ -11,7 +11,7 @@ use coppercraft_model::{Id, param};
 use coppercraft_pour::{Holed, Rings};
 use coppercraft_shapes::{Copper, PadOn, Place, slot_length};
 use coppercraft_model::pcb::{
-    Board, Component, Edge, Expansion, Footprint, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, RuleKind, Via,
+    Board, Component, Edge, Expansion, Footprint, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, RuleKind, Via, ViaProtection,
 };
 use std::collections::HashMap;
 
@@ -218,19 +218,22 @@ fn fill_corners(a: Point, b: Point, angle: f64) -> [Point; 4] {
 /// Our board text starts at its lower left corner, or its lower right when mirrored (it runs the
 /// other way); KiCad centres text unless told otherwise. Where it would read upside down the
 /// Gerbers turn it 180 degrees in place (`font::board_text`), so here the angle turns and the
-/// anchor moves to the opposite corner. Returns the angle to write and the effects.
-fn text_effects(height: Coord, stroke_w: Coord, angle: f64, mirror: bool) -> (f64, Node) {
+/// anchor moves to the opposite corner. Returns the point, the angle and the effects to write.
+fn text_effects(at: Point, height: Coord, stroke_w: Coord, angle: f64, mirror: bool) -> (Point, f64, Node) {
     let reads = norm_angle(if mirror { -angle } else { angle }).round();
     let turned = reads > 90.0 && reads <= 270.0;
-    let h = if height > 0 { mm(height) } else { 1.0 };
-    let t = if stroke_w > 0 { mm(stroke_w) } else { h * 0.15 };
-    let e = node("effects").child(node("font").child(node("size").num(h).num(h)).child(node("thickness").num(t)));
+    let h = if height > 0 { height } else { 1_000_000 };
+    let t = if stroke_w > 0 { stroke_w } else { h * 3 / 20 };
+    let e = node("effects").child(node("font").child(node("size").num(mm(h)).num(mm(h))).child(node("thickness").num(mm(t))));
     let (x, y) = if turned { ("right", "top") } else { ("left", "bottom") };
     let mut justify = node("justify").atom(x).atom(y);
     if mirror {
         justify = justify.atom("mirror");
     }
-    (norm_angle(if turned { angle + 180.0 } else { angle }), e.child(justify))
+    // KiCad's letters start a little way from the point.
+    let off = crate::project::text::inset(h, t, if turned { -1 } else { 1 });
+    let off = Point { x: if mirror { -off.x } else { off.x }, y: off.y.abs() };
+    (at - off.rotated(angle), norm_angle(if turned { angle + 180.0 } else { angle }), e.child(justify))
 }
 
 /// Items with each dimension replaced by the lines and text it draws (KiCad gets them as graphics),
@@ -324,8 +327,8 @@ pub fn footprint_items(
                 // turns it the other way.
                 let mirror = t.mirror != frame.place.mirror;
                 let angle = if frame.place.mirror { frame.place.rotation - t.angle } else { frame.place.rotation + t.angle };
-                let (x, y) = frame.pt(t.at);
-                let (angle, effects) = text_effects(t.height, t.stroke, angle, mirror);
+                let (at, angle, effects) = text_effects(frame.place.apply(t.at), t.height, t.stroke, angle, mirror);
+                let (x, y) = frame.pt(frame.place.unapply(at));
                 out.push(
                     node("fp_text")
                         .atom("user")
@@ -427,10 +430,32 @@ fn component_node(
         .child(node("embedded_fonts").atom("no"))
 }
 
-/// The sides a via is open on. KiCad covers a via that does not say, as we do.
-fn via_tenting(v: &Via) -> Option<Node> {
-    let side = |name: &str, open: bool| node(name).atom(if open { "no" } else { "yes" });
-    (!v.mask.open.is_none()).then(|| node("tenting").child(side("front", v.mask.open.top)).child(side("back", v.mask.open.bottom)))
+/// A via's solder mask openings and how its fab closes it up.
+fn via_tenting(v: &Via) -> Vec<Node> {
+    let say = |name: &str, on: bool| node(name).atom(if on { "yes" } else { "no" });
+    let two = |head: &str, top: bool, bottom: bool| node(head).child(say("front", top)).child(say("back", bottom));
+    let tenting = || two("tenting", !v.mask.open.top, !v.mask.open.bottom);
+    let Some(p) = v.mask.protection else {
+        return (!v.mask.open.is_none()).then(tenting).into_iter().collect();
+    };
+    let mut out = vec![tenting()];
+    match p {
+        ViaProtection::Ia | ViaProtection::Ib => {}
+        ViaProtection::IIa | ViaProtection::IIb => out.push(two("covering", !v.mask.open.top, !v.mask.open.bottom)),
+        // The plug is on the closed side, or on top when the mask says nothing.
+        ViaProtection::IIIa | ViaProtection::IVa => {
+            let bottom = v.mask.open.top && !v.mask.open.bottom;
+            out.push(two("plugging", !bottom, bottom));
+        }
+        ViaProtection::IIIb | ViaProtection::IVb => out.push(two("plugging", true, true)),
+        ViaProtection::V | ViaProtection::VIa | ViaProtection::VIb | ViaProtection::VII => {
+            out.push(node("filling").atom("yes"));
+            if p == ViaProtection::VII {
+                out.push(node("capping").atom("yes"));
+            }
+        }
+    }
+    out
 }
 
 /// KiCad opens the mask over every via by the board's own expansion: a warning for the open vias
@@ -764,8 +789,8 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
             }
             Kind::Text(t) => {
                 let l = lm.name(t.layer, false);
-                let (x, y) = frame_pt(t.at);
-                let (angle, effects) = text_effects(t.height, t.stroke, t.angle, t.mirror);
+                let (at, angle, effects) = text_effects(t.at, t.height, t.stroke, t.angle, t.mirror);
+                let (x, y) = frame_pt(at);
                 n = n.child(
                     node("gr_text")
                         .str(&t.text)

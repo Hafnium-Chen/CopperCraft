@@ -450,6 +450,71 @@ pub struct ViaMask {
     /// How far the opening reaches past the via's pad; unset follows the board rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expansion: Option<Coord>,
+    /// How the fab closes the via up, by IPC-4761; unset leaves it to the mask alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection: Option<ViaProtection>,
+}
+
+/// The ways of closing a via up in IPC-4761, named as Gerber names them: "a" is done from one side,
+/// "b" from both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ViaProtection { Ia, Ib, IIa, IIb, IIIa, IIIb, IVa, IVb, V, VIa, VIb, VII }
+
+impl ViaProtection {
+    pub const ALL: [ViaProtection; 12] = { use ViaProtection::*; [Ia, Ib, IIa, IIb, IIIa, IIIb, IVa, IVb, V, VIa, VIb, VII] };
+
+    /// As in Gerber and in the file: "Ia", "VII".
+    pub fn code(self) -> &'static str {
+        match self {
+            ViaProtection::Ia => "Ia",
+            ViaProtection::Ib => "Ib",
+            ViaProtection::IIa => "IIa",
+            ViaProtection::IIb => "IIb",
+            ViaProtection::IIIa => "IIIa",
+            ViaProtection::IIIb => "IIIb",
+            ViaProtection::IVa => "IVa",
+            ViaProtection::IVb => "IVb",
+            ViaProtection::V => "V",
+            ViaProtection::VIa => "VIa",
+            ViaProtection::VIb => "VIb",
+            ViaProtection::VII => "VII",
+        }
+    }
+
+    /// What it is in words: "Tented, one side", "Filled and capped".
+    pub fn words(self) -> &'static str {
+        match self {
+            ViaProtection::Ia => "Tented, one side",
+            ViaProtection::Ib => "Tented, both sides",
+            ViaProtection::IIa => "Tented and covered, one side",
+            ViaProtection::IIb => "Tented and covered, both sides",
+            ViaProtection::IIIa => "Plugged, one side",
+            ViaProtection::IIIb => "Plugged, both sides",
+            ViaProtection::IVa => "Plugged and covered, one side",
+            ViaProtection::IVb => "Plugged and covered, both sides",
+            ViaProtection::V => "Filled",
+            ViaProtection::VIa => "Filled and covered, one side",
+            ViaProtection::VIb => "Filled and covered, both sides",
+            ViaProtection::VII => "Filled and capped",
+        }
+    }
+
+    /// Read forgivingly: "VII", "type vii", "IPC-4761 Type VI-b", "ib".
+    pub fn parse(s: &str) -> Option<ViaProtection> {
+        let s = s.trim().to_ascii_lowercase().replace("ipc-4761", "").replace("type", "").replace(['-', ' ', '_'], "");
+        Self::ALL.into_iter().find(|p| p.code().eq_ignore_ascii_case(&s))
+    }
+
+    /// The solder mask openings it needs, nearest to `open`: covered on both sides or on just one.
+    /// The types without a cover leave the mask as it is.
+    pub fn openings(self, open: Sides) -> Sides {
+        use ViaProtection::*;
+        match self {
+            Ib | IIb | IVb | VIb => Sides::default(),
+            Ia | IIa | IVa | VIa if open.top == open.bottom => Sides { top: false, bottom: true },
+            _ => open,
+        }
+    }
 }
 
 impl ViaMask {
@@ -507,9 +572,24 @@ pub struct TextBox {
     pub justify: u8,
 }
 
+/// The bundled TrueType families, in the order lists show them: the four every version has, then
+/// by name. Their files are in `coppercraft_shapes::ttf`.
+pub const FONT_FAMILIES: [&str; 39] = [
+    "Inter", "JetBrains Mono", "Liberation Sans", "Liberation Serif", // drawn by every version
+    "Architects Daughter", "Audiowide", "Barlow", "Barlow Condensed", "Bebas Neue", "Black Ops One",
+    "Comic Neue", "Courier Prime", "EB Garamond", "Electrolize", "Exo 2", "Fira Code",
+    "Fira Sans", "IBM Plex Mono", "Michroma", "Montserrat", "Open Sans", "Oswald",
+    "Pacifico", "Permanent Marker", "Pixelify Sans", "Poppins", "Press Start 2P", "Rajdhani",
+    "Roboto", "Roboto Condensed", "Roboto Mono", "Roboto Slab", "Saira", "Saira Stencil One",
+    "Share Tech Mono", "Silkscreen", "Space Mono", "Stardos Stencil", "VT323",
+];
+
+/// How many of [`FONT_FAMILIES`], from the first, version 0.2.1 draws. It draws the others in Inter.
+pub(crate) const FIRST_FAMILIES: usize = 4;
+
 /// How a board text is drawn, as Altium's Text Properties: the single-line Stroke font, whose
 /// line width is the text's `stroke`, or a TrueType font, filled as outlines on the canvas, in
-/// Gerber, PDF and 3D. Families are the bundled ones (`coppercraft_shapes::ttf::FAMILIES`); an unknown
+/// Gerber, PDF and 3D. Families are the bundled ones ([`FONT_FAMILIES`]); an unknown
 /// name draws in the first.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -868,6 +948,9 @@ pub struct Component {
 /// (`Net Tie`, `Jumper`, ...). Update PCB writes it.
 pub const COMPONENT_KIND: &str = "ComponentKind";
 
+/// The parameter that leaves a part out of pick and place files when it is `No`.
+pub const PICK_AND_PLACE: &str = "Pick and Place";
+
 /// The board-part parameter that holds the part's Height in Altium, in mil as its file has it
 /// (`0mil` when it gives none). Component Clearance uses it for a part with no 3D body. Not
 /// `ComponentHeight`: libraries use that name for a parameter of their own.
@@ -891,6 +974,11 @@ impl Component {
     /// Its schematic part's Type, when that is not Standard.
     pub fn kind(&self) -> Option<crate::sch::PartType> {
         crate::param(&self.params, COMPONENT_KIND).and_then(crate::sch::PartType::named)
+    }
+
+    /// Whether this part goes in pick and place files: false when its Pick and Place parameter is `No`.
+    pub fn in_pick_and_place(&self) -> bool {
+        crate::param(&self.params, PICK_AND_PLACE).is_none_or(|v| !v.trim().eq_ignore_ascii_case("no"))
     }
 }
 

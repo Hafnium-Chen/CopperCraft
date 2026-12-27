@@ -65,6 +65,16 @@ command = "pcb.route.interactive"
 context = "pcb"
 
 [[bind]]
+keys = "U,I"
+command = "pcb.route.diff_pair"
+context = "pcb"
+
+[[bind]]
+keys = "U,T"
+command = "pcb.route.interactive"
+context = "pcb"
+
+[[bind]]
 keys = "P,V"
 command = "pcb.place.via"
 context = "pcb"

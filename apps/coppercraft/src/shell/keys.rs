@@ -5,7 +5,7 @@ use super::{DocKind, Shell};
 use serde_json::json;
 use coppercraft_engine::Sel;
 use coppercraft_model::{geom::segment_distance, pcb::{Kind, Layer}};
-use coppercraft_keymap::{ChordState, Context, Keymap, Outcome, Stroke};
+use coppercraft_keymap::{ChordState, Context, Keymap, Outcome, Stroke, chord_text};
 
 #[cfg(test)]
 pub use super::presets::ALTIUM;
@@ -100,27 +100,56 @@ impl Keys {
     /// The right-hand column of a menu row: a direct shortcut (Ctrl+S, Q), or a chord that is not
     /// already the item's underlined path.
     pub fn column(&self, command: &str, ctx: Context, path: Option<&str>) -> Option<String> {
-        let mut all: Vec<String> = self
+        let mut all: Vec<&coppercraft_keymap::Binding> = self
             .map
             .bindings
             .iter()
             .filter(|b| b.command == command && (b.context == ctx || b.context == Context::Any))
-            .map(|b| b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(","))
-            .filter(|k| Some(k.as_str()) != path)
+            .filter(|b| path.is_none_or(|p| chord_text(&b.keys) != p))
             .collect();
-        all.sort_by_key(|k| k.contains(','));
-        all.into_iter().next()
+        all.sort_by_key(|b| chord_text(&b.keys).contains(','));
+        all.into_iter().next().map(|b| shortcut_text(&b.keys))
     }
 
-    /// The shortcut text a menu shows for a command in a context, e.g. "P,W".
+    /// The shortcut text a menu shows for a command in a context, e.g. "P,W" or "Page Up".
     pub fn shortcut(&self, command: &str, ctx: Context) -> Option<String> {
         self.map
             .bindings
             .iter()
             .filter(|b| b.command == command && (b.context == ctx || b.context == Context::Any))
             .max_by_key(|b| b.context != Context::Any)
-            .map(|b| b.keys.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(","))
+            .map(|b| shortcut_text(&b.keys))
     }
+}
+
+/// A chord as people read it: named keys such as "Page Up" instead of "PAGEUP".
+fn shortcut_text(keys: &[Stroke]) -> String {
+    keys.iter()
+        .map(|s| {
+            let raw = s.to_string();
+            let at = raw.rfind('+').map_or(0, |i| i + 1);
+            let name = match &raw[at..] {
+                "PAGEUP" => "Page Up",
+                "PAGEDOWN" => "Page Down",
+                "HOME" => "Home",
+                "END" => "End",
+                "DELETE" => "Delete",
+                "SPACE" => "Space",
+                "INSERT" => "Insert",
+                "ESC" | "ESCAPE" => "Esc",
+                "ENTER" => "Enter",
+                "TAB" => "Tab",
+                "BACKSPACE" => "Backspace",
+                "UP" | "ARROWUP" => "Up",
+                "DOWN" | "ARROWDOWN" => "Down",
+                "LEFT" | "ARROWLEFT" => "Left",
+                "RIGHT" | "ARROWRIGHT" => "Right",
+                _ => "",
+            };
+            if name.is_empty() { raw } else { format!("{}{name}", &raw[..at]) }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn command_stroke(key: &str) -> Stroke {
@@ -251,7 +280,7 @@ impl Shell {
 
     /// One stroke typed as text (the dev hook): a resolved command, if any.
     pub(super) fn press_text(&mut self, stroke: &str) -> Option<String> {
-        if self.via_pick_key(stroke) || self.pair_offer_key(stroke) || self.size_pick_key(stroke) || self.pick_list_key(stroke) {
+        if self.via_pick_key(stroke) || self.size_pick_key(stroke) || self.pick_list_key(stroke) {
             return None;
         }
         if self.keys.pending.is_none() && self.tune_key(stroke) {
@@ -322,8 +351,8 @@ impl Shell {
         if self.search_keys(ctx) {
             return;
         }
-        // A list at the cursor (via net, pair offer, width or via size) has the keyboard while it is open.
-        if self.via_pick_keys(ctx) || self.pair_offer_keys(ctx) || self.size_pick_keys(ctx) || self.pick_list_keys(ctx) {
+        // A list at the cursor (via net, width or via size) has the keyboard while it is open.
+        if self.via_pick_keys(ctx) || self.size_pick_keys(ctx) || self.pick_list_keys(ctx) {
             return;
         }
         if let Some(text) = self.keys.to_system.take() {
@@ -757,15 +786,19 @@ impl Shell {
                 egui::Frame::menu(ui.style()).show(ui, |ui| match menu {
                     Some(rows) => super::show_entries(ui, rows, &mut chosen, keys, context, open),
                     None => {
-                        ui.set_min_width(220.0);
-                        ui.strong(format!("{typed} ..."));
-                        ui.separator();
-                        egui::Grid::new("chord_rows").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
-                            for k in &next {
-                                ui.monospace(k);
-                                ui.label(keys.describe(&format!("{typed},{k}"), context));
-                                ui.end_row();
-                            }
+                        let room = super::menu_room(ui);
+                        ui.set_max_height(room);
+                        egui::ScrollArea::vertical().id_salt("chord_rows_scroll").min_scrolled_height(0.0).max_height(room).show(ui, |ui| {
+                            ui.set_min_width(220.0);
+                            ui.strong(format!("{typed} ..."));
+                            ui.separator();
+                            egui::Grid::new("chord_rows").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                                for k in &next {
+                                    ui.monospace(k);
+                                    ui.label(keys.describe(&format!("{typed},{k}"), context));
+                                    ui.end_row();
+                                }
+                            });
                         });
                     }
                 });
@@ -870,6 +903,16 @@ mod tests {
         }
         let mut k = Keys::altium();
         assert_eq!(resolves(&mut k, "Ctrl+Shift+L", Context::Pcb).as_deref(), Some("edit.align.align_left"));
+    }
+
+    #[test]
+    fn pcb_single_and_pair_routing_keep_their_own_chords() {
+        let mut k = Keys::altium();
+        for (keys, command) in [(["U", "I"], "pcb.route.diff_pair"), (["P", "I"], "pcb.route.diff_pair"), (["U", "T"], "pcb.route.interactive"), (["P", "T"], "pcb.route.interactive")] {
+            assert_eq!(resolves(&mut k, keys[0], Context::Pcb), None);
+            assert_eq!(resolves(&mut k, keys[1], Context::Pcb).as_deref(), Some(command), "{},{}", keys[0], keys[1]);
+        }
+        assert_eq!(resolves(&mut k, "Ctrl+W", Context::Pcb).as_deref(), Some("pcb.route.interactive"));
     }
 
     #[test]
