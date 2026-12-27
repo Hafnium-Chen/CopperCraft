@@ -80,7 +80,7 @@ fn on_sides(pair: (Option<bool>, Option<bool>)) -> Sides {
     Sides { top: pair.0.unwrap_or(false), bottom: pair.1.unwrap_or(false) }
 }
 
-/// The IPC-4761 type these values describe, with `open` the mask opening after covering closes it.
+/// The IPC-4761 type these values describe, with `open` its mask openings and `covered` the closed sides with a cover.
 fn protection(filled: bool, capped: bool, plugged: Sides, covered: Sides, open: Sides) -> Option<ViaProtection> {
     use ViaProtection::*;
     let closed = Sides { top: !open.top, bottom: !open.bottom };
@@ -164,11 +164,11 @@ impl Cx<'_> {
             return None;
         };
         let (front, back) = sides(n, "tenting");
-        let mut open = Sides { top: !front.unwrap_or(self.tented.top), bottom: !back.unwrap_or(self.tented.bottom) };
+        let open = Sides { top: !front.unwrap_or(self.tented.top), bottom: !back.unwrap_or(self.tented.bottom) };
         let own = Closure::read(n).with(self.closure);
+        // KiCad's mask follows the tenting alone, so a cover over an open side is not type II.
         let covered = on_sides(own.covering);
-        open.top &= !covered.top;
-        open.bottom &= !covered.bottom;
+        let covered = Sides { top: covered.top && !open.top, bottom: covered.bottom && !open.bottom };
         let protection = protection(own.filling.unwrap_or(false), own.capping.unwrap_or(false), on_sides(own.plugging), covered, open);
         if own.capping.unwrap_or(false) && !own.filling.unwrap_or(false) {
             self.notes.fab("a via to be capped is a plain via here; tell your fab", &who);

@@ -442,7 +442,11 @@ fn via_tenting(v: &Via) -> Vec<Node> {
     match p {
         ViaProtection::Ia | ViaProtection::Ib => {}
         ViaProtection::IIa | ViaProtection::IIb => out.push(two("covering", !v.mask.open.top, !v.mask.open.bottom)),
-        ViaProtection::IIIa | ViaProtection::IVa => out.push(two("plugging", true, false)),
+        // The plug is on the closed side, or on top when the mask says nothing.
+        ViaProtection::IIIa | ViaProtection::IVa => {
+            let bottom = v.mask.open.top && !v.mask.open.bottom;
+            out.push(two("plugging", !bottom, bottom));
+        }
         ViaProtection::IIIb | ViaProtection::IVb => out.push(two("plugging", true, true)),
         ViaProtection::V | ViaProtection::VIa | ViaProtection::VIb | ViaProtection::VII => {
             out.push(node("filling").atom("yes"));
