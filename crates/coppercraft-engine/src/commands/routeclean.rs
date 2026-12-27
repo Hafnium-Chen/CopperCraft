@@ -725,7 +725,6 @@ cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's rout
     run: |s, v| {
         let a: A = params("pcb.route.remove_loops", v)?;
         let b = board_mut(s, a.board)?;
-        let before_stale = coppercraft_pour::stale(b);
         let (mut removed, mut kept) = (vec![], vec![]);
         let world = World::new(b);
         let pads = Pads::of(&world);
@@ -743,9 +742,10 @@ cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's rout
             }
         }
         let gone: HashSet<u64> = removed.iter().copied().collect();
+        let was = b.clone();
         b.items.retain(|i| !gone.contains(&i.id.0));
+        let stale: Vec<u64> = if removed.is_empty() { vec![] } else { super::pcb_route::newly_stale(b, &was).iter().map(|i| i.0).collect() };
         s.selection.retain(|x| !matches!(x, Sel::Board { board, id } if *board == a.board && gone.contains(id)));
-        let stale: Vec<u64> = if removed.is_empty() { vec![] } else { coppercraft_pour::stale_of(b, &|id| !before_stale.contains(&id)).into_iter().map(|i| i.0).collect() };
         let mut out = json!({"removed": removed, "kept_nets": kept, "stale_pours": stale});
         if !left.is_empty() {
             let open = if kept.is_empty() { String::new() } else { format!(" Kept all tracks of {}, which would have lost a connection.", nets_word(kept.len())) };

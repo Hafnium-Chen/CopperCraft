@@ -35,8 +35,6 @@ pub(in crate::commands) struct Replaced {
     pub ids: Vec<u64>,
     /// Whether they were all kept because a net could have been left with more unrouted connections.
     pub kept: bool,
-    /// Where they ran, each in a box of its own.
-    pub ran: Vec<Rect>,
 }
 
 /// Take out of board `board` the older routing the route `new` replaces.
