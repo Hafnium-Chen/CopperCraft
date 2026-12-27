@@ -556,7 +556,8 @@ impl Gb<'_> {
                 }
                 4 => {
                     let n = (g(2) as usize).saturating_add(1);
-                    let need = n.checked_mul(2).and_then(|k| k.checked_add(4));
+                    // The points must be there; a missing turn at the end means none.
+                    let need = n.checked_mul(2).and_then(|k| k.checked_add(3));
                     if need.is_none_or(|need| a.len() < need) {
                         self.skipped += 1;
                         continue;
