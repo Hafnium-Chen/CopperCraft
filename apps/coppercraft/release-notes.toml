@@ -14,6 +14,199 @@
 # A release without pictures is one plain page, which never opens by itself: leave `headline` out.
 
 [[release]]
+version = "0.2.1"
+date = "2026-12-27"
+title = "Easier routing and safer saving"
+
+[[release.item]]
+title = "Import Altium symbol libraries again"
+topic = "Boards you have or import"
+kind = "check"
+about = "If you imported an Altium symbol library with CopperCraft 0.2.0 or older, import it again to get missing symbol lines back. Parts already on your sheets keep their old symbol until you choose Tools > Update Symbols From Libraries in the schematic editor."
+
+[[release.item]]
+title = "Altium sheets with very long wires"
+topic = "Boards you have or import"
+kind = "check"
+about = "For a wire of more than 50 points, older versions read only the first 50 points. Import the project again and look at long wires with many corners."
+
+[[release.item]]
+title = "Run the design rule check again"
+topic = "Boards you have or import"
+kind = "check"
+about = "It now finds copper too close to lines, arcs and fills on the Keep-Out layer, and warns about copper that is on no net."
+
+[[release.item]]
+title = "Some polygons may show as out of date"
+topic = "Boards you have or import"
+kind = "check"
+about = "This can happen when you open an older board, because the order in which polygons fill has changed. Nothing repours by itself: choose Repour All when you are ready, then run the design rule check."
+
+[[release.item]]
+title = "On Linux, update once by hand"
+topic = "While you design"
+kind = "check"
+about = "Version 0.2.0 cannot update itself. Run sudo apt update && sudo apt install coppercraft. Later versions have an Update button."
+
+[[release.item]]
+title = "Run the design rule check after routing"
+topic = "While you design"
+kind = "check"
+about = "The router can cross a line drawn on the Keep-Out layer; it goes round keepout regions. Rerouting onto the corner of a length tuning bump can leave a short stub. Loop removal can take away a track that a pad still needs, when it counts on a polygon that is out of date or changes."
+
+[[release.item]]
+title = "Rounded length tuning"
+topic = "Board and fabrication"
+headline = "Tuning with round corners"
+picture = "rounded-tuning"
+picture_text = "A track with rounded length tuning bumps on a board"
+about = "Length tuning has rounded corners. The Corners box in Properties changes them. Tuning on your existing boards stays as it is."
+
+[[release.item]]
+title = "2D and 3D keep the same place"
+topic = "Board and fabrication"
+headline = "Switch views without losing your place"
+picture = "same-place"
+picture_text = "The same part of a board in 2D and in 3D, side by side"
+about = "Switching between 2D and 3D keeps the same place and zoom, and 3D opens looking straight down. Flipping the board in 3D rolls it over."
+
+[[release.item]]
+title = "Selecting a part shows it in the other editor"
+topic = "The app"
+headline = "Pick a part once, see it in both"
+picture = "both-editors"
+picture_text = "A part selected on the schematic and the same part selected on the board"
+about = "It happens by itself. Double-click a part to center it there. The old cross probe menu items are gone. Switch it off in Preferences > Cross Probing."
+
+[[release.item]]
+title = "A opens the Align menu"
+topic = "The app"
+headline = "Align with two keys"
+picture = "align-menu"
+picture_text = "The Align menu open over selected parts on a board"
+about = "A second letter picks a row: A, L aligns left. A, A opens the Align Objects dialog that A opened before."
+
+[[release.item]]
+title = "P, L draws a plain line"
+topic = "The app"
+about = "Place > Line draws on the current layer, on no net. It no longer routes a track. To route, use the routing tool."
+
+[[release.item]]
+title = "P, E and P, R are Place > Rectangle on a board"
+topic = "The app"
+about = "P, E was Panelize, which has no shortcut now, and P, R was Solid Region. In a footprint P, R is still Solid Region."
+
+[[release.item]]
+title = "Text goes on the current layer"
+topic = "The app"
+about = "Place > String and Text Frame go on the current layer. With Top Layer current, the text is copper. Before, it went on the silkscreen. Pick the silkscreen layer first if you want it there."
+
+[[release.item]]
+title = "Panels are under View"
+topic = "The app"
+about = "The Panels button is now View > Panels. Reset Panel Layout is at the end of that menu."
+
+[[release.item]]
+title = "A new route replaces the old one"
+topic = "The app"
+about = "This is between the same points. Preferences has a switch for it."
+
+[[release.item]]
+title = "A part dropped on a wire goes in line"
+topic = "The app"
+about = "The wire is cut between its two pins."
+
+[[release.item]]
+title = "No more items that are not built yet"
+topic = "The app"
+about = "They are no longer shown. Before, they were in the menus with a Soon badge."
+
+[[release.item]]
+title = "What's New goes a step at a time"
+topic = "The app"
+about = "After an update it shows pictures, and the things to check last, including those of every release since the version you had."
+
+[[release.item]]
+title = "Routing helps with layers"
+topic = "Board and fabrication"
+about = "Routing starts on the layer of the pad you click, when the current layer has no copper there. On a layer that is not copper, the routing tool tells you which layer to pick. Track widths and via sizes show both mm and mil in their lists."
+
+[[release.item]]
+title = "Better dragging of tracks and vias"
+topic = "Board and fabrication"
+about = "Dragging a differential pair keeps its length tuning, and only what belongs to the track or via you drag moves. The app no longer freezes on some drags. With Push Obstacles, dragging several nets no longer leaves two of them too close or shorted: if there is no way round, the drag is refused and names both pieces."
+
+[[release.item]]
+title = "Overlapping polygons fill inner first"
+topic = "Board and fabrication"
+about = "An inner polygon of another net fills first, so the outer one goes round it."
+
+[[release.item]]
+title = "Keepouts and pairs in the rule check"
+topic = "Board and fabrication"
+about = "Keepouts let through the kinds of object they allow, as Altium's keepout restrictions say. Polygon pours and the router still treat every keepout as if it blocks everything. On a board with defined differential pairs, only those are checked as pairs: nets only named like a pair follow the Width rule. Vias are not checked against sizes their rule does not use, when it goes by via templates."
+
+[[release.item]]
+title = "A clean check shows a tick"
+topic = "Board and fabrication"
+about = "A design rule check that finds nothing now says so in a small popup instead of opening its report. The tick is yellow, with the count, when violations are waived."
+
+[[release.item]]
+title = "Safer saving"
+topic = "The app"
+about = "A save writes all of a project's files or none, and if it fails it names the file and what to do. A missing logo or picture no longer stops a project from opening."
+
+[[release.item]]
+title = "Saving respects other people's changes"
+topic = "The app"
+about = "A save no longer drops sheets or boards that someone else added since you opened the project: it asks first, and names them. Saving recovered work after a crash checks too. Work from a 0.2.0 autosave asks once, because that version did not record enough to tell."
+
+[[release.item]]
+title = "Projects no longer hold Altium folder names"
+topic = "The app"
+about = "Older projects lose the folder of the Altium files they came from at the next save, but earlier git commits still hold it. If CopperCraft cannot find the originals, choose Find Originals."
+
+[[release.item]]
+title = "CopperCraft updates itself on Linux"
+topic = "The app"
+about = "It checks when it starts and every hour. Click Update, enter your password, then restart."
+
+[[release.item]]
+title = "The Mac app menu has proper names"
+topic = "The app"
+about = "It shows About CopperCraft and Hide CopperCraft instead of internal names."
+
+[[release.item]]
+title = "A better parts list window"
+topic = "Schematic"
+about = "It has buttons to move a column up or down, says which parts are not fitted, counts its lines, and shows the selected line in Properties."
+
+[[release.item]]
+title = "Remove from Project keeps the file"
+topic = "Schematic"
+about = "To delete it too, choose Delete File...: the next save moves it to the Trash or Recycle Bin."
+
+[[release.item]]
+title = "Replace Component keeps every pin on its net"
+topic = "Parts"
+about = "If it cannot, it refuses and names the pins. When the new part has other pin numbers, the app has no place to say which pin takes over; the command line can do it."
+
+[[release.item]]
+title = "Merging project libraries goes part by part"
+topic = "Parts"
+about = "In git, a part changed on both sides is a conflict, and no part loses its symbol."
+
+[[release.item]]
+title = "More of an Altium design is kept"
+topic = "Altium in and out"
+about = "Wires with more than 50 points are read and written whole. Points on the edge of a sheet or on the axes of a symbol are no longer lost. A new part keeps its own Design Item ID and Type when you export."
+
+[[release.item]]
+title = "Exports stop instead of writing wrong copper"
+topic = "Altium in and out"
+about = "An export stops when an Altium board has pads or vias CopperCraft cannot hold yet, and names them."
+
+[[release]]
 version = "0.2.0"
 date = "2026-12-26"
 title = "Work on Altium boards and send them back"
