@@ -201,7 +201,9 @@ A project imported by an older version keeps the pin's own name: import it again
    Geometry too: tracks take `start`/`end`, arcs `centre`/`radius`/`start_angle`/`end_angle`, vias `at` and
    `from`/`to` copper layers, free pads `at`, `angle`, `name`, `shape`, `plated` and `layer` (pads without a hole).
    Vias and free pads also take `mask` (`covered`, `open_top`, `open_bottom` or `open`) and `mask_expansion`
-   (a length, or null to follow the board rules).
+   (a length, or null to follow the board rules). Vias also take `protection`: an IPC-4761 type (I tented,
+   II tented and covered, III plugged, IV plugged and covered, V filled, VI filled and covered, VII filled and
+   capped; `a` is one side, `b` both), or null for none.
    A pad with a different bottom shape keeps it when `size` or `shape` changes; `warnings` names it.
    Select schematic objects by query (the SCH Filter): `sch.select.query {"sheet": 0, "query": "IsComponent and Comment = '10k'"}`
    returns `count` and `items` ({sheet, id, kind, name}) and selects them (`select: false` only counts, `add: true`
