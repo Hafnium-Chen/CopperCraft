@@ -25,6 +25,9 @@ impl Shell {
                 }
             }
         }
+        if resp.clicked_by(egui::PointerButton::Primary) && !resp.double_clicked() && let Some(at) = raw {
+            self.poly_click(at, tol);
+        }
         self.drag_right_press(&resp.ctx);
     }
 
