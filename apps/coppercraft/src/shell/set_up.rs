@@ -70,11 +70,15 @@ impl Shell {
                 });
                 ui.add_space(4.0);
                 heading(ui, "Keyboard shortcuts");
-                for preset in [Preset::Altium, Preset::KiCad] {
-                    if keyboard_card(ui, ui.available_width(), preset, p.keymap == preset) {
-                        p.keymap = preset;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = GAP;
+                    let width = ((ui.available_width() - GAP) / 2.0).max(1.0);
+                    for preset in [Preset::Altium, Preset::KiCad] {
+                        if keyboard_card(ui, width, preset, p.keymap == preset) {
+                            p.keymap = preset;
+                        }
                     }
-                }
+                });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
