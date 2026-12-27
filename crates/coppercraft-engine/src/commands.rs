@@ -96,6 +96,7 @@ pub(crate) mod classes;
 mod editmenu;
 mod sheetfiles;
 mod comp_params;
+mod param_show;
 mod design;
 pub use bom_checks::{export_problems, unconfirmed_footprints};
 pub use design::{next_unit, schematic_part_params};
@@ -238,6 +239,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(check::all());
     v.extend(classes::all());
     v.extend(comp_params::all());
+    v.extend(param_show::all());
     v.extend(templates::all());
     v.extend(outjob_edit::all());
     v.extend(designators::all());
