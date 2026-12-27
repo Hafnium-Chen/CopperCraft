@@ -734,6 +734,9 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
     let repeated: BTreeSet<String> = occurrences.iter().filter(|(_, n)| **n > 1).map(|((d, _), _)| d.clone()).collect();
     for d in repeated {
         told(&mut notes, &mut seen, "parts have the same designator; give each its own (Tools > Annotation)", &d);
+        if off.contains(&d) || changes.values().any(|c| c.off.get(&d) == Some(&true)) {
+            told(&mut notes, &mut seen, "parts marked Do not populate share a designator with another part, so they are fitted here; give each its own (Tools > Annotation)", &d);
+        }
     }
     let refs = |list: &BTreeSet<String>| list.iter().cloned().map(PartRef::Legacy).collect::<Vec<_>>();
     if !off.is_empty() {

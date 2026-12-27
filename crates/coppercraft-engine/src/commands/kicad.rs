@@ -406,6 +406,22 @@ mod tests {
     }
 
     #[test]
+    fn a_do_not_populate_part_with_a_shared_designator_is_fitted_and_told() {
+        let root = "00000000-0000-4000-8000-000000000015";
+        let rp = format!("/{root}");
+        let top = page(root, &[
+            part("p1", "R", 1, 10.0, 10.0, false, true, "10k", &instances(&inst(&rp, "R50", 1, ""))),
+            part("p2", "R", 1, 20.0, 10.0, true, true, "20k", &instances(&inst(&rp, "R50", 1, ""))),
+        ].concat());
+        let dir = scratch("shared-dnp", &[("Demo.kicad_sch", &top), ("Demo.kicad_pro", "{}")]);
+        let mut s = crate::session();
+        let r = s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pro")})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let warnings: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+        assert!(warnings.iter().any(|w| w.contains("parts marked Do not populate share a designator with another part") && w.contains("R50")), "{warnings:?}");
+    }
+
+    #[test]
     fn a_designator_used_twice_is_one_part_and_one_note() {
         let root = "00000000-0000-4000-8000-000000000004";
         let (sa, sb) = ("00000000-0000-4000-8000-00000000000d", "00000000-0000-4000-8000-00000000000e");
