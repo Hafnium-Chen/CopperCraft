@@ -60,13 +60,16 @@ fn tx(a: &Arc) -> [Point; 3] {
 
 pub struct Nets<'a> {
     pub board: &'a Board,
+    /// Our net names to the names KiCad calls them by.
+    pub names: &'a HashMap<String, String>,
 }
 
 impl Nets<'_> {
     fn id(&self, n: Option<NetId>) -> Option<(i64, String)> {
         let n = n?;
         let name = self.board.net_name(n)?;
-        Some((n.0 as i64 + 1, name.to_string()))
+        let name = self.names.get(name).cloned().unwrap_or_else(|| name.to_string());
+        Some((n.0 as i64 + 1, name))
     }
 }
 
@@ -646,11 +649,11 @@ pub struct FpNames<'a> {
     pub rings: &'a Rings,
 }
 
-pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
+pub fn board_file(b: &Board, bi: usize, fpn: &FpNames, names: &HashMap<String, String>) -> Node {
     let wide = wide_expansions(b);
     let b = &with_scoped_expansions(b, wide);
     let lm = LayerMap::new(b);
-    let nets = Nets { board: b };
+    let nets = Nets { board: b, names };
     let (pour_settings, claims) = (coppercraft_pour::Settings::from_board(b), coppercraft_pour::claim_order(b));
     let removed = |id: Id, at: Point, pad: Option<&str>| no_pad(b, fpn.rings, id, at, pad);
     let mut layers = node("layers");
@@ -685,7 +688,8 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
         )
         .child(node("net").int(0).str(""));
     for (i, net) in b.nets.iter().enumerate() {
-        n = n.child(node("net").int(i as i64 + 1).str(&net.name));
+        let name = names.get(&net.name).cloned().unwrap_or_else(|| net.name.clone());
+        n = n.child(node("net").int(i as i64 + 1).str(&name));
     }
     for (ci, c) in b.components.iter().enumerate() {
         let path = fpn.paths.get(&c.unique_id).or_else(|| fpn.refs.get(&c.designator)).map(String::as_str);

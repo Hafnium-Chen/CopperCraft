@@ -181,7 +181,16 @@ impl LabelRoom {
     /// Whether `r` (a text box of `c`) keeps clear of the wires, the other parts and their text,
     /// and the labels and texts of the sheet.
     pub fn clear(&self, c: &Component, r: coppercraft_geom::Rect) -> bool {
-        let (me, m) = (addr(c), shrink(r, 100_000));
+        self.clear_of_others(addr(c), r)
+    }
+
+    /// Whether `r` keeps clear of everything on the sheet, every part included.
+    pub fn free(&self, r: coppercraft_geom::Rect) -> bool {
+        self.clear_of_others(usize::MAX, r)
+    }
+
+    fn clear_of_others(&self, me: usize, r: coppercraft_geom::Rect) -> bool {
+        let m = shrink(r, 100_000);
         !self.boxes.any_candidate(m, |owner, bounds| owner != me && rects_meet(m, bounds))
     }
 

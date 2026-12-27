@@ -13,7 +13,7 @@ use crate::sexpr::Node;
 use crate::symbols::KICAD_TEXT;
 use coppercraft_connect::channels::{self, key_board_by_path};
 use coppercraft_connect::kicad::{ALIAS_PARAM, TEXT_PARAM, TOP_PARAM};
-use coppercraft_connect::{NetScope, SCOPE_PARAM};
+use coppercraft_connect::{NetScope, Netlist, SCOPE_PARAM, netlist};
 use coppercraft_model::contact::{Lines, entry_point, port_ends};
 use coppercraft_model::frame::{Orientation, paper_named, paper_size};
 use coppercraft_model::geom::{Coord, Point, mm, pt};
@@ -834,9 +834,26 @@ fn link_board(ids: &HashMap<(usize, String), Id>, out: &mut Imported) {
     }
 }
 
+/// The nets KiCad has in the sheets `files` (name and text) below `root`, by KiCad's names.
+pub(crate) fn nets_of(files: &[(String, String)], root: &str) -> Result<Netlist, String> {
+    // The importer reads `{slash}` as `/`, which could then not be told from the slashes of the path.
+    const SLASH: &str = "\u{e000}";
+    let given = files.iter().map(|(name, text)| (PathBuf::from(name), text.replace("{slash}", SLASH))).collect();
+    let mut out = Imported::default();
+    import_given(Path::new(""), "", &[(PathBuf::from(root), String::new())], given, &Value::Null, &mut out)?;
+    let mut nets = netlist(&out.project);
+    nets.nets.iter_mut().for_each(|n| n.name = n.name.replace(SLASH, "{slash}"));
+    Ok(nets)
+}
+
 pub(super) fn import(dir: &Path, name: &str, tops: &[(PathBuf, String)], settings: &Value, out: &mut Imported) -> Result<(), String> {
+    import_given(dir, name, tops, HashMap::new(), settings, out)
+}
+
+/// The same, where the files in `given` have the text there.
+fn import_given(dir: &Path, name: &str, tops: &[(PathBuf, String)], given: HashMap<PathBuf, String>, settings: &Value, out: &mut Imported) -> Result<(), String> {
     let roots: Vec<PathBuf> = tops.iter().map(|t| t.0.clone()).collect();
-    let tree = Tree::open(dir, &roots, &mut out.warnings, &mut out.info)?;
+    let tree = Tree::open(dir, &roots, given, &mut out.warnings, &mut out.info)?;
     if roots.len() > 1 {
         out.warnings.push(format!("the project has {} top sheets: nets on them join only by global names, as in KiCad; check the nets", roots.len()));
     }

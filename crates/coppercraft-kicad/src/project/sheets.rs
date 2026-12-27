@@ -47,6 +47,8 @@ pub(super) struct Tree {
     pub uses: Vec<Use>,
     /// The file that a sheet symbol opens, by the file it is in and its uuid.
     pub below: HashMap<(usize, String), usize>,
+    /// The text of files that are not on the disk, by path.
+    given: HashMap<PathBuf, String>,
 }
 
 /// `path` without `.` and `..`, as far as it can be told without the disk.
@@ -83,9 +85,10 @@ fn variants_at(sheet: &Node, parent: &str) -> Vec<Node> {
 }
 
 impl Tree {
-    /// The sheets below each of `roots`, the top sheets of the project in `dir`.
-    pub fn open(dir: &Path, roots: &[PathBuf], warnings: &mut Vec<String>, info: &mut Vec<String>) -> Result<Tree, String> {
-        let mut tree = Tree::default();
+    /// The sheets below each of `roots`, the top sheets of the project in `dir`. A file in `given`
+    /// has the text there and is not read from the disk.
+    pub fn open(dir: &Path, roots: &[PathBuf], given: HashMap<PathBuf, String>, warnings: &mut Vec<String>, info: &mut Vec<String>) -> Result<Tree, String> {
+        let mut tree = Tree { given, ..Default::default() };
         let mut ages: BTreeMap<Age, usize> = BTreeMap::new();
         for r in roots {
             let at = tree.add(dir, plain(r), &mut vec![], &mut ages, warnings)?;
@@ -119,7 +122,10 @@ impl Tree {
                 free_name(&name, &mut self.files.iter().map(|f| f.name.to_lowercase()).chain(here).collect())
             }
         };
-        let (root, age) = tree(&read_text(&path)?, &name, &SCHEMATIC)?;
+        let (root, age) = match self.given.get(&path) {
+            Some(text) => tree(text, &name, &SCHEMATIC)?,
+            None => tree(&read_text(&path)?, &name, &SCHEMATIC)?,
+        };
         *ages.entry(age).or_default() += 1;
         let i = self.files.len();
         let symbols: Vec<(String, String, String)> = root.find_all("sheet").map(|s| (uuid(s), sheet_name(s).to_string(), sheet_field(s, "Sheetfile", "Sheet file").to_string())).collect();
@@ -132,7 +138,7 @@ impl Tree {
                 Some(rest) => dir.join(rest),
                 None => folder.join(&file),
             });
-            if file.is_empty() || !at.is_file() {
+            if file.is_empty() || !(self.given.contains_key(&at) || at.is_file()) {
                 let a_folder = !file.is_empty() && at.is_dir();
                 let (why, fix) = if a_folder {
                     ("is a folder, not a file", "move the folder aside and save the sheet there")
