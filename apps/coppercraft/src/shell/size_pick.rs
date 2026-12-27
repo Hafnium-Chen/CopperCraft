@@ -86,15 +86,6 @@ pub(super) fn size_list(ui: &mut egui::Ui, rows: &[(Size, &'static str)], sel: O
     clicked
 }
 
-/// A dropdown of `rows`.
-pub(super) fn size_combo(ui: &mut egui::Ui, now: &mut Size, rows: &[(Size, &'static str)], mm: bool) {
-    egui::ComboBox::from_id_salt("route_via").height(400.0).selected_text(now.text(mm)).show_ui(ui, |ui| {
-        if let Some(i) = size_list(ui, rows, rows.iter().position(|(s, _)| s == now), mm) {
-            *now = rows[i].0;
-        }
-    });
-}
-
 fn within(v: Coord, min: Option<Coord>, max: Option<Coord>) -> bool {
     min.is_none_or(|m| v >= m) && max.is_none_or(|m| v <= m)
 }

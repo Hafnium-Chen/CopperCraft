@@ -23,7 +23,7 @@ enum Icon {
     Any,
 }
 
-const MODE_TILES: [(&str, Icon); 4] = [("Walk around", Icon::Walk), ("Push", Icon::Push), ("Stop", Icon::Stop), ("Ignore", Icon::Ignore)];
+const MODE_TILES: [(&str, Icon); 4] = [("Around", Icon::Walk), ("Push", Icon::Push), ("Stop", Icon::Stop), ("Ignore", Icon::Ignore)];
 const CORNER_TILES: [(&str, Icon); 5] = [("45°", Icon::D45), ("45° arc", Icon::Arc45), ("90°", Icon::D90), ("90° arc", Icon::Arc90), ("Any", Icon::Any)];
 
 fn with_key(tip: &str, chord: Option<&str>) -> String {
@@ -212,12 +212,12 @@ impl Shell {
         let mut via_picked = None;
         rows::row(ui, "Via", &with_key("Via diameter and hole", via_key.as_deref()), |ui| {
             if let Some((now, list)) = &via {
-                let before = *now;
-                let mut now = before;
-                super::size_pick::size_combo(ui, &mut now, list, mm);
-                if now != before {
-                    via_picked = Some(now);
-                }
+                let sel = list.iter().position(|(s, _)| s == now);
+                rows::dropdown(ui, ui.available_width(), &now.text(mm), |ui| {
+                    if let Some(i) = super::size_pick::size_list(ui, list, sel, mm) {
+                        via_picked = Some(list[i].0);
+                    }
+                });
             } else if let Some(v) = chosen_via {
                 ui.weak(super::size_pick::via_text(v, mm));
             } else {
