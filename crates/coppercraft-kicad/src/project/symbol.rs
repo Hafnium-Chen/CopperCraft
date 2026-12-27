@@ -3,12 +3,13 @@
 use super::nets::unescaped;
 use super::schematic::{Placed, Sx, Unit, justify, text_size};
 use super::text::{hidden, resolved, style, yes};
-use crate::import::{MAX_UNITS, child_text, fill_type, num, p2, pin_hidden, pin_type, symbol_pin, symbol_shape, unit_style};
+use crate::import::{MAX_UNITS, child_text, fill_type, filled, num, p2, pin_hidden, pin_type, stroke_of, symbol_pin, symbol_shape, unit_style};
 use crate::sexpr::Node;
 use coppercraft_model::Param;
 use coppercraft_model::geom::{Placement, Point, Rect, mm, pt};
 use coppercraft_model::params::ParamText;
-use coppercraft_model::sch::{Component, Kind, Label, PartAttrs, PartType, Pin, PinType, PowerPort, PowerStyle, Shape, Style, Symbol, Text};
+use coppercraft_model::sch::{Component, Justify, Kind, Label, PartAttrs, PartType, Pin, PinType, PowerPort, PowerStyle, Shape, Style, Symbol, Text, wrap_text};
+use coppercraft_model::sch_look::{LINE_W, TEXT_H};
 
 /// The colour of a KiCad `(color r g b a)`; None for the usual one, which is all zeros.
 pub(super) fn colour(n: &Node) -> Option<u32> {
@@ -95,6 +96,62 @@ fn power_look(symbol: &Symbol, hot: Point, net: &str) -> (f64, PowerStyle) {
     (angle, look)
 }
 
+/// The shapes of a text box in a symbol: its box when it has a line or a fill, and its text in
+/// one shape for each wrapped line.
+fn text_box(n: &Node, text: String) -> Vec<(Shape, Style)> {
+    let s = style(n);
+    let (at, size) = (p2(n, "at"), p2(n, "size"));
+    let angle = n.find("at").map_or(0.0, |a| num(a, 2));
+    let a = pt(mm(at.0), mm(at.1));
+    let b = a + pt(mm(size.0), mm(size.1));
+    let (lo, hi) = (Point { x: a.x.min(b.x), y: a.y.min(b.y) }, Point { x: a.x.max(b.x), y: a.y.max(b.y) });
+    let margin = |i: usize| n.find("margins").map_or(0.0, |m| num(m, i));
+    let (left, top, right, bottom) = (mm(margin(0)), mm(margin(1)), mm(margin(2)), mm(margin(3)));
+    let raw = text_size(s.height);
+    let height = if raw > 0 { raw } else { TEXT_H };
+    let width = (hi.x - lo.x - left - right).max(0);
+    let lines = wrap_text(&text, height, width);
+    let stroke = n.find("stroke");
+    let fill_on = filled(n);
+    let stroke_width = stroke_of(n);
+    let line = stroke.is_some_and(|s| stroke_width >= 0.0 && child_text(s, "type") != Some("none"));
+    let mut out = vec![];
+    if line || fill_on {
+        let look = Style {
+            color: stroke.and_then(colour),
+            fill: if fill_on { n.find("fill").and_then(colour) } else { None },
+            dash: stroke.map(super::schematic::dash).unwrap_or_default(),
+            hollow: !fill_on,
+        };
+        let w = if stroke_width > 0.0 { mm(stroke_width) } else { LINE_W };
+        out.push((Shape::Rect { a, b, width: w, filled: fill_type(n) == "outline" }, look));
+    }
+    let x = match s.across {
+        -1 => lo.x + left,
+        1 => hi.x - right,
+        _ => (lo.x + left + hi.x - right) / 2,
+    };
+    let inner = (hi.y - top) - (lo.y + bottom);
+    let pitch = height * 3 / 2;
+    let block = height + pitch * (lines.len() as i64 - 1);
+    let first = match s.up {
+        -1 => hi.y - top,
+        1 => lo.y + bottom + block,
+        _ => hi.y - top - (inner - block) / 2,
+    };
+    let justify = match s.across {
+        -1 => Justify::TopLeft,
+        1 => Justify::TopRight,
+        _ => Justify::TopCentre,
+    };
+    let look = Style { color: n.find("effects").and_then(|e| e.find("font")).and_then(colour), ..Default::default() };
+    for (i, line) in lines.into_iter().enumerate() {
+        let text = Text { at: pt(x, first - pitch * i as i64), text: line, size: raw, angle, justify, font: s.font.clone() };
+        out.push((Shape::Text(text), look));
+    }
+    out
+}
+
 /// How a placed symbol stands: KiCad flips it after turning it, and we before.
 pub(super) fn placement(n: &Node, at: Point) -> Placement {
     let turn = n.find("at").map_or(0.0, |a| num(a, 2));
@@ -131,7 +188,14 @@ impl Sx<'_> {
                         out.styles.resize(out.shapes.len(), Style::default());
                         out.shapes.push(Shape::Text(Text { at: pt(mm(at.0), mm(at.1)), text, size: text_size(s.height), angle, justify: justify(&s), font: s.font }));
                     }
-                    Some("text_box") => self.notes.note("a text box in a symbol is left out", who),
+                    Some("text_box") if u == 0 || u == unit => {
+                        let text = resolved(c.arg(0).unwrap_or(""), &[&self.field_vars, &self.vars], &mut self.notes, who);
+                        for (shape, look) in text_box(c, text) {
+                            out.styles.resize(out.shapes.len(), Style::default());
+                            out.shapes.push(shape);
+                            out.styles.push(look);
+                        }
+                    }
                     Some(_) if u == 0 || u == unit => {
                         if let Some((shape, look)) = shape(c, &mut said) {
                             out.styles.resize(out.shapes.len(), Style::default());

@@ -9,7 +9,7 @@ mod nets;
 use common::*;
 use coppercraft_kicad::project::Imported;
 use coppercraft_model::geom::{Point, mm, pt};
-use coppercraft_model::sch::{Component, Kind, PartType};
+use coppercraft_model::sch::{Component, Justify, Kind, PartType, Shape};
 use coppercraft_model::variant::PartRef;
 use nets::{apart, kicad_nets, our_nets};
 use page::{Page, pin, power, symbol};
@@ -182,6 +182,65 @@ fn a_sheet_outside_the_project_keeps_only_its_name() {
     let got = import_project(&home.join("p.kicad_sch")).unwrap();
     let from: std::collections::BTreeSet<&str> = got.project.sheets.iter().flat_map(|s| &s.items).filter_map(|i| i.origin.as_ref()).map(|o| o.file.as_str()).collect();
     assert_eq!(from.into_iter().collect::<Vec<_>>(), ["p.kicad_sch", "sub 2.kicad_sch", "sub.kicad_sch"]);
+}
+
+#[test]
+fn cells_not_covered_by_another_become_frames() {
+    let dir = temp_dir("table");
+    let mut top = Page::new();
+    let cell = |text: &str, at: (f64, f64), size: (f64, f64), span: (u32, u32)| format!(
+        "(table_cell \"{text}\" (exclude_from_sim no) (at {} {} 0) (size {} {}) (margins 1 1 1 1) (span {} {}) (fill (type none)) {} (uuid \"{}\"))",
+        at.0, at.1, size.0, size.1, span.0, span.1, page::FONT, page::uuid()
+    );
+    top.add(&format!(
+        "(table (column_count 2) (border (external yes) (header yes) (stroke (width 0) (type solid))) (separators (rows yes) (cols yes) (stroke (width 0) (type solid))) (column_widths 20 30) (row_heights 5 5) (cells {} {} {} {}))",
+        cell("A", (10.0, 10.0), (20.0, 10.0), (1, 2)),
+        cell("B", (30.0, 10.0), (30.0, 5.0), (1, 1)),
+        cell("", (10.0, 15.0), (20.0, 5.0), (0, 0)),
+        cell("D", (30.0, 15.0), (30.0, 5.0), (1, 1)),
+    ));
+    let path = dir.join("p.kicad_sch");
+    top.save(&path, &[]);
+    // A page 40 mm high, rounded up to KiCad's 2.54 mm grid.
+    let text = std::fs::read_to_string(&path).unwrap().replace("(paper \"A4\")", "(paper \"User\" 50 40)");
+    std::fs::write(&path, text).unwrap();
+    let got = import_project(&path).unwrap();
+    let flip = mm(40.64);
+    let at = |x: f64, y: f64| pt(mm(x), flip - mm(y));
+    let frames: Vec<_> = got.project.sheets[0].items.iter().filter_map(|i| match &i.kind {
+        Kind::TextFrame(f) => Some((f.text.clone(), f.a, f.b)),
+        _ => None,
+    }).collect();
+    assert_eq!(frames, vec![
+        ("A".into(), at(10.0, 10.0), at(30.0, 20.0)),
+        ("B".into(), at(30.0, 10.0), at(60.0, 15.0)),
+        ("D".into(), at(30.0, 15.0), at(60.0, 20.0)),
+    ]);
+    assert!(!got.warnings.iter().any(|w| w.contains("a table is left out")), "{:?}", got.warnings);
+}
+
+#[test]
+fn a_text_box_in_a_symbol_becomes_its_box_and_text() {
+    let dir = temp_dir("symbol-box");
+    let mut top = Page::new();
+    let root = format!("/{}", top.id);
+    top.part("BOX", (10.0, 10.0), 1, "", &[(&root, "U1", "")]);
+    top.part("BOX", (30.0, 10.0), 2, "", &[(&root, "U2", "")]);
+    let boxed = "(text_box \"Box\" (at 5 5 0) (size 4 -3) (margins 1 1 1 1) (stroke (width 0.254) (type default) (color 255 0 0 1)) (fill (type none)) (effects (font (size 1.27 1.27) (color 0 0 255 1)) (justify left top)))";
+    let lib = symbol("BOX", "", &[(1, boxed.to_string() + &pin("passive", 0.0, "~", "1", "")), (2, pin("passive", 0.0, "~", "2", ""))]);
+    top.save(&dir.join("p.kicad_sch"), &[lib]);
+    let got = import_project(&dir.join("p.kicad_sch")).unwrap();
+    let u1 = part(&got, "U1");
+    let shapes = &u1.symbol.shapes;
+    assert_eq!(shapes.len(), 2, "{shapes:?}");
+    let Shape::Rect { a, b, width, filled } = &shapes[0] else { panic!("no rectangle: {shapes:?}") };
+    assert_eq!((*a, *b, *width, *filled), (pt(mm(5.0), mm(5.0)), pt(mm(9.0), mm(2.0)), mm(0.254), false));
+    let Shape::Text(t) = &shapes[1] else { panic!("no text: {shapes:?}") };
+    assert_eq!((t.text.as_str(), t.at, t.justify, t.angle), ("Box", pt(mm(6.0), mm(4.0)), Justify::TopLeft, 0.0));
+    assert_eq!(u1.symbol.styles.len(), shapes.len());
+    assert_eq!((u1.symbol.styles[0].color, u1.symbol.styles[1].color), (Some(0xFF_0000), Some(0x00_00FF)));
+    assert!(part(&got, "U2").symbol.shapes.is_empty(), "{:?}", part(&got, "U2").symbol.shapes);
+    assert!(!got.warnings.iter().any(|w| w.contains("a text box in a symbol is left out")), "{:?}", got.warnings);
 }
 
 #[test]
