@@ -112,6 +112,9 @@ fn size(png: &[u8]) -> Option<(f64, f64)> {
         return None;
     }
     let (w, h) = (number(16)?, number(20)?);
+    if w <= 0.0 || h <= 0.0 || w > f64::from(MAX_SIDE) || h > f64::from(MAX_SIDE) || w * h > MAX_PIXELS as f64 {
+        return None;
+    }
     let mut at = 8;
     let mut per_metre = None;
     while let Some(len) = number(at) {
@@ -139,8 +142,9 @@ impl Sx<'_> {
         };
         let scale = child_text(n, "scale").and_then(|s| s.parse::<f64>().ok()).unwrap_or(1.0);
         let (at, half) = (self.point(p2(n, "at")), pt(mm(w * scale / 2.0), mm(h * scale / 2.0)));
+        let (a, b) = (pt(at.x.saturating_sub(half.x), at.y.saturating_sub(half.y)), pt(at.x.saturating_add(half.x), at.y.saturating_add(half.y)));
         let hash = self.project.add_image(png);
-        self.push(n, Kind::Image(Image { a: at - half, b: at + half, hash, keep_aspect: false, border: false }), Default::default());
+        self.push(n, Kind::Image(Image { a, b, hash, keep_aspect: false, border: false }), Default::default());
     }
 }
 

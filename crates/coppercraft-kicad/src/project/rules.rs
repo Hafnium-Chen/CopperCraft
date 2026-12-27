@@ -92,13 +92,14 @@ fn clearances(classes: &[Class], least: f64) -> Vec<Rule> {
 fn length(t: &str) -> Option<f64> {
     let split = t.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(t.len());
     let v: f64 = t[..split].trim().parse().ok()?;
-    Some(v * match t[split..].trim() {
+    let v = v * match t[split..].trim() {
         "" | "mm" => 1.0,
         "mil" | "mils" | "thou" => 0.0254,
         "in" => 25.4,
         "um" => 0.001,
         _ => return None,
-    })
+    };
+    (v.is_finite() && v.abs() <= 10_000.0).then_some(v)
 }
 
 /// A custom rule's condition as the scopes of its first and second object, or the part of it that
@@ -149,8 +150,11 @@ fn custom(n: &Node, layer_name: &dyn Fn(&str) -> Option<String>) -> Result<Vec<R
     let mut left = vec![];
     for c in n.find_all("constraint") {
         let of = c.arg(0).unwrap_or("");
-        let get = |k: &str| child_text(c, k).and_then(length);
-        let (min, opt, max) = (get("min"), get("opt"), get("max"));
+        let get = |k: &str| match child_text(c, k) {
+            None => Ok(None),
+            Some(t) => length(t).map(Some).ok_or_else(|| format!("its {of} {k} `{t}` is not a length this can use; correct it under Board Setup > Custom Rules in KiCad")),
+        };
+        let (min, opt, max) = (get("min")?, get("opt")?, get("max")?);
         let made = match of {
             "clearance" => rule(RuleKind::Clearance, name, scope, &[("GAP", min), ("GENERICCLEARANCE", min)]),
             "track_width" => rule(RuleKind::Width, name, scope, &[("MINLIMIT", min), ("PREFEREDWIDTH", opt), ("MAXLIMIT", max)]),
@@ -274,11 +278,21 @@ impl Cx<'_> {
         let Some(text) = text else { return Ok(vec![]) };
         let file = format!("{}.kicad_dru", self.file.trim_end_matches(".kicad_pcb"));
         let doc = Doc::parse_many(text).map_err(|e| format!("{file} is damaged: {e}; correct it under Board Setup > Custom Rules in KiCad"))?;
+        let roots: Vec<Node> = doc.roots().map(|r| r.to_node()).collect();
+        if let Some(bad) = roots.iter().find(|r| !matches!(r.head(), Some("version" | "rule"))) {
+            let what = bad.head().unwrap_or("a bare word");
+            return Err(format!("{file} is not a KiCad custom rules file: it has {what} where a rule is expected; open and save it in KiCad under Board Setup > Custom Rules"));
+        }
+        if let Some(v) = roots.iter().find(|r| r.head() == Some("version"))
+            && v.arg(0).is_none_or(|s| s.parse::<i64>().is_err())
+        {
+            return Err(format!("{file} is damaged: its version is not a number; restore it from a backup, or correct it under Board Setup > Custom Rules in KiCad"));
+        }
         let mut out = vec![];
         let (copper, shown) = (self.copper.clone(), self.shown.clone());
         let layer_name = move |l: &str| copper.iter().position(|c| c == l).map(|i| shown[i].clone());
-        for r in doc.roots().map(|r| r.to_node()).filter(|r| r.head() == Some("rule")) {
-            match custom(&r, &layer_name) {
+        for r in roots.iter().filter(|r| r.head() == Some("rule")) {
+            match custom(r, &layer_name) {
                 Ok(rules) => out.extend(rules.into_iter().rev()),
                 Err(why) => self.notes.fab(&format!("a custom rule of {file} is not checked here, because {why}"), r.arg(0).unwrap_or("")),
             }

@@ -3,6 +3,7 @@
 //! unverified, and say where they came from.
 
 use crate::sexpr::{self, Node};
+use crate::util::read_text;
 use coppercraft_model::Param;
 use coppercraft_model::geom::{Arc, Point, Polygon, mm, pt};
 use coppercraft_model::pcb::{Body, Footprint, Hole, Item, Kind, Layer, ModelPlacement, Pad, PadShape, RegionKind};
@@ -173,7 +174,7 @@ pub(crate) fn symbol_shape(n: &Node, out: &mut Symbol, warn: &mut Vec<String>) {
 }
 
 pub(crate) fn symbol_pin(n: &Node) -> Pin {
-    let (x, y) = (num(n.find("at").unwrap_or(n), 0), num(n.find("at").unwrap_or(n), 1));
+    let (x, y) = n.find("at").map_or((0.0, 0.0), |a| (num(a, 0), num(a, 1)));
     let ka = n.find("at").map_or(0.0, |a| num(a, 2));
     let len = mm(child_text(n, "length").and_then(|s| s.parse().ok()).unwrap_or(0.0));
     let hot = pt(mm(x), mm(y));
@@ -220,7 +221,7 @@ pub(crate) fn unit_style(name: &str) -> Option<(u32, u32)> {
 pub fn parse_symbols(text: &str, lib: &str) -> Result<(Vec<(Imported, String)>, Vec<(String, String)>), String> {
     let root = sexpr::parse(text).map_err(|e| format!("not a KiCad symbol library: {e}"))?;
     if root.head() != Some("kicad_symbol_lib") {
-        return Err("not a KiCad symbol library (no kicad_symbol_lib)".into());
+        return Err("not a KiCad symbol library (no kicad_symbol_lib); open and save it in KiCad, or get a new copy".into());
     }
     let mut defs: HashMap<&str, Def> = HashMap::new();
     let mut order = vec![];
@@ -486,7 +487,7 @@ fn place_models(footprint: &mut Footprint, models: Vec<(String, ModelPlacement)>
 /// Read a `.kicad_mod` file, with the model paths that KiCad takes from the project's folder
 /// (`${KIPRJMOD}/...`, or relative) made whole.
 pub fn read_footprint(path: &Path) -> Result<ParsedFootprint, String> {
-    let mut p = parse_footprint(&read(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut p = parse_footprint(&read_text(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
     let project = std::path::absolute(path).ok().and_then(|f| f.ancestors().skip(1).find(|d| holds_project(d)).map(Path::to_path_buf));
     for m in std::iter::once(&mut p.model3d).chain(p.footprint.bodies.iter_mut().map(|b| &mut b.file)).filter(|m| !m.is_empty()) {
         let own = m.strip_prefix("${KIPRJMOD}").map(|r| r.trim_start_matches(['/', '\\']));
@@ -508,7 +509,7 @@ fn holds_project(dir: &Path) -> bool {
 pub fn parse_footprint(text: &str) -> Result<ParsedFootprint, String> {
     let root = sexpr::parse(text).map_err(|e| format!("not a KiCad footprint: {e}"))?;
     if !matches!(root.head(), Some("footprint" | "module")) {
-        return Err("not a KiCad footprint (no footprint node)".into());
+        return Err("not a KiCad footprint (no footprint node); open and save it in KiCad, or get a new copy".into());
     }
     let mut warnings = vec![];
     let mut ids = Ids(0);
@@ -787,10 +788,6 @@ pub(crate) fn outline(shape: PadShape, size: Point, at: Point, angle: f64, grow:
 
 // ------------------------------------------------------------------ import
 
-fn read(p: &Path) -> Result<String, String> {
-    std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))
-}
-
 fn find_footprint(dirs: &[PathBuf], reference: &str) -> Option<PathBuf> {
     let (lib, name) = reference.split_once(':').map_or((None, reference), |(l, n)| (Some(l), n));
     let file = format!("{name}.kicad_mod");
@@ -804,7 +801,7 @@ fn find_footprint(dirs: &[PathBuf], reference: &str) -> Option<PathBuf> {
 /// Import a symbol library. `footprints` are `.pretty` folders (or single `.kicad_mod` files).
 pub fn import(symbols: &Path, footprints: &[PathBuf], opts: &Options) -> Result<Report, String> {
     let lib = symbols.file_stem().and_then(|s| s.to_str()).unwrap_or("library").to_string();
-    let text = read(symbols)?;
+    let text = read_text(symbols)?;
     let mut report = Report::default();
     let (all, skipped) = parse_symbols(&text, &lib).map_err(|e| format!("{}: {e}", symbols.display()))?;
     report.skipped = skipped.into_iter().filter(|(n, _)| opts.only.is_empty() || opts.only.contains(n)).collect();
@@ -846,7 +843,7 @@ pub fn import(symbols: &Path, footprints: &[PathBuf], opts: &Options) -> Result<
 /// One symbol of a `.kicad_sym` file bound to one `.kicad_mod` file, whatever footprint the symbol names.
 pub fn pair(symbols: &Path, name: &str, footprint: &Path) -> Result<Imported, String> {
     let lib = symbols.file_stem().and_then(|s| s.to_str()).unwrap_or("library").to_string();
-    let (all, _) = parse_symbols(&read(symbols)?, &lib).map_err(|e| format!("{}: {e}", symbols.display()))?;
+    let (all, _) = parse_symbols(&read_text(symbols)?, &lib).map_err(|e| format!("{}: {e}", symbols.display()))?;
     let have: Vec<String> = all.iter().map(|(i, _)| i.part.source.rsplit(':').next().unwrap_or("").to_string()).collect();
     let (mut imp, _) = all.into_iter().find(|(i, _)| i.part.source.rsplit(':').next() == Some(name)).ok_or_else(|| format!("no symbol `{name}` in {} (it has {} symbols, such as {})", symbols.display(), have.len(), have.iter().take(5).cloned().collect::<Vec<_>>().join(", ")))?;
     let p = read_footprint(footprint)?;

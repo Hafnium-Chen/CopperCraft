@@ -42,6 +42,8 @@ const FARTHEST: f64 = 10_000.0;
 /// names, and those can look like a number: 5E300123 is one of KiCad 5's.
 fn measures(head: &str) -> bool {
     matches!(head, "at" | "xy" | "xyz" | "start" | "mid" | "end" | "center" | "size" | "offset" | "rect_delta" | "width" | "height" | "length" | "radius" | "thickness" | "drill" | "paper" | "scale"
+        | "pos" | "margins" | "left_margin" | "right_margin" | "top_margin" | "bottom_margin" | "linewidth" | "textsize" | "maxlen" | "incrx" | "incry" | "incrlabel" | "repeat"
+        | "angle" | "orientation" | "column_widths" | "row_heights" | "span" | "thermal_bridge_angle" | "epsilon_r"
         | "clearance" | "min_thickness" | "thermal_gap" | "thermal_bridge_width" | "solder_mask_margin" | "solder_paste_margin" | "solder_paste_margin_ratio" | "solder_paste_ratio" | "chamfer_ratio"
         | "roundrect_rratio" | "pad_to_mask_clearance" | "pad_to_paste_clearance" | "pad_to_paste_clearance_ratio" | "solder_mask_min_width")
 }

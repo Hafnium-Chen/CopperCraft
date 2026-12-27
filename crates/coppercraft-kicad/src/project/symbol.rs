@@ -242,7 +242,9 @@ impl Sx<'_> {
     pub fn symbol(&mut self, n: &Node) {
         let lib_id = child_text(n, "lib_id").unwrap_or("").to_string();
         let units = self.units(n);
-        let first = units[0].clone();
+        let Some(first) = units.first().cloned() else {
+            return self.notes.note("a symbol is left out, because its sheet is used nowhere; open and save the schematic in KiCad", child_text(n, "lib_id").unwrap_or(""));
+        };
         let who = first.designator.clone();
         let Some(&def) = self.lib.get(child_text(n, "lib_name").unwrap_or(&lib_id)) else {
             return self.notes.note("a symbol whose drawing is not in the file is left out; open and save it in KiCad", &who);
