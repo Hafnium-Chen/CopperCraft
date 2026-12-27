@@ -1,6 +1,6 @@
 name: Ask for a feature
 description: Tell us what you need CopperCraft to do.
-labels: [enhancement]
+labels: [enhancement, triage]
 body:
   - type: textarea
     id: need

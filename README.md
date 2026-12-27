@@ -15,7 +15,7 @@
   <a href="https://coppercraft.app/features/?from=github">Features</a> ·
   <a href="https://coppercraft.app/boards/?from=github">Boards</a> ·
   <a href="https://coppercraft.app/why/?from=github">Why</a> ·
-  <a href="https://coppercraft.app/roadmap/?from=github">Roadmap</a> ·
+  <a href="ROADMAP.md">Roadmap</a> ·
   <a href="CONTRIBUTING.md">Help out</a>
 </p>
 
@@ -138,9 +138,9 @@ This is alpha software. Check the fab files before you order a board.
 
 - **Try a finished board** when the alpha opens, and tell us what broke.
 - **Tell us what you need** in an [issue](../../issues/new/choose).
-- **Write some Rust** once the contributor agreement is ready.
+- **Write some Rust.** Pick a [`help-wanted`](../../issues?q=is%3Aopen+label%3Ahelp-wanted) issue and claim it.
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and [AGENTS.md](AGENTS.md) if an agent works on the code. A way to donate is coming soon. The [roadmap](https://coppercraft.app/roadmap/?from=github) shows what comes next and how we will fund it.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and [AGENTS.md](AGENTS.md) if an agent works on the code. A way to donate is coming soon. The [roadmap](ROADMAP.md) shows what comes next.
 
 <details>
 <summary>What each crate does</summary>

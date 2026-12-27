@@ -1,5 +1,6 @@
 name: Tell us about your files
 description: Which boards and libraries would you bring to CopperCraft?
+labels: [import-export, triage]
 body:
   - type: input
     id: source
