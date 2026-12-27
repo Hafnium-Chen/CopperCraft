@@ -176,7 +176,7 @@ mod tests {
         let xf = Xf { screen: Pos2::new(400.0, 400.0), centre: Pos2::ZERO, zoom: 1.0 };
         for (justify, angle, reads) in [(Justify::BottomLeft, 180.0, 0.0), (Justify::TopRight, 180.0, 0.0), (Justify::MiddleCentre, 180.0, 0.0), (Justify::BottomLeft, 0.0, 0.0), (Justify::BottomLeft, 270.0, 90.0_f32)] {
             let t = sch::Text { at: pt(0, 0), text: "VCC3V3".into(), size: 2_540_000, angle, justify, font: TextFont::Stroke };
-            let shapes = crate::view::tests::scene(|p| crate::view::free_text(p, &xf, &t, &t.text, Color32::BLACK));
+            let shapes = crate::view::tests::scene(|p| crate::view::sheet_draw::free_text(p, &xf, &t, &t.text, Color32::BLACK));
             let turn = shapes.iter().find_map(|s| if let Shape::Text(t) = s { Some(-t.angle.to_degrees()) } else { None });
             assert!((turn.unwrap() - reads).abs() < 0.01, "{angle}: drawn at {turn:?}");
             let r = label_box(&t.font, &t.place());

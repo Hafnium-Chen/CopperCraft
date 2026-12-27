@@ -64,6 +64,10 @@ impl Shell {
             return then(self, result);
         };
         let writes = matches!(command.effect(), Effect::Files | Effect::Replaces);
+        if writes {
+            // The copy may save them while undo takes them out here.
+            self.session.keep_ids();
+        }
         let (seen, mut copy) = (Seen::of(&self.session), self.session.clone());
         // Later frames have a source and document of their own; this result goes under today's.
         let (source, doc) = (self.messages.source.clone(), self.messages.doc.clone());
@@ -90,9 +94,9 @@ impl Shell {
                         here.take_save(session);
                     } else if same
                         && let (Some(now), Some(found)) = (&mut here.project.altium, session.project.altium)
-                        && now.files == found.files && now.path != found.path
+                        && now.files == found.files && *now != found
                     {
-                        now.path = found.path;
+                        *now = found;
                         here.dirty = true;
                     }
                     result

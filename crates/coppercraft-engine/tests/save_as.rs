@@ -257,10 +257,10 @@ fn a_save_never_undoes_what_something_else_saved_since() {
     b.run("project.save", json!({})).unwrap();
 }
 
-/// Saving over a project file that lists more sheets now takes them out of it, so the refusal names
-/// them. Their files stay.
+/// Saving over a project file that lists more sheets now keeps them in it, and the refusal names
+/// them.
 #[test]
-fn a_save_over_added_sheets_says_which_it_takes_out() {
+fn a_save_over_added_sheets_says_which_it_keeps() {
     let dir = temp("save-over-added");
     let file = dir.join("p.ccprj");
     let mut a = led();
@@ -271,13 +271,12 @@ fn a_save_over_added_sheets_says_which_it_takes_out() {
     b.run("project.save", json!({})).unwrap();
     assert!(dir.join("Theirs.ccsch").is_file());
     a.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["200mm", "100mm"], "designator": "R72"})).unwrap();
-    assert_eq!((a.changed_on_disk(), a.unlisted_by_save()), (vec!["p.ccprj".to_string()], vec!["Theirs.ccsch".to_string()]));
+    assert_eq!((a.changed_on_disk(), a.fate_on_disk().kept), (vec!["p.ccprj".to_string()], vec!["Theirs.ccsch".to_string()]));
     let e = a.run("project.save", json!({})).unwrap_err().to_string();
-    assert!(e.contains("takes Theirs.ccsch out of the project") && e.contains("the files stay"), "{e}");
+    assert!(e.contains("keeps Theirs.ccsch in the project") && !e.contains("the files stay"), "{e}");
     a.run("project.save", json!({"overwrite": true})).unwrap();
     assert!(dir.join("Theirs.ccsch").is_file(), "nobody asked to delete it");
-    assert!(!std::fs::read_to_string(&file).unwrap().contains("Theirs"));
-    assert_eq!(a.unlisted_by_save(), Vec::<String>::new());
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Theirs"));
     // With no sheet to take out nothing is said of any.
     let sheet = dir.join(format!("{}.ccsch", a.project.sheets[0].name));
     std::fs::write(&sheet, std::fs::read_to_string(&sheet).unwrap() + "\n").unwrap();
@@ -286,11 +285,11 @@ fn a_save_over_added_sheets_says_which_it_takes_out() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// A save that wrote the design files and then could not write the library is not something else's
-/// change: once the library can be written, the next save goes through.
+/// A save that could write the design files but not the library writes neither: once the library
+/// can be written, the next save goes through.
 #[cfg(unix)]
 #[test]
-fn a_save_that_stopped_at_the_library_is_no_change_by_something_else() {
+fn a_save_that_cannot_write_the_library_writes_nothing() {
     use std::os::unix::fs::PermissionsExt;
     let dir = temp("save-lib-fails");
     let file = dir.join("p.ccprj");
@@ -317,9 +316,11 @@ fn a_save_that_stopped_at_the_library_is_no_change_by_something_else() {
     if !root {
         let e = failed.unwrap_err().to_string();
         assert!(e.contains("p.cclib"), "{e}");
-        assert_ne!(std::fs::read(dir.join("sheets").join(&name)).unwrap(), before, "the case under test: the sheet was written");
+        assert_eq!(std::fs::read(dir.join("sheets").join(&name)).unwrap(), before);
+        assert_eq!(std::fs::read_dir(dir.join("sheets")).unwrap().count(), 1, "nor is a temporary file left");
         assert_eq!(s.changed_on_disk(), Vec::<String>::new());
         s.run("project.save", json!({})).unwrap();
+        assert_ne!(std::fs::read(dir.join("sheets").join(&name)).unwrap(), before);
     }
     std::fs::remove_dir_all(&dir).ok();
 }

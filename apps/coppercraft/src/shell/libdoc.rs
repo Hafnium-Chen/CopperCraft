@@ -16,7 +16,7 @@ use coppercraft_model::geom::{Coord, Point, pt};
 use egui::{RichText, Ui, vec2};
 use solidcraft_theme::Tokens;
 use serde_json::json;
-use std::sync::Mutex;
+use std::cell::RefCell;
 
 /// What a save offers to bring up to date.
 #[derive(Clone)]
@@ -59,10 +59,13 @@ struct State {
     focus: bool,
 }
 
-static STATE: Mutex<Option<State>> = Mutex::new(None);
+thread_local! {
+    /// Per thread, as only the window's uses it, and tests that run side by side each have their own.
+    static STATE: RefCell<State> = RefCell::default();
+}
 
 fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    f(STATE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(State::default))
+    STATE.with_borrow_mut(f)
 }
 
 fn mm(c: Coord) -> String {

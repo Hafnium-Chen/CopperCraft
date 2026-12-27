@@ -183,7 +183,7 @@ impl<'a> Sheet<'a> {
         });
         let choices = frame::templates(self.project);
         let default_logo = frame::find(&choices, self.template()).or_else(|| frame::find(&choices, frame::DEFAULT)).is_some_and(|t| t.has_logo());
-        let own = !self.project.logo.is_empty();
+        let own = !self.project.logo.is_empty() || self.project.logo_missing;
         rows::row(ui, "Logo", "", |ui| {
             ui.vertical(|ui| {
                 if rows::button(ui, if own { "Replace image" } else { "Choose image" }, 14.0).on_hover_text("A PNG for the title block").clicked()
@@ -275,7 +275,7 @@ impl<'a> Sheet<'a> {
         ui.horizontal(|ui| {
             let size = egui::vec2((ui.available_width() - 62.0).max(40.0), 34.0);
             let focused = ui.memory(|m| m.has_focus(id.with("edit")));
-            ui.add_sized(size, rows::text_box(&mut name, "New parameter", focused, false).id(id.with("edit")).desired_width(size.x - 20.0));
+            ui.add_sized(size, rows::text_box(ui, &mut name, "New parameter", focused, false).id(id.with("edit")).desired_width(size.x - 20.0));
             if ui.add_enabled_ui(!name.trim().is_empty(), |ui| rows::button(ui, "Add", 14.0)).inner.clicked() {
                 self.set(run, "params", json!([{"name": name.trim(), "value": ""}]));
                 name.clear();

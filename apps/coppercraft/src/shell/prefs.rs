@@ -53,7 +53,7 @@ pub struct Prefs {
     pub output_dir: String,
     /// Board layer colours changed from the defaults, by layer name ("Top Layer"), as 0xRRGGBB.
     pub layer_colors: BTreeMap<String, u32>,
-    /// Cross Select Mode: parts selected in one editor are selected in the other when you switch.
+    /// Cross probing: parts selected in one editor are selected in the other, which shows them.
     pub cross_select: bool,
     /// A net highlighted with Ctrl+click lights up on the sheets and the board alike.
     pub cross_net: bool,
@@ -110,7 +110,7 @@ impl Default for Prefs {
             cross_net: true,
             key_feedback: true,
             pair_remember: true,
-            remove_loops: false,
+            remove_loops: true,
             auto_primary: 1,
             auto_secondary: 1,
             page: Default::default(),
@@ -390,8 +390,8 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         cross_net: flag("cross_highlight_nets", d.cross_net),
         key_feedback: flag("shortcut_feedback", d.key_feedback),
         pair_remember: flag("remember_pair_route_choice", d.pair_remember),
-        // Not the old key `remove_loops`: that saved `true` for everyone while it was the default.
-        remove_loops: flag("auto_remove_loops", d.remove_loops),
+        // Not the old keys `remove_loops` and `auto_remove_loops`: those saved the default of the time for everyone.
+        remove_loops: flag("new_route_replaces_old", d.remove_loops),
         auto_primary: v["auto_increment_primary"].as_i64().unwrap_or(d.auto_primary),
         auto_secondary: v["auto_increment_secondary"].as_i64().unwrap_or(d.auto_secondary),
         page: serde_json::from_value(v["page_setup"].clone()).unwrap_or_default(),
@@ -429,7 +429,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "output_dir": p.output_dir,
         "layer_colors": colors,
         "cross_select": p.cross_select,
-        "auto_remove_loops": p.remove_loops,
+        "new_route_replaces_old": p.remove_loops,
         "cross_highlight_nets": p.cross_net,
         "shortcut_feedback": p.key_feedback,
         "remember_pair_route_choice": p.pair_remember,
@@ -449,7 +449,7 @@ fn save_to(f: &std::path::Path, p: &Prefs) -> Result<(), String> {
 }
 
 /// Use `p` from now on and write it to app data.
-fn store(p: &Prefs) -> Result<(), String> {
+pub(super) fn store(p: &Prefs) -> Result<(), String> {
     #[cfg(test)]
     TEST_PREFS.with(|t| *t.borrow_mut() = Some(p.clone()));
     if let Ok(mut g) = PREFS.write() {
@@ -581,17 +581,6 @@ impl Shell {
     pub(super) fn prefs_show_page(&mut self, page: &str) {
         self.prefs_show();
         self.prefs_ui.page = Page::named(page);
-    }
-
-    /// Tools > Cross Select Mode: flip it and keep the choice.
-    pub(super) fn prefs_toggle_cross_select(&mut self) {
-        let mut p = get();
-        p.cross_select = !p.cross_select;
-        let on = p.cross_select;
-        if let Err(e) = store(&p) {
-            self.messages.push(e);
-        }
-        self.messages.push(format!("Cross Select Mode {}", if on { "on: selecting parts selects them in the other editor too" } else { "off" }));
     }
 
     /// True while the rebinding box waits for keys, so they do not also run commands.
@@ -802,7 +791,7 @@ impl Shell {
                 });
                 ui.add_space(12.0);
                 title(ui, "Interactive Routing", "What finishing a route does to the net's older tracks.");
-                ui.checkbox(&mut p.remove_loops, "Automatically Remove Loops").on_hover_text("Off by default. A new route between two places an older one already joined replaces it. Rings, meshes and stubs that hang off the net at one place stay, and a net that would lose a connection keeps all its routing. Off keeps both routes.");
+                ui.checkbox(&mut p.remove_loops, "Automatically Remove Loops").on_hover_text("On by default. A new route between two places an older one already joined replaces it. Branches, connections by way of another pad, rings, meshes, stubs and vias in a pour or plane of the net stay, and a net that would lose a connection keeps all its routing. Off keeps both routes.");
                 ui.add_space(12.0);
                 title(ui, "Differential Pairs", "Interactive Routing (P,T) started on a net of a pair offers Route as pair (P,I) or Single track.");
                 ui.checkbox(&mut p.pair_remember, "Remember the choice until CopperCraft closes");
@@ -811,8 +800,8 @@ impl Shell {
             Page::Keys => self.keys_page(ui, p),
             Page::Navigation => {
                 title(ui, "Cross Probing", "How the schematic and the board follow each other.");
-                ui.checkbox(&mut p.cross_select, "Cross Select Mode: select the same parts in the other editor");
-                ui.label(RichText::new("Select R1 on a sheet, switch to the board, and R1 is selected there too (and the other way). Tools > Cross Select Mode toggles it.").color(t.form_dim).small());
+                ui.checkbox(&mut p.cross_select, "Cross probe: a selected part is selected and shown in the other editor");
+                ui.label(RichText::new("Click R1 on a sheet and R1 is selected on the board too (and the other way). A board that is on screen, in its own window or tiled beside the sheet, moves so you see R1.").color(t.form_dim).small());
                 ui.add_space(8.0);
                 ui.checkbox(&mut p.cross_net, "Highlight nets in both editors");
                 ui.label(RichText::new("A net you Ctrl+click on a sheet lights up on the board, and a net Ctrl+clicked on the board lights up on the sheets.").color(t.form_dim).small());
@@ -1194,7 +1183,7 @@ mod tests {
             cross_select: false,
             cross_net: false,
             key_feedback: false,
-            remove_loops: true,
+            remove_loops: false,
             pair_remember: false,
             auto_primary: -2,
             auto_secondary: 5,
@@ -1228,10 +1217,10 @@ mod tests {
     }
 
     #[test]
-    fn loop_removal_is_off_until_turned_on() {
-        assert!(!Prefs::default().remove_loops);
-        assert!(!from_json(&json!({"remove_loops": true})).remove_loops, "saved while on was the default, not chosen");
-        assert!(from_json(&json!({"auto_remove_loops": true})).remove_loops, "turning it on is remembered");
+    fn loop_removal_is_on_until_turned_off() {
+        assert!(Prefs::default().remove_loops);
+        assert!(from_json(&json!({"auto_remove_loops": false})).remove_loops, "saved while off was the default, not chosen");
+        assert!(!from_json(&json!({"new_route_replaces_old": false})).remove_loops, "turning it off is remembered");
     }
 
     #[test]

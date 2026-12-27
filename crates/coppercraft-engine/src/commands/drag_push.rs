@@ -3,6 +3,7 @@
 //! refused naming what will not move, or which two pieces of the drag itself would clash.
 
 use super::board_mut;
+use super::drag_track::ARC_SLACK;
 use crate::{Error, Result, Session};
 use coppercraft_model::geom::Point;
 use coppercraft_model::{Id, pcb};
@@ -10,8 +11,9 @@ use std::collections::HashMap;
 
 /// Push other nets' copper clear of every track and via that changed since `before`; returns how
 /// many lines and vias moved. What is pushed goes ahead of the drag `d`, as in Altium. With `apart`
-/// tracks that stretched too close to another piece of the drag go round it, or it is refused.
-pub(super) fn push_changed(s: &mut Session, board: usize, was: &pcb::Board, d: Point, apart: bool) -> Result<usize> {
+/// tracks that stretched too close to another piece of the drag go round it, or it is refused. With
+/// `arcs` other copper is pushed clear of the arcs that moved as well.
+pub(super) fn push_changed(s: &mut Session, board: usize, was: &pcb::Board, d: Point, apart: bool, arcs: bool) -> Result<usize> {
     let before: HashMap<Id, &pcb::Kind> = was.items.iter().filter(|i| free(i)).map(|i| (i.id, &i.kind)).collect();
     let b = board_mut(s, board)?;
     let keep: Vec<coppercraft_route::Dragged> = b.items.iter().filter(|i| free(i) && before.get(&i.id) != Some(&&i.kind)).map(|i| (i.id, before.get(&i.id).and_then(|k| coppercraft_route::ends(k)))).collect();
@@ -22,21 +24,43 @@ pub(super) fn push_changed(s: &mut Session, board: usize, was: &pcb::Board, d: P
     let net_of: HashMap<Id, _> = b.items.iter().map(|i| (i.id, i.net)).collect();
     let apart = apart && keep.iter().any(|k| net_of[&k.0] != net_of[&keep[0].0]);
     let dragged = apart.then(|| b.clone());
-    let n = push(s, board, &keep, d, false)?;
+    let bent = if arcs { chords(was, board_mut(s, board)?) } else { [const { vec![] }; 3] };
+    let n = push(s, board, &keep, &bent, d, false)?;
     let Some(dragged) = dragged else { return Ok(n) };
     let Some(clash) = own_clash(was, board_mut(s, board)?, &before) else { return Ok(n) };
     // Two pieces of the drag are too close: once more, and what only stretched goes round the other.
     *board_mut(s, board)? = dragged;
-    match push(s, board, &keep, d, true) {
+    match push(s, board, &keep, &bent, d, true) {
         Ok(n) if own_clash(was, board_mut(s, board)?, &before).is_none() => Ok(n),
         _ => Err(Error::Refused(clash)),
     }
 }
 
-/// Push what is in the way of `keep`; `apart` as for [`coppercraft_route::push_aside`].
-fn push(s: &mut Session, board: usize, keep: &[coppercraft_route::Dragged], d: Point, apart: bool) -> Result<usize> {
+/// The arcs of `b` that are not where they were in `was`, as tracks along them with ids of their own.
+/// Going round many short lines is more than a push tries: then as fewer, wider ones.
+fn chords(was: &pcb::Board, b: &pcb::Board) -> [Vec<pcb::Item>; 3] {
+    let before: HashMap<Id, &pcb::Kind> = was.items.iter().map(|i| (i.id, &i.kind)).collect();
+    let bent: Vec<_> = b.items.iter().filter(|i| before.get(&i.id) != Some(&&i.kind)).filter_map(|i| if let pcb::Kind::Arc { layer, arc, width } = &i.kind { Some((i.net, *layer, arc, *width)) } else { None }).collect();
+    [1, 5, 15].map(|k| {
+        let slack = k * ARC_SLACK;
+        let lines = bent.iter().flat_map(|&(net, layer, arc, width)| arc.flatten(slack).windows(2).map(|w| (net, pcb::Kind::Track { layer, a: w[0], b: w[1], width: width + 2 * slack })).collect::<Vec<_>>());
+        lines.enumerate().map(|(k, (net, kind))| pcb::Item { id: Id(u64::MAX - k as u64), origin: None, net, kind }).collect()
+    })
+}
+
+/// Push what is in the way of `keep` and of the lines of the first of `bent` that finds room, which are not on the board; `apart` as for [`coppercraft_route::push_aside`].
+fn push(s: &mut Session, board: usize, keep: &[coppercraft_route::Dragged], bent: &[Vec<pcb::Item>; 3], d: Point, apart: bool) -> Result<usize> {
     let b = board_mut(s, board)?;
-    let moved = coppercraft_route::push_aside(b, keep, d, apart).map_err(|r| {
+    let aside = |bent: &[pcb::Item]| {
+        let all: Vec<_> = keep.iter().copied().chain(bent.iter().map(|i| (i.id, None))).collect();
+        let with = if bent.is_empty() { None } else { Some(pcb::Board { items: b.items.iter().cloned().chain(bent.iter().cloned().map(Into::into)).collect(), ..b.clone() }) };
+        coppercraft_route::push_aside(with.as_ref().unwrap_or(b), &all, d, apart)
+    };
+    let mut moved = aside(&bent[0]);
+    for wider in bent[1..].iter().filter(|w| !w.is_empty()) {
+        moved = moved.or_else(|why| aside(wider).map_err(|_| why));
+    }
+    let moved = moved.map_err(|r| {
         let what = r.map_or_else(|| "the board edge or a keepout".to_string(), |r| super::pcb_route::name_of(b, &r));
         Error::Refused(format!("{what} is in the way and cannot be pushed (pads, parts and the board edge never move): drag less far, or turn Push Obstacles off with Shift+R"))
     })?;

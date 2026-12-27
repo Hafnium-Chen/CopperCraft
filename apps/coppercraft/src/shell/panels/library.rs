@@ -1,7 +1,7 @@
 //! Placing a library part: its symbol and footprint previews, and the designator, value and unit it
 //! goes down with. The list it is chosen from is in [`super::components`].
 
-use super::super::{Shell, tools::Tool};
+use super::super::{Shell, panel_parts::CONTROL, prop_rows::entry, tools::Tool};
 use crate::view;
 use coppercraft_model::geom::{Placement, Point, Rect as GRect};
 use coppercraft_model::{pcb, sch};
@@ -198,6 +198,7 @@ impl Shell {
         ui.strong("Place Part");
         let units = self.session.library.get(&part).map(|l| l.unit_count()).unwrap_or(1);
         let unit = self.pn_place_unit(&part);
+        const FIELD: egui::Vec2 = egui::vec2(130.0, CONTROL);
         egui::Grid::new("place_props").num_columns(2).show(ui, |ui| {
             ui.label("Part");
             ui.label(&part);
@@ -208,13 +209,13 @@ impl Shell {
                 ui.end_row();
             }
             ui.label("Designator");
-            let r = ui.add(egui::TextEdit::singleline(&mut self.pn.place_des).desired_width(120.0).hint_text(prefix));
+            let r = entry(ui, FIELD, &mut self.pn.place_des, &prefix, false);
             if focus && self.opts.paused {
                 r.request_focus();
             }
             ui.end_row();
             ui.label("Value");
-            ui.add(egui::TextEdit::singleline(&mut self.pn.place_value.1).desired_width(120.0).hint_text(if is_passive { "10k, 100n, 4.7u" } else { "" }));
+            entry(ui, FIELD, &mut self.pn.place_value.1, if is_passive { "10k, 100n, 4.7u" } else { "" }, false);
             ui.end_row();
             ui.label("Rotation");
             ui.label(format!("{rotation:.0} (Space)"));

@@ -1008,3 +1008,38 @@ fn what_a_keepout_keeps_out_stays_with_it() {
         assert_eq!(lines.iter().filter(|l| !l["keepout_kinds"].is_null()).map(|l| l["keepout_kinds"]["id"].clone()).collect::<Vec<_>>(), [kept]);
     }
 }
+
+/// What a save or an export that was stopped left behind is not recorded, and a user's file of
+/// nearly such a name is.
+#[test]
+fn a_commit_leaves_what_a_stopped_save_left() {
+    let d = scratch("leftovers");
+    let mut r = init(&d).unwrap();
+    let hash = "0a".repeat(32);
+    let ours = [
+        ".p.ccprj.old4711", ".Main.ccsch.old4711-2", ".Main.ccsch.tmp4711", ".Board.v2.ccpcb.tmp1", ".p.cceco.old9", ".p.cclib.tmp77", ".p.cclib.tmpaZ09bC",
+        ".logo.png.tmp5", &format!("images/.{hash}.png.old5"), &format!("models/.{hash}.step.tmp5"), "out/.Main.SchDoc.tmp", "out/.p.PrjPcb.tmp",
+    ];
+    let users = [
+        "p.ccprj", "Main.ccsch.old4711", ".Main.ccsch", ".Main.ccsch.old", ".Main.ccsch.older", ".Main.ccsch.old4711.bak", ".Main.ccsch.old-2", ".Main.ccsch.old4711-", ".notes.old2", ".notes.txt.tmp3",
+        ".photo.png.old5", ".box.step.tmp5", ".ccsch.old5", ".old5", ".tmp", ".tmpconfig", ".notes.tmp", ".Main.ccsch.tmp", "Main.SchDoc.tmp", ".Main.ccsch.old4711/kept.txt",
+    ];
+    for f in ours.iter().chain(&users) {
+        write(&d, f, "one\n");
+    }
+    let mut want = users.to_vec();
+    want.sort();
+    let mut seen: Vec<String> = status(&r).into_iter().map(|c| c.0).filter(|f| !f.starts_with(".git")).collect();
+    seen.sort();
+    assert_eq!(seen, want);
+    r.commit_including("first", &["out"]).unwrap();
+    let mut held: Vec<String> = git_cli(&d, &["ls-files"]).lines().map(String::from).filter(|f| !f.starts_with(".git")).collect();
+    held.sort();
+    assert_eq!(held, want);
+    assert!(ours.iter().all(|f| d.join(f).is_file()), "they stay on disk");
+    // One that was committed before this stays recorded, and is not taken for a deleted file.
+    git_cli(&d, &["add", "-f", ours[0]]);
+    git_cli(&d, &["commit", "-qm", "by git"]);
+    assert_eq!(status(&open(&d).unwrap()), []);
+    let _ = std::fs::remove_dir_all(&d);
+}

@@ -46,7 +46,10 @@ fn autosave_is_offered_back_after_a_crash() {
     assert!(again.run("project.open", json!({"path": file})).unwrap()["recovery"].is_null());
     assert!(again.run("project.recover", json!({})).unwrap_err().to_string().contains("no autosave"));
 
-    // Discard throws it away.
+    // What is in the files already is not lost work; anything else is, and discard throws it away.
+    crash(&s);
+    assert!(autosave::pending(&s, Some(&file)).is_none());
+    s.run("pcb.place.via", json!({"board": 0, "at": [0, 5_000_000], "diameter": 600_000, "hole": 300_000})).unwrap();
     crash(&s);
     std::thread::sleep(std::time::Duration::from_millis(10));
     assert!(autosave::pending(&s, Some(&file)).is_some());
@@ -60,6 +63,20 @@ fn scratch(name: &str) -> std::path::PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// Another window saves the project with one text more.
+fn save_elsewhere(file: &std::path::Path, text: &str) {
+    let mut s = coppercraft_engine::session();
+    s.run("project.open", json!({"path": file})).unwrap();
+    s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": text})).unwrap();
+    s.run("project.save", json!({})).unwrap();
+}
+
+/// Save what was recovered over what the files got since: refused until that is asked for.
+fn save_over(s: &mut coppercraft_engine::Session) -> Value {
+    assert!(s.run("project.save", json!({})).unwrap_err().to_string().contains("replaces Main.ccsch"));
+    s.run("project.save", json!({"overwrite": true})).unwrap()
 }
 
 /// The session's program crashes, after an autosave.
@@ -188,6 +205,8 @@ fn a_neighbouring_file_does_not_hide_a_recovery() {
     assert!(!older());
     let sheet = file.with_file_name("Main.ccsch");
     std::fs::write(&sheet, std::fs::read(&sheet).unwrap()).unwrap();
+    assert!(!older(), "it holds what it did");
+    save_elsewhere(&file, "Theirs");
     assert!(older());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -261,8 +280,7 @@ fn recovering_parts_does_not_bring_back_an_older_project() {
     s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Old"})).unwrap();
     crash(&s);
     std::thread::sleep(std::time::Duration::from_millis(20));
-    let sheet = file.with_file_name("Main.ccsch");
-    std::fs::write(&sheet, std::fs::read(&sheet).unwrap()).unwrap();
+    save_elsewhere(&file, "Theirs");
     let mut again = coppercraft_engine::session();
     let opened = again.run("project.open", json!({"path": file})).unwrap();
     assert_eq!(opened["recovery"]["parts"], json!(["LOCAL-R"]), "{opened}");
@@ -278,7 +296,7 @@ fn recovering_parts_does_not_bring_back_an_older_project() {
     // Discarding the parts does not throw the project away unasked either.
     crash(&s);
     std::thread::sleep(std::time::Duration::from_millis(20));
-    std::fs::write(&sheet, std::fs::read(&sheet).unwrap()).unwrap();
+    save_elsewhere(&file, "Theirs too");
     let mut third = coppercraft_engine::session();
     third.run("project.open", json!({"path": file})).unwrap();
     let discarded = third.run("project.recover", json!({"discard": true})).unwrap();
@@ -326,7 +344,7 @@ fn a_save_keeps_an_autosave_still_waiting() {
 
     // Recovered, it is this session's own work: saving that leaves nothing behind.
     again.run("part.save", json!({"part": "LOCAL-R"})).unwrap();
-    assert!(again.run("project.save", json!({})).unwrap().get("recovery").is_none());
+    assert!(save_over(&mut again).get("recovery").is_none());
     assert!(autosave::pending(&again, Some(&file)).is_none() && again.run("project.recover", json!({})).is_err());
 
     // Discarded, it is not kept either, nor is what the session autosaves itself after that.
@@ -544,6 +562,12 @@ fn two_windows_on_a_project_each_keep_their_autosave() {
 /// files; work that is in the files already is not.
 #[test]
 fn work_older_than_another_windows_save_is_offered_as_such() {
+    older_work_is_offered(true);
+    older_work_is_offered(false);
+}
+
+/// `fresh`: window A has read what was saved last when it crashes.
+fn older_work_is_offered(fresh: bool) {
     let dir = scratch("older-than-files");
     let (mut a, file) = saved_project(&dir);
     let open = || {
@@ -572,8 +596,8 @@ fn work_older_than_another_windows_save_is_offered_as_such() {
     assert_eq!(c.project.sheets, a.project.sheets, "the files stay as A saved them until C asks");
     c.run("project.recover", json!({})).unwrap();
     assert_eq!(c.project.sheets, b.project.sheets);
-    c.run("project.save", json!({})).unwrap();
-    assert!(open().1.is_null(), "a normal save leaves nothing to offer");
+    save_over(&mut c);
+    assert!(open().1.is_null(), "the save leaves nothing to offer");
 
     // Newer work is offered first, whichever window it is from, and the older after it.
     edit(&mut a, "A again");
@@ -582,10 +606,13 @@ fn work_older_than_another_windows_save_is_offered_as_such() {
     crash(&b);
     edit(&mut c, "C");
     c.run("project.save", json!({})).unwrap();
+    if fresh {
+        a.run("project.open", json!({"path": file})).unwrap();
+    }
     edit(&mut a, "A last");
     crash(&a);
     let (mut d, recovery) = open();
-    assert!(recovery.is_object() && recovery.get("older_than_files").is_none(), "{recovery}");
+    assert!(recovery.is_object() && recovery.get("older_than_files").is_none() == fresh, "{recovery}");
     let next = d.run("project.recover", json!({})).unwrap();
     assert_eq!(d.project.sheets, a.project.sheets);
     assert_eq!(next["recovery"]["older_than_files"], json!(true), "{next}");

@@ -15,10 +15,17 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 
 /// The selected texts: their sheet and their `D:U1` / `C:U1#2` names. Selecting an object forgets them.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(in crate::shell) struct Picked {
     sheet: usize,
     labels: Vec<String>,
+}
+
+impl Picked {
+    /// The sheet, and the names of the texts.
+    pub(in crate::shell) fn parts(&self) -> (usize, &[String]) {
+        (self.sheet, &self.labels)
+    }
 }
 
 struct Shown {

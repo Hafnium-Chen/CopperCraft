@@ -348,10 +348,7 @@ Tools
     Convert Part To Normal                      sch.tools.convert.convert_part_to_normal
     Convert Part To Instance                    sch.tools.convert.convert_part_to_instance
     Convert Parts to Sheet Symbol               sch.tools.convert.convert_parts_to_sheet_symbol
-  Cross Probe                                   sch.tools.cross_probe
   Select PCB Components                         sch.tools.select_pcb_components
-  Cross Select Mode                             sch.tools.cross_select_mode
-  Cross Probe To PCB                            sch.tools.cross_probe_to_pcb
   Compare Components                            sch.tools.compare_components
   Net Identifier Scope                          sch.tools.net_identifier_scope
   Net Color Override                            sch.tools.net_color_override

@@ -97,6 +97,39 @@ fn usb_hub_pairs_route_in_any_given_order() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// J1_CC2 routed again another way: the old tracks go, all the rest of the board stays, and one undo
+/// step brings them back (#1103).
+#[test]
+fn routing_cc2_again_leaves_no_old_track() {
+    let mut steps: Vec<Value> = serde_json::from_str(include_str!("../../../examples/usb-hub/design.json")).unwrap();
+    let root = std::env::temp_dir().join(format!("coppercraft-engine-hub-cc2-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    for c in steps.iter_mut().filter(|c| c["command"] == "project.save") {
+        c["params"]["path"] = json!(root.join("usb-hub.ccprj"));
+    }
+    steps.truncate(steps.iter().rposition(|c| c["command"] == "project.save").unwrap());
+    let mut s = coppercraft_engine::session();
+    s.run_script(&Value::Array(steps)).unwrap();
+    let was = s.project.clone();
+    let cc2 = |s: &coppercraft_engine::Session| {
+        let b = &s.project.boards[0];
+        let net = b.net("J1_CC2");
+        b.items.iter().filter(|i| net.is_some() && i.net == net).map(|i| json!(i.id.0)).collect::<Vec<_>>()
+    };
+    let old = cc2(&s);
+    assert!(!old.is_empty());
+    let r = s.run("pcb.route", json!({"from": "J1.B5", "to": "R3.2", "through": [["44.6mm", "47mm"]]})).unwrap();
+    assert_eq!(r["replaced"], json!(old), "{r}");
+    assert_eq!(json!(cc2(&s)), r["ids"], "only the new route is left");
+    let left = |p: &coppercraft_model::Project| p.boards[0].items.iter().filter(|i| i.net != p.boards[0].net("J1_CC2")).filter(|i| !matches!(i.kind, coppercraft_model::pcb::Kind::Pour(_))).cloned().collect::<Vec<_>>();
+    assert!(left(&s.project) == left(&was));
+    let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+    assert!(drc["violations"].as_array().unwrap().iter().all(|v| v["kind"] != "unrouted"), "{drc:#}");
+    s.run("edit.undo", json!({})).unwrap();
+    assert!(s.project == was);
+    std::fs::remove_dir_all(&root).ok();
+}
+
 fn walk(d: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut v = vec![];
     for e in std::fs::read_dir(d).into_iter().flatten().flatten() {

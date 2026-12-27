@@ -169,10 +169,11 @@ impl Gpu {
         }
     }
 
-    /// Draws the board from `cam` into a `w` by `h` texture and returns it for egui.
-    pub(super) fn draw(&mut self, b3: &Board3d, cam: &Camera, w: u32, h: u32, wait: bool) -> egui::TextureId {
+    /// Draws the board, and its parts with `bodies`, from `cam` into a texture of `size` and
+    /// returns it for egui.
+    pub(super) fn draw(&mut self, b3: &Board3d, cam: &Camera, size: [u32; 2], bodies: bool, wait: bool) -> egui::TextureId {
         let (device, queue) = (&self.rs.device, &self.rs.queue);
-        let size = [w.max(1), h.max(1)];
+        let size = size.map(|side| side.max(1));
         if self.target.as_ref().is_none_or(|t| t.size != size) {
             let tex = |samples, format, usage| {
                 device
@@ -210,7 +211,7 @@ impl Gpu {
         queue.write_buffer(&self.uniform, 0, &uniforms(b3, cam, aspect));
         // Only the copies in view are drawn.
         let (vp, _) = coppercraft_3d::gpu_view(b3, cam, aspect);
-        let (data, draws) = self.mesh.in_view(&vp, (self.instances.size() / INSTANCE) as usize);
+        let (data, draws) = self.mesh.in_view(&vp, (self.instances.size() / INSTANCE) as usize, bodies);
         if !data.is_empty() {
             queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&data));
         }
@@ -294,13 +295,13 @@ struct Group {
 impl Meshes {
     /// The copies in view from `vp` (column-major view-projection), grouped by mesh, and the
     /// draws that show them: each span of each mesh with the range of its copies. At most `room`
-    /// copies, as many as the instance buffer holds.
-    fn in_view(&self, vp: &[[f32; 4]; 4], room: usize) -> (Vec<f32>, Vec<(&Span, Range<u32>)>) {
+    /// copies, as many as the instance buffer holds, and those of parts only with `bodies`.
+    fn in_view(&self, vp: &[[f32; 4]; 4], room: usize, bodies: bool) -> (Vec<f32>, Vec<(&Span, Range<u32>)>) {
         let (mut data, mut draws) = (vec![], vec![]);
         for g in &self.groups {
             let first = (data.len() / 16) as u32;
             for (inst, b) in &g.copies {
-                if data.len() / 16 < room && !off_screen(vp, b) {
+                if data.len() / 16 < room && (bodies || inst[15] == 0.0) && !off_screen(vp, b) {
                     data.extend_from_slice(inst);
                 }
             }
@@ -513,6 +514,11 @@ mod tests {
         assert_eq!(ids, [1.0, 2.0, 3.0, 4.0, 5.0]);
         assert_eq!(p.groups[0].copies[3].0[9], 30.0);
         assert_eq!(p.groups[1].copies[0].0[15], 0.0);
+        // 3D Bodies off draws the board alone, from the same buffers.
+        let mesh = Meshes { groups: p.groups, ..Default::default() };
+        let all = [[0.001, 0.0, 0.0, 0.0], [0.0, 0.001, 0.0, 0.0], [0.0, 0.0, 0.001, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let drawn = |bodies| mesh.in_view(&all, 100, bodies).0.chunks(16).map(|i| i[15]).collect::<Vec<_>>();
+        assert_eq!((drawn(true).len(), drawn(false)), (6, vec![0.0]));
         // What is on the GPU is what `Limits.bytes` counts: each distinct mesh once.
         assert_eq!(p.bytes as usize, gpu_bytes(&shared) + gpu_bytes(&own));
         let vertices: usize = p.chunks.iter().map(|(v, _)| v.len() / 6).sum();

@@ -326,6 +326,7 @@ mod tests {
     fn draw(shell: &mut Shell, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         shell.cross_frame();
+        shell.cross_follow(&ctx);
         shell.jobs_frame(&ctx);
         shell.windows_frame(&ctx);
         shell.handle_keys(&ctx);
@@ -487,6 +488,168 @@ mod tests {
                 assert_eq!((doc.centre, doc.zoom, doc.fit.is_none()), (pos2(500.0, 400.0), 3.0, true), "tiled {tiled}");
             }
         }
+    }
+
+    /// Put the view of document `i` far from everything.
+    fn lose(rig: &mut Rig, i: usize) {
+        let doc = &mut rig.shell.docs[i];
+        (doc.centre, doc.zoom, doc.fit) = (pos2(-90_000.0, -90_000.0), 0.2, None);
+        (0..2).for_each(|_| rig.main(vec![]));
+    }
+
+    fn view_of(rig: &Rig, i: usize) -> (Pos2, f32) {
+        (rig.shell.docs[i].centre, rig.shell.docs[i].zoom)
+    }
+
+    /// Whether the middle of the view of document `i` is at `at`, give or take the panels.
+    fn looks_at(rig: &Rig, i: usize, at: Point) -> bool {
+        let doc = &rig.shell.docs[i];
+        let (canvas, free) = doc.drawn.expect("drawn");
+        let mil = |c: i64| c as f32 / crate::view::NM_PER_MIL;
+        free.contains(doc.to_screen(canvas, pos2(mil(at.x), mil(at.y))))
+    }
+
+    fn cross_probing(on: bool) {
+        let mut p = super::super::prefs::get();
+        p.cross_select = on;
+        super::super::prefs::store(&p).unwrap();
+    }
+
+    #[test]
+    fn the_other_window_moves_to_the_part_and_not_back() {
+        let mut rig = Rig::apart("follow");
+        let (_, sheet_at) = rig.sheet_part("R1");
+        let (_, board_at) = rig.board_part("R1").unwrap();
+        let board = rig.board;
+        lose(&mut rig, board);
+        let sheet_was = view_of(&rig, rig.sheet);
+        rig.click(false, sheet_at, Modifiers::NONE);
+        rig.main(vec![]);
+        assert!(looks_at(&rig, rig.board, board_at), "{:?}", view_of(&rig, rig.board));
+        assert_eq!(view_of(&rig, rig.sheet), sheet_was, "the view clicked in stays");
+        // Turning to the board's window and picking the same part there moves nothing.
+        let board_was = view_of(&rig, rig.board);
+        rig.shell.work_in(&rig.ctx, rig.board);
+        (0..3).for_each(|_| rig.main(vec![]));
+        assert_eq!((view_of(&rig, rig.board), view_of(&rig, rig.sheet)), (board_was, sheet_was));
+    }
+
+    #[test]
+    fn a_part_in_plain_view_moves_nothing() {
+        let mut rig = Rig::apart("still");
+        let (_, sheet_at) = rig.sheet_part("R1");
+        let (_, board_at) = rig.board_part("R1").unwrap();
+        let doc = &mut rig.shell.docs[rig.board];
+        let mil = |c: i64| c as f32 / crate::view::NM_PER_MIL;
+        (doc.centre, doc.zoom, doc.fit) = (pos2(mil(board_at.x), mil(board_at.y)), 3.0, None);
+        rig.main(vec![]);
+        let was = view_of(&rig, rig.board);
+        rig.click(false, sheet_at, Modifiers::NONE);
+        rig.main(vec![]);
+        assert_eq!(view_of(&rig, rig.board), was);
+    }
+
+    #[test]
+    fn nothing_moves_during_a_drag_or_with_cross_probing_off() {
+        let mut rig = Rig::apart("hold");
+        let (r1, _) = rig.sheet_part("R1");
+        let board = rig.board;
+        lose(&mut rig, board);
+        let was = view_of(&rig, rig.board);
+        rig.shell.drag = Some(pt(0, 0));
+        rig.shell.session.run("edit.select", json!({"items": [Sel::Sheet { sheet: 0, id: r1 }]})).unwrap();
+        (0..3).for_each(|_| rig.main(vec![]));
+        assert_eq!(view_of(&rig, rig.board), was, "a drag is under way");
+        rig.shell.drag = None;
+        (0..3).for_each(|_| rig.main(vec![]));
+        assert_ne!(view_of(&rig, rig.board), was, "let go, it moves");
+
+        cross_probing(false);
+        lose(&mut rig, board);
+        let was = view_of(&rig, rig.board);
+        let (c1, _) = rig.sheet_part("C1");
+        rig.shell.session.run("edit.select", json!({"items": [Sel::Sheet { sheet: 0, id: c1 }]})).unwrap();
+        (0..3).for_each(|_| rig.main(vec![]));
+        assert_eq!(view_of(&rig, rig.board), was, "cross probing is off");
+        cross_probing(true);
+    }
+
+    #[test]
+    fn a_double_click_centres_the_part_even_in_plain_view() {
+        let mut rig = Rig::apart("double");
+        let (_, sheet_at) = rig.sheet_part("R1");
+        let (_, board_at) = rig.board_part("R1").unwrap();
+        let mil = |c: i64| c as f32 / crate::view::NM_PER_MIL;
+        let doc = &mut rig.shell.docs[rig.board];
+        (doc.centre, doc.zoom, doc.fit) = (pos2(mil(board_at.x) + 20.0, mil(board_at.y)), 3.0, None);
+        // Past the time a press would count as more of the clicks before.
+        (0..30).for_each(|_| rig.main(vec![]));
+        let was = view_of(&rig, rig.board);
+        rig.click(false, sheet_at, Modifiers::NONE);
+        rig.main(vec![]);
+        assert_eq!(view_of(&rig, rig.board), was, "one click leaves a part that is in view");
+        rig.click(false, sheet_at, Modifiers::NONE);
+        (0..2).for_each(|_| rig.main(vec![]));
+        assert_ne!(view_of(&rig, rig.board), was);
+        assert!(looks_at(&rig, rig.board, board_at), "{:?}", view_of(&rig, rig.board));
+        assert_eq!(rig.shell.active, rig.sheet, "and opens nothing");
+    }
+
+    #[test]
+    fn the_button_opens_the_other_document_at_the_part_in_its_own_window_or_tab() {
+        // Cross probing off: the button is asked for.
+        cross_probing(false);
+        for apart in [false, true] {
+            let mut rig = if apart { Rig::apart("button-apart") } else { Rig::new("button") };
+            let ((sheet_r1, _), (board_r1, at)) = (rig.sheet_part("R1"), rig.board_part("R1").unwrap());
+            if apart {
+                let board = rig.board;
+                lose(&mut rig, board);
+            }
+            rig.shell.session.run("edit.select", json!({"items": [Sel::Sheet { sheet: 0, id: sheet_r1 }]})).unwrap();
+            (0..2).for_each(|_| rig.main(vec![]));
+            rig.shell.show_parts(&[Sel::Board { board: 0, id: board_r1 }]);
+            (0..4).for_each(|_| rig.main(vec![]));
+            assert_eq!(rig.shell.active, rig.board);
+            assert_eq!(rig.shell.is_out(rig.board), apart, "the window that has it");
+            assert_eq!(rig.shell.session.selection, [Sel::Board { board: 0, id: board_r1 }]);
+            assert_eq!(rig.shell.marked_on(rig.board), [Sel::Board { board: 0, id: board_r1 }]);
+            assert!(looks_at(&rig, rig.board, at), "apart {apart}: {:?}", view_of(&rig, rig.board));
+        }
+        cross_probing(true);
+    }
+
+    #[test]
+    fn properties_of_a_part_offers_the_other_document() {
+        let mut rig = Rig::new("offer");
+        let shown = |rig: &mut Rig, sel: Sel| {
+            rig.shell.session.run("edit.select", json!({"items": [sel]})).unwrap();
+            let ctx = egui::Context::default();
+            let shell = &mut rig.shell;
+            crate::shell::bom_tests::painted(&ctx, egui::vec2(320.0, 1200.0), |ui| shell.show_other_button(ui)).into_iter().map(|t| t.0).collect::<Vec<_>>()
+        };
+        let ((sheet_r1, _), (board_r1, _)) = (rig.sheet_part("R1"), rig.board_part("R1").unwrap());
+        assert_eq!(shown(&mut rig, Sel::Sheet { sheet: 0, id: sheet_r1 }), ["Show on Board"]);
+        assert_eq!(shown(&mut rig, Sel::Board { board: 0, id: board_r1 }), ["Show on Schematic"]);
+    }
+
+    #[test]
+    fn a_piece_of_a_part_lights_the_whole_part_on_both_sides() {
+        let mut rig = Rig::apart("piece");
+        let ((sheet_r1, _), (board_r1, _)) = (rig.sheet_part("R1"), rig.board_part("R1").unwrap());
+        let (sheet, board) = (Sel::Sheet { sheet: 0, id: sheet_r1 }, Sel::Board { board: 0, id: board_r1 });
+        // The designator on the sheet.
+        rig.shell.pick_texts(vec!["D:R1".into()]);
+        (0..2).for_each(|_| rig.main(vec![]));
+        assert_eq!(rig.shell.marked_on(rig.sheet), [sheet]);
+        assert_eq!(rig.shell.marked_on(rig.board), [board]);
+        // A pad or a text of the footprint on the board.
+        let item = rig.shell.session.project.boards[0].components.iter().find(|c| c.id.0 == board_r1).unwrap().footprint.items.iter().find(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pad(_))).unwrap().id.0;
+        rig.shell.work_in(&rig.ctx, rig.board);
+        rig.shell.session.run("edit.select", json!({"items": [Sel::Part { board: 0, id: board_r1, item }]})).unwrap();
+        (0..2).for_each(|_| rig.main(vec![]));
+        assert!(rig.shell.marked_on(rig.board).contains(&board), "{:?}", rig.shell.marked_on(rig.board));
+        assert_eq!(rig.shell.marked_on(rig.sheet), [sheet]);
     }
 
     #[test]
@@ -774,5 +937,39 @@ mod tests {
         out.textures_delta.clear();
         let own = rig.shell.window_of(rig.board);
         assert!(own != ViewportId::ROOT && out.viewport_output[&own].commands.contains(&ViewportCommand::Focus));
+    }
+
+    /// #1121: going to 3D and back leaves the panels as they were, with View Configuration in
+    /// front, docked or floating, and with the board in a window of its own.
+    #[test]
+    fn three_d_and_back_keeps_the_panels() {
+        for (float, apart) in [(false, false), (true, false), (false, true)] {
+            let mut rig = if apart { Rig::apart("vc") } else { Rig::new("vc") };
+            rig.shell.work_in(&rig.ctx, rig.board);
+            rig.shell.show_panel("view.panel.view_configuration");
+            let settle = |rig: &mut Rig| for _ in 0..25 {
+                rig.shell.auto_panels();
+                rig.main(vec![]);
+                rig.shell.v3_poll();
+            };
+            settle(&mut rig);
+            if float {
+                rig.shell.docking.as_mut().unwrap().float_for_test("view.panel.view_configuration");
+                settle(&mut rig);
+            }
+            let was = rig.shell.panel_state();
+            assert!(was.1.iter().any(|p| p == "view.panel.view_configuration"), "in front: {:?}", was.1);
+            for (key, in_3d) in [(Key::Num3, true), (Key::Num2, false), (Key::Num3, true), (Key::Num2, false)] {
+                // Pressed and let go: a key still down counts as repeating.
+                for pressed in [true, false] {
+                    let event = vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }];
+                    if apart { rig.other(event) } else { rig.main(event) }
+                }
+                settle(&mut rig);
+                assert_eq!(rig.shell.v3_shows(rig.board), in_3d, "float {float} apart {apart}");
+                assert_eq!(rig.shell.panel_state(), was, "float {float} apart {apart}: {}", key.name());
+            }
+            rig.shell.v3_reset();
+        }
     }
 }

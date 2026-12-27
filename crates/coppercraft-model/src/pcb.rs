@@ -713,6 +713,13 @@ pub struct PourSettings {
     pub vias: Option<PourConnect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_width: Option<Coord>,
+    /// Pieces of copper smaller than this are left out, joined to the net or not (nm²; Altium's
+    /// Remove Islands Less Than). Not on an internal plane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_island: Option<i64>,
+    /// `remove_islands` holds without a net too, where all copper is dead: such a pour stays empty.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remove_dead: bool,
 }
 
 impl PourSettings {
@@ -884,6 +891,28 @@ impl Component {
     /// Its schematic part's Type, when that is not Standard.
     pub fn kind(&self) -> Option<crate::sch::PartType> {
         crate::param(&self.params, COMPONENT_KIND).and_then(crate::sch::PartType::named)
+    }
+}
+
+impl Board {
+    /// An empty board as pcb.board.add makes it: two layers and the starter rules.
+    pub fn new(id: Id, name: &str) -> Board {
+        let copper = |i: u8, name: &str| StackLayer { layer: Some(Layer::Copper(i)), name: name.into(), kind: StackKind::Signal, thickness: 35_000, material: "Copper".into(), dielectric_constant: None, ply: None, altium: None };
+        let core = StackLayer { layer: None, name: "Core".into(), kind: StackKind::Dielectric, thickness: 1_510_000, material: "FR-4".into(), dielectric_constant: Some(4.5), ply: None, altium: None };
+        Board { id, name: name.into(), file: format!("{name}.PcbDoc"), stack: LayerStack { layers: vec![copper(0, "Top Layer"), core, copper(1, "Bottom Layer")] }, rules: crate::rules::RuleSet::starter().rules, ..Default::default() }
+    }
+
+    /// The board with none of its parts and copper, not even for a moment: a copy of a big one takes long.
+    pub fn bare(&self) -> Board {
+        Board {
+            components: vec![], items: vec![], shelved: vec![], id: self.id, name: self.name.clone(), file: self.file.clone(), stack: self.stack.clone(),
+            stackup: self.stackup.clone(), layer_pairs: self.layer_pairs.clone(), outline: self.outline.clone(), cutouts: self.cutouts.clone(), nets: self.nets.clone(),
+            classes: self.classes.clone(), component_classes: self.component_classes.clone(), pairs: self.pairs.clone(), pair_classes: self.pair_classes.clone(),
+            pad_classes: self.pad_classes.clone(), polygon_classes: self.polygon_classes.clone(), schematic_constraints: self.schematic_constraints.clone(),
+            options: self.options.clone(), rules: self.rules.clone(), fab: self.fab.clone(), arrays: self.arrays.clone(), copied: self.copied.clone(),
+            unions: self.unions.clone(), stripped: self.stripped.clone(), keepout_kinds: self.keepout_kinds.clone(), tables: self.tables.clone(),
+            impedance: self.impedance.clone(), imported: self.imported, not_held: self.not_held.clone(),
+        }
     }
 }
 
