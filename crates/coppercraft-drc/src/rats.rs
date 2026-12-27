@@ -135,41 +135,24 @@ fn closest(a: &[Point], b: &[Point]) -> Option<(i128, Point, Point)> {
 
 /// Joins the islands of one net into a spanning tree of rats, shortest first.
 pub(crate) fn join(net: NetId, islands: &[(usize, Vec<Point>)], out: &mut Vec<Rat>) {
-    // Prim's algorithm over islands; the cost of joining two is their closest pad pair.
-    let n = islands.len();
-    let Some(first) = islands.first() else { return };
-    let mut joined = vec![false; n];
-    joined[0] = true;
-    let mut best: Vec<Option<(i128, Point, Point)>> = vec![None; n];
-    let consider = |to: usize, from: &[Point], best: &mut Vec<Option<(i128, Point, Point)>>| {
-        if let Some((d, pa, pb)) = closest(from, &islands[to].1)
-            && best[to].is_none_or(|(bd, ..)| d < bd)
-        {
-            best[to] = Some((d, pa, pb));
-        }
-    };
-    for b in 1..n {
-        consider(b, &first.1, &mut best);
-    }
-    for _ in 1..n {
-        let mut pick: Option<(usize, i128, Point, Point)> = None;
-        for b in 0..n {
-            if joined[b] {
-                continue;
-            }
-            let Some((d, pa, pb)) = best[b] else { continue };
-            if pick.is_none_or(|(pd, ..)| d < pd) {
-                pick = Some((b, d, pa, pb));
+    // Prim's algorithm over islands; the cost of joining two is their closest pad pair. Each
+    // island left keeps its nearest joined one. Of equal distances the first island counts.
+    let mut left: Vec<usize> = (1..islands.len()).collect();
+    let mut nearest: Vec<Option<(i128, usize, Point, Point)>> = vec![None; islands.len()];
+    let mut from = 0;
+    while !left.is_empty() {
+        for &to in &left {
+            if let Some((d, a, b)) = closest(&islands[from].1, &islands[to].1)
+                && nearest[to].is_none_or(|(nd, n, ..)| (d, from) < (nd, n))
+            {
+                nearest[to] = Some((d, from, a, b));
             }
         }
-        let Some((b, _, pa, pb)) = pick else { break };
-        joined[b] = true;
-        out.push(Rat { net, a: pa, b: pb });
-        for other in 0..n {
-            if !joined[other] {
-                consider(other, &islands[b].1, &mut best);
-            }
-        }
+        let next = left.iter().filter_map(|&to| nearest[to].map(|n| (n, to))).min_by_key(|((d, n, ..), to)| (*d, *n, *to));
+        let Some(((_, _, a, b), to)) = next else { break };
+        out.push(Rat { net, a, b });
+        left.retain(|&l| l != to);
+        from = to;
     }
 }
 

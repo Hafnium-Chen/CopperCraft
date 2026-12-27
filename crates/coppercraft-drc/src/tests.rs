@@ -304,18 +304,13 @@ fn join_matches_trying_every_pair() {
             out.push(Rat { net, a: pa, b: pb });
         }
     };
-    let total = |out: &[Rat]| -> i128 {
-        out.iter().map(|r| {
-            let (dx, dy) = ((r.a.x - r.b.x) as i128, (r.a.y - r.b.y) as i128);
-            dx * dx + dy * dy
-        }).sum()
-    };
     let mut seed = 0x9e37_79b9_7f4a_7c15u64;
     let mut next = || {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-        ((seed >> 40) % 20_001) as Coord - 10_000
+        ((seed >> 40) % 9) as Coord
     };
-    for k in 0..6u32 {
+    // On a grid this coarse many distances are equal.
+    for k in 0..40u32 {
         let net = NetId(k);
         let islands: Vec<(usize, Vec<Point>)> = (0..(2 + k as usize))
             .map(|i| (i, (0..(1 + (i + k as usize) % 4)).map(|_| pt(next(), next())).collect()))
@@ -323,8 +318,8 @@ fn join_matches_trying_every_pair() {
         let (mut want, mut got) = (vec![], vec![]);
         old(net, &islands, &mut want);
         rats::join(net, &islands, &mut got);
-        assert_eq!(got.len(), want.len(), "net {k}");
-        assert_eq!(total(&got), total(&want), "net {k}");
+        let ends = |rats: &[Rat]| rats.iter().map(|r| (r.a, r.b)).collect::<Vec<_>>();
+        assert_eq!(ends(&got), ends(&want), "net {k}");
     }
 }
 
