@@ -345,3 +345,40 @@ fn a_via_that_holds_a_later_pour_of_its_net_together_stays() {
         vias_stay(&mut s, 0, old);
     }
 }
+
+/// An out-of-date pour cannot stand in for the track it no longer really joins: Remove Loops keeps
+/// all of the net's tracks and says so.
+#[test]
+fn remove_loops_keeps_a_net_leaning_on_an_out_of_date_pour() {
+    let mut s = two_nets(&[[5.0, 10.0], [25.0, 10.0], [15.0, 9.0], [15.0, 5.0]], &[]);
+    let old = track(&mut s, 0, &[p(5.0, 10.0), p(25.0, 10.0)]);
+    track(&mut s, 0, &[p(25.0, 10.0), p(25.0, 5.0), p(15.0, 5.0)]);
+    pour(&mut s, "N", &corners([12.0, 4.0], [18.0, 11.0]));
+    assert_eq!(pieces(&s), 1);
+    s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["11mm", "7mm"], ["19mm", "7mm"]], "width": "0.25mm", "net": "G"})).unwrap();
+    assert!(!coppercraft_pour::stale(&s.project.boards[0]).is_empty());
+    let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
+    assert_eq!((&r["removed"], &r["kept_nets"]), (&json!([]), &json!(["N"])), "{r}");
+    assert!(old.iter().all(|id| has(&s, *id)));
+    assert_eq!(pieces(&s), 1);
+}
+
+/// A pour further than 1 mm from the route still follows a clearance rule that reaches the route:
+/// the route names it as repoured or out of date, but not a pour already stale for its own reason.
+#[test]
+fn a_route_names_a_pour_a_large_clearance_reaches() {
+    for refill in [true, false] {
+        let mut s = session();
+        let old = s.run("pcb.pour.add", json!({"net": "B", "layer": "top", "points": [["1mm", "1mm"], ["5mm", "1mm"], ["5mm", "4mm"], ["1mm", "4mm"]], "settings": {"remove_islands": false}})).unwrap()["id"].as_u64().unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["1mm", "2mm"], ["3mm", "2mm"]], "width": "0.25mm", "net": "A"})).unwrap();
+        let near = s.run("pcb.pour.add", json!({"net": "B", "layer": "top", "points": [["8mm", "11.5mm"], ["22mm", "11.5mm"], ["22mm", "16mm"], ["8mm", "16mm"]], "settings": {"remove_islands": false, "clearance": "2.5mm"}})).unwrap()["id"].as_u64().unwrap();
+        assert_eq!(coppercraft_pour::stale(&s.project.boards[0]).iter().map(|i| i.0).collect::<Vec<_>>(), vec![old]);
+        s.refill_pours = refill;
+        let r = s.run("pcb.route", json!({"from": "R1.1", "to": "R2.1"})).unwrap();
+        let (named, not) = if refill { ("repoured", "stale_pours") } else { ("stale_pours", "repoured") };
+        let said: Vec<u64> = serde_json::from_value(r[named].clone()).unwrap();
+        let other: Vec<u64> = serde_json::from_value(r[not].clone()).unwrap();
+        assert!(said.contains(&near), "refill {refill}: {r}");
+        assert!(!said.contains(&old) && !other.contains(&old), "refill {refill}: {r}");
+    }
+}
