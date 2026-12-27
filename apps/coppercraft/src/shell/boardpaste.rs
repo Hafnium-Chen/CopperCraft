@@ -121,9 +121,6 @@ impl Shell {
         if self.kind() != DocKind::Pcb {
             return false;
         }
-        if matches!(command, "edit.copy" | "edit.cut" | "edit.paste_special" | "edit.paste_array") {
-            self.align_reference_cancel();
-        }
         match command {
             "edit.copy" | "edit.cut" => match self.session.run("edit.copy", json!({})) {
                 Ok(v) => {
@@ -145,6 +142,9 @@ impl Shell {
 
     /// Start Align Horizontal or Vertical Centers: its next layout click picks the reference point.
     pub(super) fn align_reference_start(&mut self, kind: Ref) {
+        if self.session.selection.is_empty() {
+            return self.messages.push(format!("{}: select what to line up first", kind.title()));
+        }
         self.tool = Tool::Reference { kind };
         self.messages.push(format!("{}: click the reference point (Esc cancels)", kind.title()));
     }
@@ -157,8 +157,9 @@ impl Shell {
     }
 
     /// What an Align reference click lines up on: the object under the pointer, else its grid point.
+    /// Inside a pour, away from its edge, counts as nothing, as it does for a drag.
     fn align_reference_to(&self, raw: Point, tol: Coord) -> Value {
-        if let Some(sel) = self.picks_at(raw, tol).into_iter().next() {
+        if let Some(sel) = self.press_hit(raw, tol) {
             return json!(sel);
         }
         let p = super::board_props::snap().free(raw, super::board_props::step());
@@ -620,6 +621,8 @@ mod tests {
         // Starting another command cancels it too.
         s.dispatch("edit.align.align_vertical_centers");
         s.dispatch("view.toggle_units");
+        assert_eq!(s.tool, Tool::Reference { kind: Ref::AlignV }, "changing the view keeps it waiting");
+        s.dispatch("edit.properties");
         assert_eq!(s.tool, Tool::Select);
         assert_eq!(s.session.edits, edits);
         // Clicking the reference object lines the other up on its y and leaves it put; one undo.

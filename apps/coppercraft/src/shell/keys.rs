@@ -437,9 +437,6 @@ impl Shell {
 
     /// Clipboard and arrange commands that need the shell (the clipboard, the paste tool). False for others.
     pub(super) fn clip_command(&mut self, command: &str) -> bool {
-        if command != "app.cancel" {
-            self.align_reference_cancel();
-        }
         let align = |mode: &str| json!({"mode": mode});
         match command {
             "edit.copy" | "edit.cut" | "edit.rubber_stamp" => {
@@ -612,9 +609,6 @@ impl Shell {
 
     /// A command from the keymap (or a dev hook's key): the keys that act on the tool in hand.
     pub(super) fn key_command(&mut self, c: &str) {
-        if c != "app.cancel" {
-            self.align_reference_cancel();
-        }
         if c != "edit.properties" {
             self.keys.pcb_tab_selection = None;
         }

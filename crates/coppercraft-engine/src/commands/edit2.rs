@@ -381,6 +381,9 @@ cmd!(EDIT_ALIGN, "edit.align", "Align", "Line up `items` (or the selection). `mo
         let moving: Vec<Sel> = items.iter().copied().filter(|&sel| ref_sel.is_none_or(|r| !same_object(sel, r))).collect();
         super::drag::refuse_locked(s, &moving)?;
         let boxes: Vec<(Sel, Rect)> = moving.iter().filter_map(|&sel| extent(s, sel).map(|r| (sel, r))).collect();
+        if to.is_some() && boxes.is_empty() {
+            return Err(Error::Refused("only the reference object is selected; select what should line up with it".into()));
+        }
         if to.is_none() && boxes.len() < 2 {
             return Err(Error::Refused("align needs two or more objects; select more first".into()));
         }
@@ -715,6 +718,8 @@ mod tests {
         parts.run("edit.align", json!({"items": ids, "mode": "vcenter", "to": ids[0]})).unwrap();
         assert_eq!(super::extent(&parts, ids[0]).unwrap().centre(), r1);
         assert_eq!(super::extent(&parts, ids[1]).unwrap().centre().y, r1.y);
+        // The reference alone has nothing to line up with it.
+        assert!(s.run("edit.align", json!({"items": [c], "mode": "hcenter", "to": c})).unwrap_err().to_string().contains("only the reference"));
         // The other modes refuse `to` with a plain message.
         for mode in ["left", "right", "top", "bottom", "distribute_h", "distribute_v"] {
             let e = s.run("edit.align", json!({"items": [c, d], "mode": mode, "to": c})).unwrap_err().to_string();
