@@ -43,6 +43,8 @@ mod part_wizard;
 mod recovery;
 mod compare;
 mod export_anyway;
+#[allow(dead_code)] // connected in the next change
+mod export_window;
 mod file_menu;
 mod control;
 mod guide;
