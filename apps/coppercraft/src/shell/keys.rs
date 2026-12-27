@@ -437,6 +437,9 @@ impl Shell {
 
     /// Clipboard and arrange commands that need the shell (the clipboard, the paste tool). False for others.
     pub(super) fn clip_command(&mut self, command: &str) -> bool {
+        if command != "app.cancel" {
+            self.align_reference_cancel();
+        }
         let align = |mode: &str| json!({"mode": mode});
         match command {
             "edit.copy" | "edit.cut" | "edit.rubber_stamp" => {
@@ -573,6 +576,8 @@ impl Shell {
             "edit.align.align_right" => { self.engine_start("edit.align", align("right")); }
             "edit.align.align_top" => { self.engine_start("edit.align", align("top")); }
             "edit.align.align_bottom" => { self.engine_start("edit.align", align("bottom")); }
+            "edit.align.align_horizontal_centers" if self.kind() == DocKind::Pcb => self.align_reference_start(super::tools::Ref::AlignH),
+            "edit.align.align_vertical_centers" if self.kind() == DocKind::Pcb => self.align_reference_start(super::tools::Ref::AlignV),
             "edit.align.align_horizontal_centers" => { self.engine_start("edit.align", align("hcenter")); }
             "edit.align.align_vertical_centers" => { self.engine_start("edit.align", align("vcenter")); }
             "edit.align.distribute_horizontally" => { self.engine_start("edit.align", align("distribute_h")); }
@@ -607,6 +612,9 @@ impl Shell {
 
     /// A command from the keymap (or a dev hook's key): the keys that act on the tool in hand.
     pub(super) fn key_command(&mut self, c: &str) {
+        if c != "app.cancel" {
+            self.align_reference_cancel();
+        }
         if c != "edit.properties" {
             self.keys.pcb_tab_selection = None;
         }
