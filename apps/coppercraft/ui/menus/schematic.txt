@@ -371,6 +371,7 @@ Reports
   Bill of Materials                             reports.bill_of_materials
   Component Cross Reference                     reports.component_cross_reference
   Report Project Hierarchy                      reports.report_project_hierarchy
+  Measure Distance                              reports.measure_distance
   Report Single Pin Nets                        reports.report_single_pin_nets
   Simple BOM                                    reports.simple_bom
   Port Cross Reference
