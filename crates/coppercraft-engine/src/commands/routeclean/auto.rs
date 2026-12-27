@@ -9,7 +9,7 @@ use super::{Graph, Near, Node, Pads, Touching, find, graph, joins_of, links, loo
 use crate::commands::board_mut;
 use crate::{Result, Sel, Session};
 use coppercraft_drc::world::World;
-use coppercraft_model::geom::{Point, Polygon, Rect, distance_to_segment};
+use coppercraft_model::geom::{Arc, Coord, Point, Polygon, Rect, distance_to_segment};
 use coppercraft_model::{Id, Shared, copper, pcb};
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -17,8 +17,28 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 /// A split point this close to the line of the track it is on counts as on it.
 const ON_LINE: f64 = 1_000.0;
 
-/// What a track became: the pieces of it that are left, in order. None is all of it.
-pub(super) type Cuts = BTreeMap<Id, Vec<[Point; 2]>>;
+/// A piece of a track or arc left after a cut.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Cut {
+    Line([Point; 2]),
+    Arc(Arc),
+}
+
+impl Cut {
+    /// Add the next piece on to this one, if they are both straight and meet end to end.
+    fn extend(&mut self, next: Cut) -> bool {
+        match (self, next) {
+            (Cut::Line(last), Cut::Line([a, b])) if last[1] == a => {
+                last[1] = b;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// What a track or arc became: the pieces of it that are left, in order. None is all of it.
+pub(super) type Cuts = BTreeMap<Id, Vec<Cut>>;
 
 /// What a new route replaces.
 pub(super) struct Plan {
@@ -57,10 +77,12 @@ pub(in crate::commands) fn replaced(s: &mut Session, board: usize, new: &[Id]) -
     for i in &mut b.items {
         let Some(left) = cuts.get(&i.id) else { continue };
         let item = pcb::Item::clone(i);
-        for (k, at) in left.iter().enumerate() {
+        for (k, cut) in left.iter().enumerate() {
             let mut piece = item.clone();
-            if let pcb::Kind::Track { a, b, .. } = &mut piece.kind {
-                [*a, *b] = *at;
+            match (&mut piece.kind, cut) {
+                (pcb::Kind::Track { a, b, .. }, Cut::Line([x, y])) => (*a, *b) = (*x, *y),
+                (pcb::Kind::Arc { arc, .. }, Cut::Arc(part)) => *arc = *part,
+                _ => {}
             }
             if k == 0 {
                 *i = piece.into();
@@ -98,7 +120,9 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     let pads = Pads::of(&world);
     let mut g = graph(&work, net, &pads);
     let mids = part_way(&world, net, &mut g);
-    let joins = joins_of(&g, &mids);
+    let mut joins = joins_of(&g, &mids);
+    let short: Vec<bool> = g.runs.iter().map(|r| r.is_short()).collect();
+    drop_touches(&mut joins, &g.edges, &short, g.nodes.len());
     let is_new: Vec<bool> = g.edges.iter().map(|e| fresh.contains(&Id(e.0))).collect();
     if !closes(&g, &joins, &is_new) {
         return None;
@@ -121,19 +145,8 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     out.extend(g.edges.iter().zip(&gone).filter(|(e, x)| **x && !pieces.contains_key(&e.0)).map(|(e, _)| Id(e.0)));
     let without: HashSet<Id> = out.iter().copied().chain(g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| Id(e.0))).collect();
     let opens = opens(&whole, net, &without) || leans_on_unsure_pours(b, &work, &whole, net, &without, &fresh);
-    let mut cuts = Cuts::new();
-    let mut whole = BTreeSet::new();
-    for (e, x) in g.edges.iter().zip(&gone) {
-        let (Some(id), Some(at)) = (pieces.get(&e.0), e.2) else { continue };
-        let left = cuts.entry(*id).or_default();
-        match left.last_mut() {
-            _ if *x => { whole.insert(*id); }
-            Some(last) if last[1] == at[0] => last[1] = at[1],
-            _ => left.push(at),
-        }
-    }
-    out.extend(cuts.iter().filter(|c| c.1.is_empty()).map(|c| *c.0));
-    cuts.retain(|id, left| whole.contains(id) && !left.is_empty());
+    let (cuts, empty) = cut_left(&g.edges, &gone, &pieces);
+    out.extend(empty);
     Some(Plan { gone: (out, cuts), opens })
 }
 
@@ -221,10 +234,81 @@ fn only_near(b: &mut pcb::Board, net: pcb::NetId) {
     b.rules.clear();
 }
 
+/// The pieces of the split tracks and arcs that stay, and the originals whose pieces all go.
+pub(super) fn cut_left(edges: &[(u64, [usize; 2], Option<[Point; 2]>)], gone: &[bool], pieces: &BTreeMap<u64, (Id, Cut)>) -> (Cuts, BTreeSet<Id>) {
+    let mut cuts = Cuts::new();
+    let mut whole = BTreeSet::new();
+    for (e, x) in edges.iter().zip(gone) {
+        let Some((id, cut)) = pieces.get(&e.0) else { continue };
+        if *x {
+            whole.insert(*id);
+        } else {
+            let left = cuts.entry(*id).or_default();
+            if !left.last_mut().is_some_and(|last| last.extend(*cut)) {
+                left.push(*cut);
+            }
+        }
+    }
+    let empty = cuts.iter().filter(|c| c.1.is_empty()).map(|c| *c.0).collect();
+    cuts.retain(|id, left| whole.contains(id) && !left.is_empty());
+    (cuts, empty)
+}
+
+/// Drop joins that copper touching makes on an edge at a node its own ends already reach by short pieces.
+pub(super) fn drop_touches(joins: &mut [Vec<usize>], edges: &[(u64, [usize; 2], Option<[Point; 2]>)], short: &[bool], nodes: usize) {
+    let mut parent: Vec<usize> = (0..nodes).collect();
+    for (e, (_, own, _)) in edges.iter().enumerate().filter(|(e, _)| short[*e]) {
+        let (a, b) = (find(&mut parent, own[0]), find(&mut parent, own[1]));
+        parent[a] = b;
+    }
+    for (j, (_, own, _)) in joins.iter_mut().zip(edges) {
+        let (a, b) = (find(&mut parent, own[0]), find(&mut parent, own[1]));
+        j.retain(|&m| own.contains(&m) || {
+            let r = find(&mut parent, m);
+            r != a && r != b
+        });
+    }
+}
+
+/// How far along an arc a point within a micron of it lies, from 0 at its start to 1 at its end.
+pub(super) fn on_arc(arc: Arc, p: Point) -> Option<f64> {
+    let (dx, dy) = ((p.x - arc.centre.x) as f64, (p.y - arc.centre.y) as f64);
+    if (dx == 0.0 && dy == 0.0) || arc.sweep == 0.0 {
+        return None;
+    }
+    if (dx.hypot(dy) - arc.radius as f64).abs() > ON_LINE {
+        return None;
+    }
+    let angle = dy.atan2(dx).to_degrees();
+    let along = if arc.sweep > 0.0 { (angle - arc.start).rem_euclid(360.0) } else { (arc.start - angle).rem_euclid(360.0) };
+    let u = along / arc.sweep.abs();
+    (u > 0.0 && u < 1.0).then_some(u)
+}
+
+/// Where a straight track crosses an arc inside both.
+pub(super) fn hits_arc(a: Point, b: Point, arc: Arc) -> Vec<Point> {
+    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let (fx, fy) = ((a.x - arc.centre.x) as f64, (a.y - arc.centre.y) as f64);
+    let (qa, qb) = (dx * dx + dy * dy, 2.0 * (fx * dx + fy * dy));
+    let qc = fx * fx + fy * fy - (arc.radius as f64) * (arc.radius as f64);
+    if qa == 0.0 {
+        return vec![];
+    }
+    let disc = qb * qb - 4.0 * qa * qc;
+    if disc <= 0.0 {
+        return vec![];
+    }
+    let root = disc.sqrt();
+    [-qb - root, -qb + root].into_iter().filter_map(|k| {
+        let t = k / (2.0 * qa);
+        (t > 0.0 && t < 1.0).then(|| Point { x: a.x + (dx * t).round() as Coord, y: a.y + (dy * t).round() as Coord })
+    }).collect()
+}
+
 /// Split the older tracks of `net` where another track, a via or a pad of it joins them part-way,
 /// so that a route that leaves one there replaces only the rest of it. Returns the track each
 /// piece came from by the piece's own id.
-fn split(b: &mut pcb::Board, net: pcb::NetId, fresh: &BTreeSet<Id>) -> BTreeMap<u64, Id> {
+fn split(b: &mut pcb::Board, net: pcb::NetId, fresh: &BTreeSet<Id>) -> BTreeMap<u64, (Id, Cut)> {
     let mut stops: Vec<(Option<pcb::Layer>, Point)> = crate::commands::selmore::pieces(b, 0).into_iter().filter_map(|(p, _)| Some((p.layer.filter(|l| *l != pcb::Layer::MultiLayer), p.pad?.centre()))).collect();
     let mut lines = vec![];
     for i in b.items.iter().filter(|i| i.net == Some(net)) {
@@ -245,35 +329,66 @@ fn split(b: &mut pcb::Board, net: pcb::NetId, fresh: &BTreeSet<Id>) -> BTreeMap<
     let mut id = u64::MAX;
     let mut out = Vec::with_capacity(b.items.len());
     for i in std::mem::take(&mut b.items) {
-        let pcb::Kind::Track { layer, a, b, .. } = i.kind else {
-            out.push(i);
-            continue;
-        };
         if i.net != Some(net) || fresh.contains(&i.id) {
             out.push(i);
             continue;
         }
-        let area = Rect::new(a, b).inflate(2 * ON_LINE as i64);
-        let crossed = near_lines.touching(area).into_iter().map(|l| &lines[l]).filter(|l| l.0 == layer).filter_map(|l| super::crossing(a, b, l.1, l.2));
-        let on = |p: &Point| !super::near(*p, a) && !super::near(*p, b) && distance_to_segment(*p, a, b) <= ON_LINE;
-        let mut at: Vec<Point> = near_stops.touching(area).into_iter().map(|s| stops[s]).filter(|(l, _)| l.is_none_or(|l| l == layer)).map(|s| s.1).chain(crossed).filter(on).collect();
-        at.sort_by(|p, q| a.distance(*p).total_cmp(&a.distance(*q)));
-        at.dedup_by(|p, q| super::near(*p, *q));
-        if at.is_empty() {
-            out.push(i);
+        if let pcb::Kind::Track { layer, a, b, .. } = i.kind {
+            let area = Rect::new(a, b).inflate(2 * ON_LINE as i64);
+            let crossed = near_lines.touching(area).into_iter().map(|l| &lines[l]).filter(|l| l.0 == layer).filter_map(|l| super::crossing(a, b, l.1, l.2));
+            let on = |p: &Point| !super::near(*p, a) && !super::near(*p, b) && distance_to_segment(*p, a, b) <= ON_LINE;
+            let mut at: Vec<Point> = near_stops.touching(area).into_iter().map(|s| stops[s]).filter(|(l, _)| l.is_none_or(|l| l == layer)).map(|s| s.1).chain(crossed).filter(on).collect();
+            at.sort_by(|p, q| a.distance(*p).total_cmp(&a.distance(*q)));
+            at.dedup_by(|p, q| super::near(*p, *q));
+            if at.is_empty() {
+                out.push(i);
+                continue;
+            }
+            let ends: Vec<Point> = std::iter::once(a).chain(at).chain([b]).collect();
+            for w in ends.windows(2) {
+                let mut piece = pcb::Item::clone(&i);
+                piece.id = Id(id);
+                from.insert(id, (i.id, Cut::Line([w[0], w[1]])));
+                id -= 1;
+                if let pcb::Kind::Track { a, b, .. } = &mut piece.kind {
+                    (*a, *b) = (w[0], w[1]);
+                }
+                out.push(piece.into());
+            }
             continue;
         }
-        let ends: Vec<Point> = std::iter::once(a).chain(at).chain([b]).collect();
-        for w in ends.windows(2) {
-            let mut piece = pcb::Item::clone(&i);
-            piece.id = Id(id);
-            from.insert(id, i.id);
-            id -= 1;
-            if let pcb::Kind::Track { a, b, .. } = &mut piece.kind {
-                (*a, *b) = (w[0], w[1]);
+        if let pcb::Kind::Arc { layer, arc, .. } = i.kind {
+            let mut points: Vec<Point> = near_stops.touching(arc.bbox().inflate(ON_LINE as i64 + 1)).into_iter().map(|s| stops[s]).filter(|(l, _)| l.is_none_or(|l| l == layer)).map(|s| s.1).collect();
+            points.extend(near_lines.touching(arc.bbox().inflate(1)).into_iter().map(|l| &lines[l]).filter(|l| l.0 == layer).flat_map(|l| hits_arc(l.1, l.2, arc)));
+            let mut at: Vec<(f64, Point)> = points.into_iter().filter_map(|p| {
+                if super::near(p, arc.start_point()) || super::near(p, arc.end_point()) {
+                    return None;
+                }
+                on_arc(arc, p).map(|u| (u, Point::polar(arc.centre, arc.radius, arc.start + arc.sweep * u)))
+            }).collect();
+            at.sort_by(|a, b| a.0.total_cmp(&b.0));
+            at.dedup_by(|a, b| super::near(a.1, b.1));
+            if at.is_empty() {
+                out.push(i);
+                continue;
             }
-            out.push(piece.into());
+            let mut start_angle = arc.start;
+            for u in at.iter().map(|x| x.0).chain(std::iter::once(1.0)) {
+                let next_angle = if u == 1.0 { arc.end_angle() } else { arc.start + arc.sweep * u };
+                let part = Arc { centre: arc.centre, radius: arc.radius, start: start_angle, sweep: next_angle - start_angle };
+                let mut piece = pcb::Item::clone(&i);
+                piece.id = Id(id);
+                from.insert(id, (i.id, Cut::Arc(part)));
+                id -= 1;
+                if let pcb::Kind::Arc { arc, .. } = &mut piece.kind {
+                    *arc = part;
+                }
+                out.push(piece.into());
+                start_angle = part.end_angle();
+            }
+            continue;
         }
+        out.push(i);
     }
     b.items = out;
     from
