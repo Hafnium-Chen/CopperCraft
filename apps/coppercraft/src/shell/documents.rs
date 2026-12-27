@@ -134,6 +134,19 @@ impl Shell {
         }
     }
 
+    /// After a command that said `v`: work it got back from an autosave is shown. A saved project
+    /// opens with its tabs closed, maybe behind Home, and recovering it changes neither.
+    pub(super) fn show_recovered(&mut self, v: &serde_json::Value) {
+        let Some(from) = v["recovered"].as_str() else { return };
+        let p = &self.session.project;
+        let shown = p.sheets.iter().map(|s| s.id.0).chain(p.boards.iter().map(|b| b.id.0)).any(|id| !self.pn.closed.contains(&id));
+        // Only parts came back when it is no project: theirs are the tabs to show.
+        if !shown && from.ends_with(".ccprj") {
+            self.pn_open_first();
+        }
+        self.home.active &= self.pn_none_open();
+    }
+
     /// Open a .ccprj (or a lone .ccsch or .ccpcb), or run a .json command script into a new project.
     pub(super) fn open(&mut self, path: &std::path::Path) {
         if gerber_doc::is_fab(path) {

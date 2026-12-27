@@ -17,7 +17,7 @@ pub use words::{hovered_label, label_box, tailed_box, text_mark};
 #[cfg(test)]
 use sheet_draw::{laid_out, symbol_stroke_joins, text_frame, underline};
 use sheet_draw::{align, anchor, component, hsv, junction_colours, name_in, shape, sheet_items, text};
-pub use sheet_draw::{label_mark, label_marks, load_pictures, net_label, power_port, sheet_cached};
+pub use sheet_draw::{label_mark, label_marks, load_pictures, net_label, port, power_port, sheet_cached};
 pub(crate) use sheet_draw::text_in;
 use layers::{bottom_side, outer_copper, paint_order};
 pub use layers::{board_layers, board_side, default_layer_color, layer_color, layer_name, placed_kind, seen_kind};
