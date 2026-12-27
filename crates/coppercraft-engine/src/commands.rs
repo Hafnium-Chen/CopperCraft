@@ -343,12 +343,15 @@ cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the cur
         Ok(if closed.is_empty() { json!({}) } else { json!({"parts_closed": closed}) })
     });
 
-cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave with work the project's files lack is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. With `older_than_files` in it, the files were saved by another window or git since that work was begun from them, and may have work it lacks. `warnings` names what could not be read, such as the missing file of a 3D model, whose parts then have a plain body, or of a logo or picture, which is then left out of the drawing. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave with work the project's files lack is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. With `older_than_files` in it, the files were saved by another window or git since that work was begun from them, and may have work it lacks. `warnings` names what could not be read, such as the missing file of a 3D model, whose parts then have a plain body, or of a logo or picture, which is then left out of the drawing. If a save that stopped halfway left the `.ccprj` as a hidden copy (like `.X.ccprj.old123`), opening refuses and names it; add `\"restore\": true` to put the newest copy back, which never replaces a file that is already there. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { path: std::path::PathBuf }
+        struct A { path: std::path::PathBuf, #[serde(default, alias = "restore_old")] restore: bool }
         let a: A = params("project.open", v)?;
+        if a.restore {
+            coppercraft_model::file::restore_old(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
+        }
         let mut p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
         let unmatched = coppercraft_connect::variants::load(&mut p);
         let recovery = crate::autosave::on_open(s, &a.path);

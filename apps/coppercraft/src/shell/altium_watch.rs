@@ -8,7 +8,7 @@ use super::{Shell, msgs, recovery};
 use coppercraft_engine::altium_exports::exports;
 use coppercraft_engine::commands::altium_reload::{OVER_ORIGINALS, altium_now, keep_copy};
 use coppercraft_model::AltiumLink;
-use egui::{Context, Label, RichText, Sense, Ui, vec2};
+use egui::{Align, Context, Frame, Label, Layout, Margin, RichText, Sense, Stroke, Ui, vec2};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -114,6 +114,11 @@ fn file_name(f: &str) -> String {
     f.rsplit('/').next().unwrap_or(f).to_string()
 }
 
+fn capital(text: &str) -> String {
+    let mut c = text.chars();
+    c.next().map_or_else(String::new, |first| first.to_uppercase().chain(c).collect())
+}
+
 /// The message in words.
 #[derive(Debug, PartialEq)]
 struct Words {
@@ -179,7 +184,67 @@ fn row(ui: &mut Ui, name: &str, text: &str) {
         ui.add(Label::new(RichText::new(name).color(t.text_dim)).selectable(false));
         let used = ui.cursor().min.x - left;
         ui.allocate_exact_size(vec2((150.0 - used).max(0.0), 1.0), Sense::hover());
-        ui.vertical(|ui| ui.add(Label::new(text).wrap()));
+        ui.vertical(|ui| ui.add(Label::new(capital(text)).wrap()));
+    });
+}
+
+fn cell(ui: &mut Ui, width: f32, words: RichText, cut: bool) {
+    ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(width);
+        let label = Label::new(words);
+        ui.add(if cut { label.truncate() } else { label.wrap() });
+    });
+}
+
+fn moved_table(ui: &mut Ui, rows: &[(String, String, String)]) {
+    let t = solidcraft_theme::Tokens::get();
+    Frame::NONE.stroke(Stroke::new(1.0, t.control_border)).corner_radius(6).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let gap = 12.0;
+        let room = (ui.available_width() - 24.0).max(0.0);
+        let first = room * 0.45;
+        let rest = ((room - first - 2.0 * gap) / 2.0).max(0.0);
+        let pad = Margin::symmetric(12, 6);
+        Frame::NONE.inner_margin(pad).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (name, width) in [("Object", first), ("Here", rest), ("In Altium", rest)] {
+                    cell(ui, width, RichText::new(name).color(t.text_dim), false);
+                }
+            });
+        });
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().rect_filled(line, 0.0, t.dialog_rule);
+        for (i, (object, here, there)) in rows.iter().take(MOVED).enumerate() {
+            let fill = if i % 2 == 1 { t.panel_header } else { egui::Color32::TRANSPARENT };
+            Frame::NONE.fill(fill).inner_margin(pad).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    cell(ui, first, RichText::new(object), true);
+                    cell(ui, rest, RichText::new(here), false);
+                    cell(ui, rest, RichText::new(there), false);
+                });
+            });
+        }
+    });
+}
+
+fn answer_height(ui: &Ui, width: f32, title: &str, text: &str) -> f32 {
+    let t = solidcraft_theme::Tokens::get();
+    let height = |words: RichText| egui::WidgetText::from(words).into_galley(ui, Some(egui::TextWrapMode::Wrap), width, egui::TextStyle::Body).size().y;
+    height(RichText::new(title).strong()) + ui.spacing().item_spacing.y + height(RichText::new(text).color(t.text_dim))
+}
+
+fn answer_box(ui: &mut Ui, title: &str, text: &str, height: f32) {
+    let t = solidcraft_theme::Tokens::get();
+    Frame::NONE.stroke(Stroke::new(1.0, t.control_border)).corner_radius(6).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.set_min_height(height);
+        ui.add(Label::new(RichText::new(title).strong()).wrap());
+        ui.add(Label::new(RichText::new(text).color(t.text_dim)).wrap());
     });
 }
 
@@ -306,7 +371,7 @@ impl Shell {
 
     fn altium_missing(&mut self, ctx: &Context) {
         let why = self.altium.ask.as_ref().and_then(|v| v["why"].as_str()).unwrap_or_default();
-        let text = why.chars().take(1).flat_map(char::to_uppercase).chain(why.chars().skip(1)).collect::<String>() + ".";
+        let text = capital(why) + ".";
         let mut find = false;
         let shown = Popup { id: "altium_missing", title: "The Altium files were not found", subtitle: "", size: Size::Note { width: 820, foot: FOOT_MISSING } }.show_modal(ctx, |ui, part| match part {
             Part::Body => drop(ui.add(Label::new(&text).wrap())),
@@ -404,28 +469,36 @@ impl Shell {
         } else {
             format!("These {} objects were made here and are in a different place in Altium's files.", rows.len())
         };
+        let taken = if rows.len() == 1 {
+            "Altium's place is taken. The object is there once."
+        } else {
+            "Altium's place is taken. Each object is there once."
+        };
+        let both = "Both are kept: the one made here and the one in Altium's files.";
         let (mut act, mut close) = (None, false);
-        let shown = Popup { id: "altium_moved", title: "Load Changes From Altium", subtitle: "Keeping the changes made here", size: Size::Note { width: 820, foot: foot(OVER_ORIGINALS) } }.show_modal(ctx, |ui, part| match part {
+        let shown = Popup { id: "altium_moved", title: "Load Changes From Altium", subtitle: "Keeping the changes made here", size: Size::Note { width: 820, foot: "" } }.show_modal(ctx, |ui, part| match part {
             Part::Body => {
-                ui.add(Label::new("Was your last export copied over the Altium files before they were changed there?").wrap());
-                ui.add_space(6.0);
-                ui.add(Label::new(&body).wrap());
-                ui.add_space(6.0);
-                egui::Grid::new("altium_moved_rows").num_columns(3).striped(true).spacing(vec2(16.0, 4.0)).show(ui, |ui| {
-                    ui.strong("Object");
-                    ui.strong("Here");
-                    ui.strong("In Altium");
-                    ui.end_row();
-                    for (object, here, there) in rows.iter().take(MOVED) {
-                        ui.label(object);
-                        ui.label(here);
-                        ui.label(there);
-                        ui.end_row();
+                let t = solidcraft_theme::Tokens::get();
+                Frame::NONE.fill(t.file_surface.lerp_to_gamma(t.warning, 0.18)).corner_radius(7).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(Label::new(RichText::new("Was your last export copied over the Altium files before they were changed there?").strong()).wrap());
+                    ui.add(Label::new(RichText::new(&body).color(t.text_dim)).wrap());
+                });
+                ui.add_space(12.0);
+                moved_table(ui, &rows);
+                if rows.len() > MOVED {
+                    ui.add(Label::new(format!("and {} more", rows.len() - MOVED)));
+                }
+                ui.add_space(12.0);
+                let width = ((ui.available_width() - 12.0) / 2.0).max(0.0);
+                let inner = (width - 30.0).max(0.0);
+                let height = answer_height(ui, inner, "Yes, I copied it over", taken).max(answer_height(ui, inner, "No, I did not", both));
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    for (title, text) in [("Yes, I copied it over", taken), ("No, I did not", both)] {
+                        ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| answer_box(ui, title, text, height));
                     }
                 });
-                if rows.len() > MOVED {
-                    ui.label(format!("and {} more", rows.len() - MOVED));
-                }
             }
             Part::Buttons => {
                 if main_button(ui, "Yes, They Moved", true).clicked() {

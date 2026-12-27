@@ -21,6 +21,43 @@ const BOARD_GRID: Coord = 250_000;
 /// How near (in screen pixels) the cursor must be to pick an object or snap to a pad.
 pub(super) const PICK_PX: f32 = 8.0;
 
+/// What a board click for a reference point is for: Copy, Cut, or Align on an axis (shell/boardpaste.rs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ref {
+    Copy,
+    Cut,
+    AlignH,
+    AlignV,
+}
+
+impl Ref {
+    /// The `edit.align` mode this reference point runs, if it is Align's.
+    pub fn align_mode(self) -> Option<&'static str> {
+        match self {
+            Ref::AlignH => Some("hcenter"),
+            Ref::AlignV => Some("vcenter"),
+            _ => None,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Ref::Copy => "Copy",
+            Ref::Cut => "Cut",
+            Ref::AlignH => "Align Horizontal Centers",
+            Ref::AlignV => "Align Vertical Centers",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Ref::Copy | Ref::Cut => "Copy Reference",
+            Ref::AlignH => "Align Horizontal Centers: click the reference point",
+            Ref::AlignV => "Align Vertical Centers: click the reference point",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tool {
     Select,
@@ -49,8 +86,8 @@ pub enum Tool {
     Arrange { corner: Option<Point> },
     /// Fill, Solid Region, cutouts and keepouts (shell/areas.rs): the corners so far.
     Area { kind: super::areas::Area, points: Vec<Point> },
-    /// Board Copy or Cut waiting for its reference point (shell/boardpaste.rs).
-    Reference { cut: bool },
+    /// Board Copy, Cut or Align waiting for its reference point (shell/boardpaste.rs).
+    Reference { kind: Ref },
     /// Board Paste Array: the circle's centre once clicked (circular arrays).
     Array { clip: Value, center: Option<Point> },
     /// Via stitching's area: the first corner once clicked (shell/stitching.rs).
@@ -225,7 +262,7 @@ impl Tool {
             Tool::Arrange { .. } => "Arrange Within Rectangle",
             Tool::Area { kind, .. } => kind.name(),
             Tool::Edit(e) => e.name(),
-            Tool::Reference { .. } => "Copy Reference",
+            Tool::Reference { kind } => kind.name(),
             Tool::Array { .. } => "Paste Array",
             Tool::StitchArea { .. } => "Stitching Area",
             Tool::PadArray => "Pad Array",
@@ -425,7 +462,7 @@ impl Shell {
             || self.pair_tool_click(at, click, tol)
             || self.tune_click(at, click, tol)
             || self.area_tool_click(at, click)
-            || self.bpaste_click(at, click)
+            || self.bpaste_click(raw, at, click, tol)
             || self.stitch_click(at, click)
             || self.pad_array_click(at, click)
             || self.dim_click(at, click)

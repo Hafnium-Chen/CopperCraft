@@ -720,7 +720,7 @@ cmd!(RETRACE, "pcb.route.retrace_selected", "Retrace Selected", "Give the select
         Ok(json!({"changed": new.len(), "tracks": seen}))
     });
 
-cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's routing makes a loop (two routes between the same points, usually after rerouting a connection), keep the newest route and delete the older tracks that close the loop, with what is left hanging of them (vias stay). Only a second way between two pads of the net goes: a guard ring, mesh or stub that hangs off the net at one place, an island, and a second way to a via or pour alone stay as they are. A ring or mesh joined at two or more places between pads is such a loop and may lose tracks, so run it per `net` to leave such a net out. A track that a branch, pad or via joins part-way, and that is still needed to reach it, is kept whole, even where part of it now hangs; so is one that alone reaches a pour, a filled area or another track it touches. Every net, or only `net`. Returns the `removed` ids. A net where a pad, a via or other copper that stays would be cut off keeps all its tracks and is named in `kept_nets`. A net with fewer than two pads (a mesh, a guard ring, stitching) is left as it is, and `message` says how many were.", edits: true,
+cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's routing makes a loop (two routes between the same points, usually after rerouting a connection), keep the newest route and delete the older tracks that close the loop, with what is left hanging of them (vias stay). Only a second way between two pads of the net goes: a guard ring, mesh or stub that hangs off the net at one place, an island, and a second way to a via or pour alone stay as they are. A ring or mesh joined at two or more places between pads is such a loop and may lose tracks, so run it per `net` to leave such a net out. A track that a branch, pad or via joins part-way, and that is still needed to reach it, is kept whole, even where part of it now hangs; so is one that alone reaches a pour, a filled area or another track it touches. Every net, or only `net`. Returns the `removed` ids. A net where a pad, a via or other copper that stays would be cut off keeps all its tracks and is named in `kept_nets`; so does a net that would be left leaning on an out-of-date pour or one that could fill differently once the tracks are gone. A net with fewer than two pads (a mesh, a guard ring, stitching) is left as it is, and `message` says how many were. It never repours: `stale_pours` lists the pours it leaves out of date.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         let a: A = params("pcb.route.remove_loops", v)?;
@@ -732,16 +732,21 @@ cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's rout
         let (nets, left): (Vec<_>, Vec<_>) = nets_of(b, &a.net)?.into_iter().partition(|n| joined.contains(n));
         for net in nets {
             let gone = loops(b, &world, &pads, net);
-            if opens(&world, net, &gone.iter().map(|id| Id(*id)).collect()) {
+            let ids: HashSet<Id> = gone.iter().map(|id| Id(*id)).collect();
+            let board: &pcb::Board = b;
+            let unsure = !ids.is_empty() && auto::leans_on_unsure_pours(board, board, &world, net, &ids, &BTreeSet::new());
+            if opens(&world, net, &ids) || unsure {
                 kept.push(b.net_name(net).unwrap_or_default().to_string());
             } else {
                 removed.extend(gone);
             }
         }
         let gone: HashSet<u64> = removed.iter().copied().collect();
+        let was = b.clone();
         b.items.retain(|i| !gone.contains(&i.id.0));
+        let stale: Vec<u64> = if removed.is_empty() { vec![] } else { coppercraft_pour::stale_since(b, &was).iter().map(|i| i.0).collect() };
         s.selection.retain(|x| !matches!(x, Sel::Board { board, id } if *board == a.board && gone.contains(id)));
-        let mut out = json!({"removed": removed, "kept_nets": kept});
+        let mut out = json!({"removed": removed, "kept_nets": kept, "stale_pours": stale});
         if !left.is_empty() {
             let open = if kept.is_empty() { String::new() } else { format!(" Kept all tracks of {}, which would have lost a connection.", nets_word(kept.len())) };
             out["message"] = json!(format!("Removed {} tracks and arcs.{open} Left {} with fewer than two pads as they were, such as a mesh or a guard ring.", removed.len(), nets_word(left.len())));
@@ -925,6 +930,22 @@ mod tests {
     }
 
     #[test]
+    fn remove_loops_names_the_pours_it_leaves_out_of_date() {
+        let mut s = board();
+        pad(&mut s, "TP1", "5mm", "5mm");
+        pad(&mut s, "TP2", "25mm", "5mm");
+        let old = line(&mut s, json!([["5mm", "5mm"], ["5mm", "15mm"], ["25mm", "15mm"], ["25mm", "5mm"]]), "N");
+        line(&mut s, json!([["5mm", "5mm"], ["25mm", "5mm"]]), "N");
+        let pour = s.run("pcb.pour.add", json!({"net": "N", "layer": "top", "points": [["4mm", "4mm"], ["7mm", "4mm"], ["7mm", "10mm"], ["4mm", "10mm"]], "settings": {"connect": "direct"}})).unwrap()["id"].as_u64().unwrap();
+        assert!(coppercraft_pour::stale(&s.project.boards[0]).is_empty());
+        s.refill_pours = true;
+        let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
+        assert_eq!(r["removed"], json!(old), "{r}");
+        assert_eq!(r["stale_pours"], json!([pour]), "{r}");
+        assert!(coppercraft_pour::stale(&s.project.boards[0]).iter().any(|i| i.0 == pour));
+    }
+
+    #[test]
     fn remove_loops_tells_pads_face_to_face_apart() {
         let mut s = board();
         for (name, layer) in [("TOP", 0), ("BOT", 1)] {
@@ -989,7 +1010,7 @@ mod tests {
         line(&mut s, json!([["10.6mm", "9.4mm"], ["12mm", "9.4mm"], ["25mm", "10.6mm"]]), "N");
         assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new());
         let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
-        assert_eq!(r, json!({"removed": [], "kept_nets": []}));
+        assert_eq!(r, json!({"removed": [], "kept_nets": [], "stale_pours": []}));
         assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new());
     }
 
@@ -1014,7 +1035,7 @@ mod tests {
         s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["15mm", "15mm"], ["25mm", "5mm"]], "width": "0.25mm", "net": "N"})).unwrap();
         assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new());
         let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
-        assert_eq!(r, json!({"removed": [], "kept_nets": ["N"]}));
+        assert_eq!(r, json!({"removed": [], "kept_nets": ["N"], "stale_pours": []}));
         assert_eq!(tracks(&s), 3);
         assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new());
     }
