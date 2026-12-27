@@ -29,13 +29,14 @@ Package: coppercraft
 Version: $COPPERCRAFT_BUILD
 Architecture: amd64
 Maintainer: CopperCraft contributors
-Depends: libc6 (>= $libc), libgcc-s1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libudev1, libvulkan1, poppler-utils
+Depends: libc6 (>= $libc), libgcc-s1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libudev1, libvulkan1, poppler-utils, curl
 Recommends: mesa-vulkan-drivers, pkexec | policykit-1
 Description: CopperCraft schematic and PCB editor
  Includes the desktop application and command-line client.
 CONTROL
 packaging/linux/apt-source.sh "$package"
 python3 scripts/third_party.py "$package/usr/share/doc/coppercraft" x86_64-unknown-linux-gnu
+mv "$package/usr/share/doc/coppercraft/COPYRIGHT.txt" "$package/usr/share/doc/coppercraft/copyright" # Debian's name for it
 artifact="dist/CopperCraft-$COPPERCRAFT_VERSION-linux-amd64.deb"
 dpkg-deb -Zxz -z9 --build --root-owner-group "$package" "$artifact"
 dpkg-deb --info "$artifact"

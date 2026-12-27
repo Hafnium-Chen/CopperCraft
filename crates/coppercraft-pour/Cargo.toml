@@ -3,6 +3,7 @@ name = "coppercraft-pour"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Polygon pour (copper fill) for a Coppercraft board"
 
 [dependencies]

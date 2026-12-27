@@ -288,7 +288,7 @@ about = "Pads drawn on the paste, mask, silkscreen or mechanical layers are now 
 [[release.item]]
 title = "Pick and place gives the centre of each part"
 topic = "Board and fabrication"
-about = "X and Y are the middle of the part's pads, as in Altium. The files for JLCPCB have not changed."
+about = "X and Y are the middle of the part's pads. The files for JLCPCB have not changed."
 
 [[release]]
 version = "0.1.2"
@@ -298,7 +298,7 @@ title = "More fixes from the testers"
 [[release.item]]
 title = "A new Design Rules window"
 topic = "Board and fabrication"
-about = "Rules are in a tree by category as in Altium, with room to read them, and the window can be moved off the main window so that you can work on the board beside it."
+about = "Rules are in a tree by category, with room to read them, and the window can be moved off the main window so that you can work on the board beside it."
 
 [[release.item]]
 title = "CopperCraft updates itself"
@@ -353,7 +353,7 @@ about = "Click the same spot again on the board and a list with small pictures s
 [[release.item]]
 title = "See what an update will change"
 topic = "Schematic"
-about = "The Engineering Change Order window groups changes by type as in Altium. Untick what you do not want, and it says why a change cannot be made."
+about = "The Engineering Change Order window groups changes by type. Untick what you do not want, and it says why a change cannot be made."
 
 [[release.item]]
 title = "The layer you edit is on top"
@@ -368,7 +368,7 @@ about = "Edits no longer repour the board. The status bar says how many pours ar
 [[release.item]]
 title = "Pours keep the gap your rules ask for"
 topic = "Board and fabrication"
-about = "Each clearance rule is followed for the objects it names, as in Altium, instead of one gap for the whole board. Imported boards with such rules ask for one repour. Pours can be shelved and brought back as often as you like."
+about = "Each clearance rule is followed for the objects it names, instead of one gap for the whole board. Imported boards with such rules ask for one repour. Pours can be shelved and brought back as often as you like."
 
 [[release.item]]
 title = "Drag your way"

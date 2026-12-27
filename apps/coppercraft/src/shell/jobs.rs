@@ -8,7 +8,7 @@
 //!
 //! Work the design must not change under goes through [`Shell::run_job`]: one at a time, the
 //! window keeps drawing but takes no input, and after 0.3 s the progress popup
-//! (docs/mockups/popups/SmallProgress) shows the task, its step, a bar and the time so far.
+//! shows the task, its step, a bar and the time so far.
 //! Work that only fills a panel (a supplier search) holds its own [`Job`] and shows its own
 //! spinner there.
 

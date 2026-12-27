@@ -3,6 +3,7 @@ name = "coppercraft-kicad"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "Writes Coppercraft projects as KiCad 10 projects, schematics, boards and libraries"
 
 [dependencies]

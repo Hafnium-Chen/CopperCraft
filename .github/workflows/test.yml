@@ -60,7 +60,7 @@ jobs:
           python3 -m unittest discover -s scripts/ci
           python3 -m unittest discover -s scripts/bench
 
-      # KiCad is not installed and there are no customer files, so those comparisons skip.
+      # KiCad is not installed and there are no private design files, so those comparisons skip.
       - name: Every test of every package
         shell: bash
         env:

@@ -537,7 +537,7 @@ mod tests {
         println!("export.altium: {} Tracks6 records changed, {} files otherwise byte-identical", moved.len(), r["files"].as_array().unwrap().len());
     }
 
-    /// The whole way, as the app does it: import the Altium project, move a track with the command
+    /// The whole trip as the app does it: import the Altium project, move a track with the command
     /// the PCB editor runs (Move and Drag), export.altium, and only that track's bytes change.
     #[test]
     fn a_track_moved_in_the_app_changes_only_its_altium_record() {

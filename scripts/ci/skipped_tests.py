@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SAID = re.compile(r"\bskipping\b|[;,] skipped$|^skipped:|^SKIP |only our own file is checked", re.M)
-# Customer design files are never in the repository. Most tests that need them return without a word.
+# Private design files are never in the repository. Most tests that need them return without a word.
 NEEDS_FILES = re.compile(r'\b(corpus|projects)\(\)|"COPPERCRAFT_CORPUS"')
 
 
@@ -19,7 +19,7 @@ def said(log):
 
 
 def silent(root):
-    """The test files that look for customer files, with the number of tests in each that do."""
+    """The test files that look for private design files, with the number of tests in each that do."""
     found = {}
     for path in sorted(p for top in ("crates", "apps") for p in (root / top).rglob("*.rs")):
         tests = re.split(r"^\s*#\[test\]", path.read_text(encoding="utf-8"), flags=re.M)[1:]
@@ -33,5 +33,5 @@ if __name__ == "__main__":
     names = said(Path(sys.argv[1]).read_text(errors="replace"))
     files = silent(ROOT)
     print(f"{len(names)} tests said that they skipped something:", *names, sep="\n  ")
-    print(f"At least {sum(files.values())} tests need customer files, which are not here:",
+    print(f"At least {sum(files.values())} tests need private design files, which are not here:",
           *(f"{n:3} {f}" for f, n in files.items()), sep="\n  ")

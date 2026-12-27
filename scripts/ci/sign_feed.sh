@@ -25,7 +25,7 @@ unzip -p "${macs[0]}" '*.app/Contents/Info.plist' -x '*/Frameworks/*' >"$work/In
 public=$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["SUPublicEDKey"])' "$work/Info.plist")
 
 # Sparkle's own tool on a Mac. Elsewhere ours writes the same signatures, so that a finished beta does not
-# wait for the one Mac, where the next beta is being packaged.
+# wait for a Mac.
 if [ "$(uname)" = Darwin ]; then
   sparkle="${SPARKLE_DIR:-}"
   if [ -z "$sparkle" ]; then
