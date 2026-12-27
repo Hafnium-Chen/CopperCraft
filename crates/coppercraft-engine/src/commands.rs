@@ -133,6 +133,7 @@ mod netparams;
 mod edit2;
 pub use edit2::unannotated;
 mod kicad;
+mod staged;
 mod find;
 mod labels;
 mod wire_vertex;
