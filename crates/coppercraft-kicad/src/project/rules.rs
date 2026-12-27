@@ -452,10 +452,6 @@ const CHECKS: [(&str, &[RuleKind]); 13] = [
 /// Turns off the check of the rules whose finding KiCad ignores. They still guide routing and pours.
 fn ignored(rules: &mut Vec<Rule>, severities: &Value) {
     let off = |check: &str| severities[check].as_str() == Some("ignore");
-    // One rule holds the sizes of a via, which KiCad 10 checks even so, and of its hole.
-    for r in rules.iter_mut().filter(|r| r.kind() == RuleKind::RoutingVias && off("drill_out_of_range")) {
-        ["MINHOLEWIDTH", "MAXHOLEWIDTH"].iter().for_each(|k| r.remove(k));
-    }
     for (_, kinds) in CHECKS.iter().filter(|(check, _)| off(check)) {
         for kind in *kinds {
             if !rules.iter().any(|r| r.kind() == *kind) {
@@ -528,7 +524,8 @@ impl Cx<'_> {
                 out.extend(rule(RuleKind::Width, &name("Width"), (&scope, ""), &[("MINLIMIT", least("min_track_width")), ("PREFEREDWIDTH", or("track_width"))]));
             }
             if all || c.get("via_diameter").is_some() || c.get("via_drill").is_some() {
-                let values = [("MINWIDTH", least("min_via_diameter")), ("WIDTH", or("via_diameter")), ("MINHOLEWIDTH", least("min_through_hole_diameter")), ("HOLEWIDTH", or("via_drill"))];
+                // The least hole is in the HoleSize rule, where a custom rule can allow a smaller one.
+                let values = [("MINWIDTH", least("min_via_diameter")), ("WIDTH", or("via_diameter")), ("HOLEWIDTH", or("via_drill").or(least("min_through_hole_diameter")))];
                 out.extend(rule(RuleKind::RoutingVias, &name("RoutingVias"), (&scope, ""), &values));
             }
             if c.get("diff_pair_width").is_some() || c.get("diff_pair_gap").is_some() {
@@ -685,9 +682,9 @@ mod tests {
 
     #[test]
     fn an_ignored_check_is_off_and_its_rule_stays() {
-        let mut rules = vec![rule(RuleKind::RoutingVias, "V", ("All", ""), &[("MINWIDTH", Some(0.4)), ("MINHOLEWIDTH", Some(0.2)), ("WIDTH", Some(0.6))]).unwrap(), rule(RuleKind::ComponentClearance, "C", ("All", "All"), &[("GAP", Some(0.0))]).unwrap()];
+        let mut rules = vec![rule(RuleKind::RoutingVias, "V", ("All", ""), &[("MINWIDTH", Some(0.4)), ("WIDTH", Some(0.6))]).unwrap(), rule(RuleKind::ComponentClearance, "C", ("All", "All"), &[("GAP", Some(0.0))]).unwrap()];
         ignored(&mut rules, &serde_json::json!({"via_diameter": "ignore", "drill_out_of_range": "ignore", "courtyards_overlap": "ignore", "silk_over_copper": "ignore", "clearance": "error"}));
-        assert!(rules[0].get("MINWIDTH").is_some() && rules[0].get("MINHOLEWIDTH").is_none() && rules[0].get("WIDTH").is_some());
+        assert!(rules[0].get("MINWIDTH").is_some() && rules[0].get("WIDTH").is_some());
         let off: Vec<_> = rules.iter().filter(|r| r.get("DRCCHECK") == Some("FALSE")).map(|r| r.kind()).collect();
         assert_eq!(off, [RuleKind::ComponentClearance, RuleKind::HoleSize, RuleKind::SilkToSolderMaskClearance]);
     }

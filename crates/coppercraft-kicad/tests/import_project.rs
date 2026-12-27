@@ -541,9 +541,22 @@ fn a_custom_rule_with_no_least_size_keeps_the_boards() {
     let board = |severities: &str| made("limits", &items, r#""min_track_width": 0.15, "min_via_diameter": 0.5, "min_through_hole_diameter": 0.35"#, severities,
         "(rule w (constraint track_width (max 0.5mm))) (rule v (constraint via_diameter (max 2mm))) (rule h (constraint hole_size (max 2mm)))");
     let b = board("");
-    assert_eq!((found(&b, Kind::Width), found(&b, Kind::ViaSize), found(&b, Kind::Hole)), (2, 2, 1));
+    assert_eq!((found(&b, Kind::Width), found(&b, Kind::ViaSize), found(&b, Kind::Hole)), (2, 1, 1));
     // KiCad 10 checks the diameter of vias also where that is set to Ignore.
-    assert_eq!(found(&board(r#""via_diameter": "ignore""#), Kind::ViaSize), 2);
+    assert_eq!(found(&board(r#""via_diameter": "ignore""#), Kind::ViaSize), 1);
+}
+
+#[test]
+fn a_custom_rule_allows_smaller_holes_than_the_board() {
+    use coppercraft_drc::Kind;
+    let holes = |custom: &str, severities: &str| {
+        let b = made("holes", &via(0.0, 0.6, "A").replace("(drill 0.3)", "(drill 0.25)"), r#""min_through_hole_diameter": 0.3"#, severities, custom);
+        (found(&b, Kind::ViaSize), found(&b, Kind::Hole))
+    };
+    assert_eq!(holes("", ""), (0, 1));
+    assert_eq!(holes("(rule r (constraint hole_size (min 0.2mm)))", ""), (0, 0));
+    assert_eq!(holes("(rule r (constraint hole_size (min 0.28mm)))", ""), (0, 1));
+    assert_eq!(holes("", r#""drill_out_of_range": "ignore""#), (0, 0));
 }
 
 /// Rules for a net each, and rules of the same kind that all hold for one net, above three net classes.
