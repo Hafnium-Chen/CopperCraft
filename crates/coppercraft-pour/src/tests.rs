@@ -316,11 +316,11 @@ fn pouring_together_gives_what_pouring_one_at_a_time_gives_at_any_thread_count()
     }
     for threads in [1, 2, 7] {
         let mut many = b.clone();
-        assert_eq!(repour_on(&mut many, &pour_ids(&b), &s, false, threads).unwrap(), pour_ids(&b));
+        assert_eq!(repour_on(&mut many, &pour_ids(&b), &s, false, Some(threads)).unwrap(), pour_ids(&b));
         assert!(poured(&many) == poured(&one), "{threads} threads gave other fills");
         assert_eq!(stale(&many), []);
         // Over fills that are already there, too.
-        repour_on(&mut many, &pour_ids(&b), &s, false, threads).unwrap();
+        repour_on(&mut many, &pour_ids(&b), &s, false, Some(threads)).unwrap();
         assert!(poured(&many) == poured(&one), "{threads} threads gave other fills the second time");
     }
 }
