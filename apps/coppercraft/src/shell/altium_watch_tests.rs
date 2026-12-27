@@ -109,7 +109,6 @@ fn a_change_in_altium_is_marked_asked_about_and_loaded() {
     s.session.altium_originals = Some(root.join("store"));
     s.engine("project.import_altium", json!({"path": prj})).unwrap();
     let vias = |s: &Shell| s.session.project.boards[0].items.iter().filter(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Via(_))).count();
-    let at = |s: &Shell, x: i64| s.session.project.boards[0].items.iter().any(|i| matches!(&i.kind, coppercraft_model::pcb::Kind::Via(v) if (v.at.x - x).abs() < 10_000));
     let frame = |s: &mut Shell, events| fake::pass(&ctx, events, |ui| s.altium_window(ui.ctx())).0;
     let until = |s: &mut Shell, what: &str, ok: &dyn Fn(&Shell) -> bool| {
         let start = Instant::now();
@@ -204,6 +203,11 @@ fn objects_that_may_have_moved_offer_both_answers_and_each_loads_that_way() {
     let vias = |s: &Shell| s.session.project.boards[0].items.iter().filter(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Via(_))).count();
     let at = |s: &Shell, x: i64| s.session.project.boards[0].items.iter().any(|i| matches!(&i.kind, coppercraft_model::pcb::Kind::Via(v) if (v.at.x - x).abs() < 10_000));
     let frame = |s: &mut Shell, events| fake::pass(&ctx, events, |ui| s.altium_window(ui.ctx())).0;
+    // A popup draws nothing in its first frame.
+    let shown = |s: &mut Shell| {
+        frame(s, vec![]);
+        frame(s, vec![])
+    };
     let until = |s: &mut Shell, what: &str, ok: &dyn Fn(&Shell) -> bool| {
         let start = Instant::now();
         while !ok(s) {
@@ -215,10 +219,11 @@ fn objects_that_may_have_moved_offer_both_answers_and_each_loads_that_way() {
     let press = |s: &mut Shell, text: &str| {
         frame(s, vec![]);
         let at = frame(s, vec![]).iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text}")).1.center();
+        let mut released = false;
         for events in fake::click(at) {
-            let down = !events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, .. })) && s.altium.ask.is_some();
+            released |= events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: false, .. }));
             let seen = frame(s, events);
-            assert!(!down || seen.iter().any(|t| t.0 == text), "the message went away under the mouse");
+            assert!(released || seen.iter().any(|t| t.0 == text), "the message went away under the mouse");
         }
     };
     let open = |session: &coppercraft_engine::Session| {
@@ -229,21 +234,21 @@ fn objects_that_may_have_moved_offer_both_answers_and_each_loads_that_way() {
         s
     };
     let mut s = open(&session);
-    let text = frame(&mut s, vec![]);
+    let text = shown(&mut s);
     assert!(text.iter().any(|t| t.0 == "Load And Keep My Changes"), "{text:?}");
     press(&mut s, "Load And Keep My Changes");
     until(&mut s, "the question", &|s| s.altium.moved);
-    let text = frame(&mut s, vec![]);
+    let text = shown(&mut s);
     for wanted in [
         "Load Changes From Altium", "Keeping the changes made here", "Was your last export copied over the Altium files before they were changed there?",
-        "These 1 object was made here and is in a different place in Altium's files.", "Object", "Here", "In Altium", "Via", "(20.0, 30.0) mm",
+        "This object was made here and is in a different place in Altium's files.", "Object", "Here", "In Altium", "Via", "(20.0, 30.0) mm",
         "(23.0, 30.0) mm", "Yes, They Moved", "No, Keep Both", "Cancel", "Undo takes the whole load back.",
     ] {
         assert!(text.iter().any(|t| t.0.contains(wanted)), "no `{wanted}` in {text:?}");
     }
     press(&mut s, "Cancel");
     until(&mut s, "the first window", &|s| !s.altium.moved && s.altium.ask.is_some());
-    let text = frame(&mut s, vec![]);
+    let text = shown(&mut s);
     assert!(text.iter().any(|t| t.0 == "Load And Keep My Changes"), "{text:?}");
     assert!(vias(&s) == 2 && at(&s, 20_000_000), "nothing loaded");
     for (answer, want, keeps_mine) in [("Yes, They Moved", 2, false), ("No, Keep Both", 3, true)] {

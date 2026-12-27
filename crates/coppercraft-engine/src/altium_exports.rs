@@ -218,13 +218,14 @@ pub fn start_from(all: &[Export], from: Option<bool>, ours: &Project, base: &mut
         let there: HashSet<u64> = found(&read[last], base, &ids).values().copied().collect();
         let mut here = HashSet::new();
         each_id(&mut ours.clone(), &mut |i| { here.insert(i.0); });
-        let mut new: HashMap<String, Id> = HashMap::new();
+        let mut new: HashMap<String, Vec<Id>> = HashMap::new();
         for (i, s) in shapes(theirs).into_iter().filter(|(i, _)| !ids.contains_key(&i.0)) {
-            new.entry(s).or_insert(i);
+            new.entry(s).or_default().push(i);
         }
         for (i, s) in shapes(&read[last]) {
-            if here.contains(&i.0) && !told.contains(&i.0) && !there.contains(&i.0) && let Some(&like) = new.get(&s) {
-                asks.push((i, like));
+            if here.contains(&i.0) && !told.contains(&i.0) && !there.contains(&i.0) && let Some(like) = new.get_mut(&s) {
+                // Each gets one of its own, as long as there are enough.
+                asks.push((i, if like.len() > 1 { like.remove(0) } else { like[0] }));
             }
         }
     }

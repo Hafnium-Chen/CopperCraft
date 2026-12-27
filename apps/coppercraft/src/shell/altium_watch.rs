@@ -189,8 +189,6 @@ enum Do {
     Load(Option<bool>),
     /// Ask whether the objects made here moved in Altium.
     Ask,
-    /// Load keeping the changes here, with Altium's version coming from the last export or not.
-    Moved(bool),
 }
 
 impl Shell {
@@ -383,7 +381,6 @@ impl Shell {
                 let params = keep.map_or_else(|| json!({}), |k| json!({"keep": k}));
                 self.engine_start("project.reload_altium", params);
             }
-            Some(Do::Moved(from_export)) => self.engine_start("project.reload_altium", json!({"keep": true, "from_export": from_export})),
             Some(Do::Compare) => {
                 let label = format!("{} in Altium", self.altium.changed.iter().map(|f| file_name(f)).collect::<Vec<_>>().join(", "));
                 let (project, store) = (self.session.project.clone(), self.session.altium_originals.clone());
@@ -403,7 +400,7 @@ impl Shell {
             (text("object"), text("here"), text("there"))
         }).collect();
         let body = if rows.len() == 1 {
-            "This 1 object was made here and is in a different place in Altium's files.".to_string()
+            "This object was made here and is in a different place in Altium's files.".to_string()
         } else {
             format!("These {} objects were made here and are in a different place in Altium's files.", rows.len())
         };
@@ -432,10 +429,10 @@ impl Shell {
             }
             Part::Buttons => {
                 if main_button(ui, "Yes, They Moved", true).clicked() {
-                    act = Some(Do::Moved(true));
+                    act = Some(true);
                 }
                 if button(ui, "No, Keep Both").clicked() {
-                    act = Some(Do::Moved(false));
+                    act = Some(false);
                 }
                 if button(ui, "Cancel").clicked() {
                     close = true;
@@ -445,12 +442,9 @@ impl Shell {
         });
         close |= shown.close;
         if shown.enter && act.is_none() && !close {
-            act = Some(Do::Moved(true));
+            act = Some(true);
         }
-        if act.is_none() && !close {
-            return;
-        }
-        if let Some(Do::Moved(from_export)) = act {
+        if let Some(from_export) = act {
             self.altium.ask = None;
             self.altium.moved = false;
             self.engine_start("project.reload_altium", json!({"keep": true, "from_export": from_export}));

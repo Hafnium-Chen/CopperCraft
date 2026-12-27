@@ -15,7 +15,7 @@ use coppercraft_altium_import::{ISLANDS_REV, board_read_otherwise, sheet_read_ot
 use coppercraft_connect::channels::LINK;
 use coppercraft_model::altium_link::base_name;
 use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
-use coppercraft_model::geom::{Point, to_mm};
+use coppercraft_model::geom::Point;
 use coppercraft_model::impedance::BASIS;
 use coppercraft_model::pcb::{self, Board, NetId};
 use coppercraft_model::rules::Rule;
@@ -480,15 +480,6 @@ fn position(p: &Project, id: Id) -> Option<Point> {
     None
 }
 
-fn place_text(p: Point) -> String {
-    let mm = |v: i64| {
-        let s = format!("{:.4}", to_mm(v));
-        let s = s.trim_end_matches('0');
-        if s.ends_with('.') { format!("{s}0") } else { s.to_string() }
-    };
-    format!("({}, {}) mm", mm(p.x), mm(p.y))
-}
-
 fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
@@ -500,7 +491,7 @@ fn object_words(p: &Project, id: Id) -> String {
         if let Some(i) = b.items.iter().chain(&b.shelved).find(|i| i.id == id) {
             let kind = capital(coppercraft_vcs::pcb_object(&i.kind));
             let net = match &i.kind { pcb::Kind::Pour(p) => p.net.or(i.net), _ => i.net };
-            return net.and_then(|n| b.net_name(n)).map_or(kind, |n| format!("{kind} on {n}"));
+            return match net.and_then(|n| b.net_name(n)) { Some(n) => format!("{kind} on {n}"), None => kind };
         }
     }
     for s in &p.sheets {
@@ -579,8 +570,8 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     let asks: Vec<Ask> = raw_asks.into_iter().map(|(here, there)| Ask {
         id: here,
         object: object_words(&ours, here),
-        here: position(&ours, here).map_or_else(String::new, place_text),
-        there: position(&theirs, there).map_or_else(String::new, place_text),
+        here: position(&ours, here).map(coppercraft_vcs::place_text).unwrap_or_default(),
+        there: position(&theirs, there).map(coppercraft_vcs::place_text).unwrap_or_default(),
     }).collect();
     renumber(&mut theirs, &mut ids, &mut next);
     let origins = Origins::of(&theirs);
