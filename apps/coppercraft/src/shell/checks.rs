@@ -285,11 +285,10 @@ fn draw_rule_area(p: &egui::Painter, polys: &[Vec<Pos2>], clip: Rect) {
             p.line_segment([a, b], Stroke::new(1.2, green));
         }
     }
-    for poly in good.iter().copied() {
-        p.add(Shape::closed_line(poly.to_vec(), Stroke::new(4.0, dark)));
-    }
-    for poly in good.iter().copied() {
-        p.add(Shape::closed_line(poly.to_vec(), Stroke::new(1.8, Color32::WHITE)));
+    for (width, color) in [(4.0, dark), (1.8, Color32::WHITE)] {
+        for poly in &good {
+            p.add(Shape::closed_line(Vec::from(*poly), Stroke::new(width, color)));
+        }
     }
 }
 
@@ -377,14 +376,14 @@ pub(super) fn draw_marks(p: &egui::Painter, xf: &view::Xf, board: usize, marks: 
                 MarkStyle::Thermal => "Thermal relief",
                 MarkStyle::Open => "Open connection",
             };
-            let id = egui::Id::new(("pcb-drc-marker", board, m.at));
+            let id = egui::Id::unique(("pcb-drc-marker", board, m.at));
             let messages: Vec<&str> = m.messages.iter().map(String::as_str).collect();
             open_tooltip(p, id, at, title, &messages, 0);
         }
         Hovered::Group(gi, at, _) => {
             let g = &groups[gi];
             let first = rule_marks[g.members[0]];
-            let id = egui::Id::new(("pcb-drc-marker", board, marks[first].at));
+            let id = egui::Id::unique(("pcb-drc-marker", board, marks[first].at));
             if g.members.len() == 1 {
                 let messages: Vec<&str> = marks[first].messages.iter().map(String::as_str).collect();
                 open_tooltip(p, id, at, "Design rule violation", &messages, 0);

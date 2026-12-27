@@ -11,7 +11,7 @@ use coppercraft_update::Channel;
 use egui::{Align2, Color32, CursorIcon, FontId, Frame, Margin, Painter, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
 
-const EXAMPLES: [(&str, &str); 2] = [("Draw a wire", "sch.place.wire"), ("Place a part", "sch.place.part")];
+const EXAMPLES: [(&str, &str); 2] = [("Place a part", "sch.place.part"), ("Rotate", "edit.rotate")];
 const COLOR_CARD: f32 = 96.0;
 const KEY_CARD: f32 = 78.0;
 const GAP: f32 = 10.0;
@@ -54,14 +54,14 @@ impl Shell {
             _ => None,
         };
         let (mut start, mut skip, mut theme) = (false, false, None);
-        let shown = Popup { id: "set_up", title: "Set Up CopperCraft", subtitle: "All of this is in Preferences too", size: Size::Edge(540, 540) }.show_blocking(ctx, |ui, part| match part {
+        let shown = Popup { id: "set_up", title: "Set Up CopperCraft", subtitle: "All of this is in Preferences too", size: Size::Edge(540, 412) }.show_blocking(ctx, |ui, part| match part {
             Part::Body => _ = Frame::NONE.inner_margin(Margin { left: 24, right: 24, top: 16, bottom: 12 }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 heading(ui, "Colors");
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = GAP;
                     let width = ((ui.available_width() - GAP) / 2.0).max(1.0);
-                    for (dark, name) in [(true, "Dark"), (false, "Light")] {
+                    for dark in [true, false] {
                         if color_card(ui, width, dark, p.dark == dark) {
                             p.dark = dark;
                             theme = Some(dark);
