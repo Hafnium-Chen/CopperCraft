@@ -868,6 +868,9 @@ pub struct Component {
 /// (`Net Tie`, `Jumper`, ...). Update PCB writes it.
 pub const COMPONENT_KIND: &str = "ComponentKind";
 
+/// The parameter that leaves a part out of pick and place files when it is `No`.
+pub const PICK_AND_PLACE: &str = "Pick and Place";
+
 /// The board-part parameter that holds the part's Height in Altium, in mil as its file has it
 /// (`0mil` when it gives none). Component Clearance uses it for a part with no 3D body. Not
 /// `ComponentHeight`: libraries use that name for a parameter of their own.
@@ -891,6 +894,11 @@ impl Component {
     /// Its schematic part's Type, when that is not Standard.
     pub fn kind(&self) -> Option<crate::sch::PartType> {
         crate::param(&self.params, COMPONENT_KIND).and_then(crate::sch::PartType::named)
+    }
+
+    /// Whether this part goes in pick and place files: false when its Pick and Place parameter is `No`.
+    pub fn in_pick_and_place(&self) -> bool {
+        crate::param(&self.params, PICK_AND_PLACE).is_none_or(|v| !v.trim().eq_ignore_ascii_case("no"))
     }
 }
 

@@ -69,8 +69,8 @@ impl Cx<'_> {
         if let Some(k) = kind {
             params.push(Param { name: COMPONENT_KIND.into(), value: k.label().into() });
         }
-        if attr.contains(&"exclude_from_pos_files") && !attr.contains(&"exclude_from_bom") {
-            self.notes.note("a part left out of KiCad's position files is in the pick and place file here", &who);
+        if attr.contains(&"exclude_from_pos_files") {
+            params.push(Param { name: coppercraft_model::pcb::PICK_AND_PLACE.into(), value: "No".into() });
         }
 
         let origin = self.origin(&uuid);

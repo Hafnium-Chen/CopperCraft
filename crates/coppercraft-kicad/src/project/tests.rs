@@ -195,6 +195,23 @@ fn parts_keep_their_side_and_a_text_upside_down_is_told() {
 }
 
 #[test]
+fn a_part_left_out_of_kicads_position_files_is_left_out_here() {
+    let part = |d: &str, attrs: &str, n: u32| {
+        let uuid = |k: u32| format!("00000000-0000-4000-9000-{:012}", n * 10 + k);
+        format!("(footprint \"lib:X\" (layer \"F.Cu\") (uuid \"{}\") (at 10 5) (property \"Reference\" \"{d}\" (at 0 0) (layer \"F.SilkS\") (uuid \"{}\")) (attr {attrs}) (pad \"1\" smd rect (at 2 0) (size 1 2) (layers \"F.Cu\" \"F.Mask\") (net \"A\") (uuid \"{}\")))", uuid(0), uuid(1), uuid(2))
+    };
+    let r = one(&format!("{}{}{}", part("FID1", "smd exclude_from_pos_files", 1), part("FID2", "smd exclude_from_pos_files exclude_from_bom", 2), part("R1", "smd", 3)));
+    let b = &r.project.boards[0];
+    let of = |d: &str| b.components.iter().find(|c| c.designator == d).unwrap();
+    for d in ["FID1", "FID2"] {
+        assert_eq!(coppercraft_model::param(&of(d).params, coppercraft_model::pcb::PICK_AND_PLACE), Some("No"), "{d}");
+        assert!(!of(d).in_pick_and_place(), "{d}");
+    }
+    assert!(of("R1").in_pick_and_place());
+    assert!(!warned(&r, "position files"), "{:?}", r.warnings);
+}
+
+#[test]
 fn holes_drilled_again_stop_the_files_for_a_fab() {
     let again = |how: &str| format!("(via (at 5 5) (size 0.8) (drill 0.4) {how} (layers \"F.Cu\" \"B.Cu\") (uuid \"00000000-0000-4000-8000-000000000001\"))
         (footprint \"t:t\" (layer \"F.Cu\") (uuid \"00000000-0000-4000-8000-000000000002\") (at 15 15) (pad \"1\" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 0.9) {how} (layers \"*.Cu\" \"*.Mask\") (uuid \"00000000-0000-4000-8000-000000000003\")))");

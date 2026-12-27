@@ -64,11 +64,15 @@ impl Finding {
     /// The whole of it as one warning.
     pub fn text(&self) -> String {
         let (list, sep) = if self.details.is_empty() { (&self.parts, ", ") } else { (&self.details, "; ") };
-        let said = list.iter().take(10).cloned().collect::<Vec<_>>().join(sep);
-        let more = list.len().saturating_sub(10);
-        let more = if more > 0 { format!("; and {more} more") } else { String::new() };
-        format!("{}: {said}{more}. {}", self.title, self.fix)
+        format!("{}: {}. {}", self.title, listed(list, sep), self.fix)
     }
+}
+
+/// Up to ten of `list` joined by `sep`, then how many more there are.
+pub(crate) fn listed(list: &[String], sep: &str) -> String {
+    let said = list.iter().take(10).cloned().collect::<Vec<_>>().join(sep);
+    let more = list.len().saturating_sub(10);
+    if more > 0 { format!("{said}; and {more} more") } else { said }
 }
 
 /// Collects one kind of finding, which is only one when it found something.
