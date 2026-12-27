@@ -389,8 +389,8 @@ mod tests {
             format!("(path \"{rp}\" (page \"2\") {})", var("V", Some(false), &[])),
             format!("(path \"{cp}\" (page \"2\") {})", var("V", Some(false), &[])),
         ];
-        let instances = format!("(instances (project \"Demo\" {}))", paths.concat());
-        let top = page(root, &sheet(child_id, "Sub", "ch.kicad_sch", 30.0, 20.0, false, true, &instances));
+        let twice = instances(&paths.concat());
+        let top = page(root, &sheet(child_id, "Sub", "ch.kicad_sch", 30.0, 20.0, false, true, &twice));
         let ch = page("00000000-0000-4000-8000-000000000013", &part("c1", "R", 1, 10.0, 10.0, false, true, "10k", &instances(&inst(&cp, "R1", 1, ""))));
         let dir = scratch("paths", &[("Demo.kicad_sch", &top), ("ch.kicad_sch", &ch), ("Demo.kicad_pro", "{}")]);
         let mut s = crate::session();
