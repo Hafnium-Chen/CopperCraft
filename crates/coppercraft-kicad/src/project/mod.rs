@@ -17,6 +17,7 @@ mod schematic;
 mod sheets;
 mod stack;
 mod symbol;
+mod table;
 pub(crate) mod text;
 mod unused;
 mod zone;

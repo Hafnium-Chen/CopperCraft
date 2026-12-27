@@ -148,7 +148,7 @@ impl<'a> Sx<'a> {
         id
     }
 
-    fn resolve(&mut self, text: &str, who: &str) -> String {
+    pub(super) fn resolve(&mut self, text: &str, who: &str) -> String {
         resolved(text, &[&self.vars], &mut self.notes, who)
     }
 
@@ -282,19 +282,11 @@ impl<'a> Sx<'a> {
 
     fn text_box(&mut self, n: &Node) {
         let text = self.resolve(n.arg(0).unwrap_or(""), "");
-        let (s, at, size) = (style(n), self.point(p2(n, "at")), p2(n, "size"));
+        let (at, size) = (self.point(p2(n, "at")), p2(n, "size"));
         if Self::turn(n).rem_euclid(180) == 90 {
             self.notes.note("a text box that reads upwards reads across here", "");
         }
-        let fill = n.find("fill").filter(|_| crate::import::filled(n));
-        let height = text_size(s.height);
-        let frame = TextFrame {
-            a: at, b: at + pt(mm(size.0), -mm(size.1)), text, size: if height > 0 { height } else { TEXT_H },
-            border: stroke_of(n) >= 0.0, fill: fill.is_some(), note: false, author: String::new(),
-            color: n.find("effects").and_then(|e| e.find("font")).and_then(colour),
-            style: FrameStyle { align: align(&s), border_color: n.find("stroke").and_then(colour), fill_color: fill.and_then(colour), ..Default::default() },
-            font: s.font,
-        };
+        let frame = text_frame(n, at, size, text, stroke_of(n) >= 0.0);
         self.push(n, Kind::TextFrame(frame), Style::default());
     }
 
@@ -343,11 +335,26 @@ impl<'a> Sx<'a> {
             "polyline" | "rectangle" | "arc" | "circle" | "bezier" => self.drawing(n),
             "rule_area" => self.rule_area(n),
             "image" => self.picture(n),
-            "table" => self.notes.note("a table is left out", ""),
+            "table" => self.table(n),
             "group" => self.notes.note("a group is taken apart: its objects are all here", n.arg(0).unwrap_or("")),
             "embedded_files" if matches!(n, Node::List(v) if v.len() > 1) => self.notes.note("files embedded in the sheet are left out", ""),
             _ => {}
         }
+    }
+}
+
+/// A text frame from a text box or table cell `n`: its top left corner `at`, size `size` in
+/// millimetres and whether it has a border.
+pub(super) fn text_frame(n: &Node, at: Point, size: (f64, f64), text: String, border: bool) -> TextFrame {
+    let s = style(n);
+    let fill = n.find("fill").filter(|_| crate::import::filled(n));
+    let height = text_size(s.height);
+    TextFrame {
+        a: at, b: at + pt(mm(size.0), -mm(size.1)), text, size: if height > 0 { height } else { TEXT_H },
+        border, fill: fill.is_some(), note: false, author: String::new(),
+        color: n.find("effects").and_then(|e| e.find("font")).and_then(colour),
+        style: FrameStyle { align: align(&s), border_color: n.find("stroke").and_then(colour), fill_color: fill.and_then(colour), ..Default::default() },
+        font: s.font,
     }
 }
 
