@@ -20,7 +20,7 @@ const LINE: f32 = 16.0;
 const GAP: f32 = 16.0;
 /// The widest the page is drawn, and when the board settings go on a second line.
 const MAX_WIDTH: f32 = 1130.0;
-const WIDE: f32 = 860.0;
+const WIDE: f32 = 960.0;
 /// A card's inner margin and edge.
 const CARD: egui::Margin = egui::Margin { left: 18, right: 18, top: 14, bottom: 14 };
 const EDGE: f32 = 1.0;
@@ -154,6 +154,7 @@ fn stack_fields(ui: &mut Ui, b: &pcb::Board, bi: usize, mm: bool, ops: &mut Ops,
 /// True when the stackup picker is asked for.
 fn stack_bar(ui: &mut Ui, b: &pcb::Board, bi: usize, mm: bool, width: f32, ops: &mut Ops) -> bool {
     let mut choose = false;
+    ui.spacing_mut().interact_size.y = prop_rows::CONTROL;
     if width >= WIDE {
         ui.horizontal(|ui| {
             choose = copper_layers(ui, b, bi, ops);
@@ -208,13 +209,13 @@ fn stack_row(ui: &mut Ui, b: &pcb::Board, bi: usize, i: usize, num: &str, color:
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         swatch(ui, color);
-        if let Some(text) = prop_rows::field(ui, ("stack", bi, i, "name"), 130.0, Shown { value: &l.name, hint: "", unit: "" }) {
+        if let Some(text) = prop_rows::field(ui, ("stack", bi, i, "name"), 128.0, Shown { value: &l.name, hint: "", unit: "" }) {
             ops.push(set("name", text.into()));
         }
     });
     if copper {
         let mut plane = l.kind == StackKind::Plane;
-        prop_rows::dropdown(ui, 100.0, if plane { "Plane" } else { "Signal" }, |ui| {
+        prop_rows::dropdown(ui, 92.0, if plane { "Plane" } else { "Signal" }, |ui| {
             ui.selectable_value(&mut plane, false, "Signal");
             ui.selectable_value(&mut plane, true, "Plane");
         });
@@ -230,7 +231,7 @@ fn stack_row(ui: &mut Ui, b: &pcb::Board, bi: usize, i: usize, num: &str, color:
             _ => "",
         });
     }
-    if let Some(text) = prop_rows::field(ui, ("stack", bi, i, "material"), 120.0, Shown { value: &l.material, hint: "", unit: "" }) {
+    if let Some(text) = prop_rows::field(ui, ("stack", bi, i, "material"), 108.0, Shown { value: &l.material, hint: "", unit: "" }) {
         ops.push(set("material", text.into()));
     }
     let shown = if copper { oz_number(l.thickness) } else { len_number(l.thickness, mm) };
@@ -241,7 +242,7 @@ fn stack_row(ui: &mut Ui, b: &pcb::Board, bi: usize, i: usize, num: &str, color:
     if l.kind == StackKind::Dielectric {
         let shown = l.dielectric_constant.map(|d| format!("{d:.2}")).unwrap_or_default();
         let typed = ui.scope(|ui| {
-            let typed = prop_rows::field(ui, ("stack", bi, i, "dk"), 58.0, Shown { value: &shown, hint: "", unit: "" });
+            let typed = prop_rows::field(ui, ("stack", bi, i, "dk"), 54.0, Shown { value: &shown, hint: "", unit: "" });
             if amber {
                 let rect = ui.min_rect();
                 ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, t.warning), egui::StrokeKind::Inside);
@@ -264,7 +265,9 @@ fn stack_table(ui: &mut Ui, b: &pcb::Board, bi: usize, mm: bool, row_colors: &[C
     let pointer = ui.input(|i| (i.pointer.hover_pos(), i.pointer.primary_clicked()));
     let note_w = ui.available_width();
     let mut copper = 0usize;
-    let grid = egui::Grid::new("stack").num_columns(6).spacing(vec2(8.0, 8.0)).show(ui, |ui| {
+    // Every row is as high as its boxes, so the words beside them line up.
+    ui.spacing_mut().interact_size.y = prop_rows::CONTROL;
+    let grid = egui::Grid::new("stack").num_columns(6).min_col_width(20.0).spacing(vec2(8.0, 8.0)).show(ui, |ui| {
         for h in ["#", "Name", "Type", "Material", "Thickness", "Dk"] {
             ui.label(prop_rows::dim(h, prop_rows::note_size(ui)));
         }

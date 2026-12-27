@@ -12,7 +12,7 @@ use super::panel_rows::TEXT;
 const PAD: f32 = 16.0;
 const LABEL: f32 = 84.0;
 const GAP: f32 = 10.0;
-const CONTROL: f32 = 34.0;
+pub const CONTROL: f32 = 34.0;
 /// A row that only says something is lower than one with a box.
 const SAID: f32 = 28.0;
 const FOLD: f32 = 44.0;
