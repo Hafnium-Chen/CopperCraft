@@ -75,11 +75,11 @@ fn uuid(n: &Node) -> String {
     child_text(n, "uuid").unwrap_or("").to_string()
 }
 
-/// The variants of the sheet symbol `sheet` as it is used from the sheet at `parent` for the sheet at `child`.
-fn variants_at(sheet: &Node, parent: &str, child: &str) -> Vec<Node> {
+/// The variants of the sheet symbol `sheet` as it is used from the sheet at `parent`: the first
+/// path that names `parent`, as KiCad reads them.
+fn variants_at(sheet: &Node, parent: &str) -> Vec<Node> {
     let projects: Vec<&Node> = sheet.find("instances").map(|i| i.find_all("project").collect()).unwrap_or_default();
-    let at = |p: &&Node| p.arg(0).is_some_and(|path| path == parent || path == child);
-    projects.iter().flat_map(|p| p.find_all("path")).filter(at).flat_map(|p| p.find_all("variant")).cloned().collect()
+    projects.iter().flat_map(|p| p.find_all("path")).find(|p| p.arg(0) == Some(parent)).map(|p| p.find_all("variant").cloned().collect()).unwrap_or_default()
 }
 
 impl Tree {
@@ -165,7 +165,7 @@ impl Tree {
             let mut levels = here.levels.clone();
             let base_dnp = said("dnp", "yes");
             let path = format!("{}/{id}", here.path);
-            levels.push((base_dnp, variants_at(s, &here.path, &path)));
+            levels.push((base_dnp, variants_at(s, &here.path)));
             below.push(Use { file, path, above, names, not_fitted: here.not_fitted || base_dnp, no_bom: here.no_bom || said("in_bom", "no"), no_board: here.no_board || said("on_board", "no"), levels });
         }
         self.uses.push(here);

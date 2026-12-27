@@ -372,6 +372,27 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_sheet_path_for_a_use_counts() {
+        let root = "00000000-0000-4000-8000-000000000011";
+        let child_id = "00000000-0000-4000-8000-000000000012";
+        let (rp, cp) = (format!("/{root}"), format!("/{root}/{child_id}"));
+        let paths = [
+            format!("(path \"{rp}\" (page \"2\") {})", var("V", Some(true), &[])),
+            format!("(path \"{rp}\" (page \"2\") {})", var("V", Some(false), &[])),
+            format!("(path \"{cp}\" (page \"2\") {})", var("V", Some(false), &[])),
+        ];
+        let instances = format!("(instances (project \"Demo\" {}))", paths.concat());
+        let top = page(root, &sheet(child_id, "Sub", "ch.kicad_sch", 30.0, 20.0, false, true, &instances));
+        let ch = page("00000000-0000-4000-8000-000000000013", &part("c1", "R", 1, 10.0, 10.0, false, true, "10k", &instances(&inst(&cp, "R1", 1, ""))));
+        let dir = scratch("paths", &[("Demo.kicad_sch", &top), ("ch.kicad_sch", &ch), ("Demo.kicad_pro", "{}")]);
+        let mut s = crate::session();
+        s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pro")})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let v = s.project.variants.iter().find(|v| v.name == "V").unwrap();
+        assert_eq!(v.not_fitted.iter().map(|r| r.was()).collect::<Vec<_>>(), ["R1"]);
+    }
+
+    #[test]
     fn a_designator_used_twice_is_one_part_and_one_note() {
         let root = "00000000-0000-4000-8000-000000000004";
         let (sa, sb) = ("00000000-0000-4000-8000-00000000000d", "00000000-0000-4000-8000-00000000000e");
