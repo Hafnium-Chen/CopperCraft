@@ -452,7 +452,7 @@ mod tests {
         let shell = Shell::new(&egui::Context::default(), None);
         let menu = shell.menus_of(MenuSet::Pcb).iter().find(|n| n.label == "View").unwrap();
         let ctx = egui::Context::default();
-        let (mut frame_rect, mut widest, mut margin) = (egui::Rect::NOTHING, 0.0, 0.0);
+        let (mut frame_rect, mut widest, mut margin) = (egui::Rect::NOTHING, 0.0_f32, 0.0_f32);
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
             let frame = egui::Frame::menu(ui.style()).show(ui, |ui| {
                 margin = egui::Frame::menu(ui.style()).total_margin().sum().x;
@@ -479,7 +479,7 @@ mod tests {
         assert!(frame.width() <= widest + margin + 1.0, "menu is {} wide, widest row {widest} plus frame {margin}", frame.width());
         let shell = Shell::new(&egui::Context::default(), None);
         let rows = &shell.menus_of(MenuSet::Pcb).iter().find(|n| n.label == "View").unwrap().children;
-        let (mut left, mut last_y) = (None, None);
+        let (mut left, mut last_y) = (None::<f32>, None::<f32>);
         for e in rows {
             if e.separator {
                 last_y = None;
