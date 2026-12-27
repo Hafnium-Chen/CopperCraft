@@ -1,5 +1,5 @@
 //! Help > Report a Bug and Help > Request a Feature: a window with what is written on the left and
-//! exactly what will be sent on the right, with Copy. Nothing is sent yet, and the fields stay
+//! exactly what Copy puts on the clipboard on the right. Nothing is sent, and the fields stay
 //! until the app closes.
 
 use super::dialog::{self, Part, Popup, Size};
@@ -176,7 +176,7 @@ fn multiline(ui: &mut Ui, text: &mut String) {
 fn preview(ui: &mut Ui, kind: Kind, fields: &Fields) {
     let t = Tokens::get();
     ui.spacing_mut().item_spacing.y = 8.0;
-    ui.label("Exactly what will be sent");
+    ui.label("Exactly what will be copied");
     Frame::NONE.fill(t.control_fill).stroke(Stroke::new(1.0, t.control_border)).corner_radius(6).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 6.0;
