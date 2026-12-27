@@ -10,7 +10,7 @@ use coppercraft_drc::Rat;
 use coppercraft_model::geom::Point;
 use coppercraft_model::{Id, Project, pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Shape, Stroke, pos2, vec2};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use serde_json::json;
 
 /// What a finished DRC shows besides Messages.
@@ -170,68 +170,36 @@ struct MarkGroup {
     count: usize,
 }
 
-/// Group markers that would overlap on the screen, using a grid so a large board stays cheap.
+/// Group markers that would overlap on the screen: each joins the first group within reach of it, so
+/// a dense row stays a row of diamonds. A grid keeps a large board cheap.
 fn group_marks(points: &[(Pos2, usize)]) -> Vec<MarkGroup> {
-    let reach = 20.0_f32;
-    let cell = |p: Pos2| ((p.x / reach).floor() as i32, (p.y / reach).floor() as i32);
+    const REACH: f32 = 20.0;
     let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
-    for (i, (p, _)) in points.iter().enumerate() {
-        grid.entry(cell(*p)).or_default().push(i);
-    }
-    let mut seen = vec![false; points.len()];
-    let mut groups = Vec::new();
-    for (i, &(at, initial)) in points.iter().enumerate() {
-        if seen[i] {
-            continue;
+    let mut groups: Vec<MarkGroup> = Vec::new();
+    for (i, &(at, count)) in points.iter().enumerate() {
+        let (cx, cy) = ((at.x / REACH).floor() as i32, (at.y / REACH).floor() as i32);
+        let near = (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (cx + dx, cy + dy)));
+        let found = near.filter_map(|cell| grid.get(&cell)).flatten().copied().filter(|&g| groups[g].at.distance_sq(at) < REACH * REACH).min();
+        if let Some(g) = found {
+            groups[g].members.push(i);
+            groups[g].count += count;
+        } else {
+            grid.entry((cx, cy)).or_default().push(groups.len());
+            groups.push(MarkGroup { at, members: vec![i], count });
         }
-        seen[i] = true;
-        let mut members = vec![i];
-        let mut count = initial;
-        let mut queue = vec![i];
-        while let Some(cur) = queue.pop() {
-            let (cx, cy) = cell(points[cur].0);
-            for dx in -1..=1 {
-                for dy in -1..=1 {
-                    let key = (cx + dx, cy + dy);
-                    let Some(mut list) = grid.remove(&key) else { continue };
-                    list.retain(|&j| {
-                        if seen[j] {
-                            return false;
-                        }
-                        let near = points[cur].0.distance_sq(points[j].0) < reach * reach;
-                        if near {
-                            seen[j] = true;
-                            members.push(j);
-                            count += points[j].1;
-                            queue.push(j);
-                        }
-                        !near
-                    });
-                    if !list.is_empty() {
-                        grid.insert(key, list);
-                    }
-                }
-            }
-        }
-        members.sort_unstable();
-        groups.push(MarkGroup { at, members, count });
     }
     groups
 }
 
+/// The crosshatch of `poly`: lines both ways, 6 points apart, cut to its edges. The pattern moves
+/// with the polygon, and only lines that can cross `clip` are made.
 fn hatch_lines(poly: &[Pos2], clip: Rect) -> Vec<[Pos2; 2]> {
     let mut out = Vec::new();
     if poly.len() < 3 {
         return out;
     }
-    let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
-    for p in poly {
-        min_x = min_x.min(p.x);
-        max_x = max_x.max(p.x);
-        min_y = min_y.min(p.y);
-        max_y = max_y.max(p.y);
-    }
-    let (min_x, max_x, min_y, max_y) = (min_x.max(clip.left()), max_x.min(clip.right()), min_y.max(clip.top()), max_y.min(clip.bottom()));
+    let r = Rect::from_points(poly).intersect(clip);
+    let (min_x, max_x, min_y, max_y) = (r.left(), r.right(), r.top(), r.bottom());
     if min_x > max_x || min_y > max_y {
         return out;
     }
@@ -241,9 +209,10 @@ fn hatch_lines(poly: &[Pos2], clip: Rect) -> Vec<[Pos2; 2]> {
         let c_of = |x: f32, y: f32| x * nx + y * ny;
         let c_min = c_of(min_x, min_y).min(c_of(min_x, max_y)).min(c_of(max_x, min_y)).min(c_of(max_x, max_y));
         let c_max = c_of(min_x, min_y).max(c_of(min_x, max_y)).max(c_of(max_x, min_y)).max(c_of(max_x, max_y));
-        let mut k = (c_min / step).ceil() as i64;
-        while (k as f32) * step <= c_max {
-            let c = (k as f32) * step;
+        let origin = c_of(poly[0].x, poly[0].y);
+        let mut k = ((c_min - origin) / step).ceil() as i64;
+        while origin + (k as f32) * step <= c_max {
+            let c = origin + (k as f32) * step;
             let mut hits = Vec::new();
             for (i, &a) in poly.iter().enumerate() {
                 let b = poly[(i + 1) % n];
@@ -282,19 +251,6 @@ fn is_convex(poly: &[Pos2]) -> bool {
         turn = cross;
     }
     true
-}
-
-fn longer_side(polys: &[Vec<Pos2>]) -> Option<f32> {
-    let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
-    let mut any = false;
-    for p in polys.iter().flatten() {
-        any = true;
-        min_x = min_x.min(p.x);
-        max_x = max_x.max(p.x);
-        min_y = min_y.min(p.y);
-        max_y = max_y.max(p.y);
-    }
-    any.then_some((max_x - min_x).max(max_y - min_y))
 }
 
 fn screen_polys(m: &DrcMarker, xf: &view::Xf) -> Vec<Vec<Pos2>> {
@@ -369,12 +325,15 @@ pub(super) fn draw_marks(p: &egui::Painter, xf: &view::Xf, board: usize, marks: 
     let mut rule_marks = Vec::new();
     for (i, m) in marks.iter().enumerate() {
         let at = xf.p(m.at);
-        if !clip.expand(24.0).contains(at) {
+        // The area can be in view when its middle is not.
+        let polys = if m.style == MarkStyle::Rule { screen_polys(m, xf) } else { vec![] };
+        let bounds = polys.iter().fold(Rect::NOTHING, |r, poly| r.union(Rect::from_points(poly)));
+        let large = !polys.is_empty() && bounds.size().max_elem() >= 12.0;
+        if !(if large { clip.intersects(bounds.expand(4.0)) } else { clip.expand(24.0).contains(at) }) {
             continue;
         }
         if m.style == MarkStyle::Rule {
-            let polys = screen_polys(m, xf);
-            if longer_side(&polys).is_some_and(|s| s >= 12.0) {
+            if large {
                 draw_rule_area(p, &polys, clip);
                 if let Some(q) = hover {
                     let world = xf.world(q);
@@ -430,14 +389,8 @@ pub(super) fn draw_marks(p: &egui::Painter, xf: &view::Xf, board: usize, marks: 
                 let messages: Vec<&str> = marks[first].messages.iter().map(String::as_str).collect();
                 open_tooltip(p, id, at, "Design rule violation", &messages, 0);
             } else {
-                let mut messages: Vec<&str> = Vec::new();
-                for &member in &g.members {
-                    for message in &marks[rule_marks[member]].messages {
-                        if !messages.contains(&message.as_str()) {
-                            messages.push(message.as_str());
-                        }
-                    }
-                }
+                let mut told = HashSet::new();
+                let mut messages: Vec<&str> = g.members.iter().flat_map(|&i| &marks[rule_marks[i]].messages).map(String::as_str).filter(|m| told.insert(*m)).collect();
                 let more = messages.len().saturating_sub(8);
                 messages.truncate(8);
                 open_tooltip(p, id, at, "Design rule violation", &messages, more);
@@ -881,6 +834,24 @@ mod tests {
         assert_eq!(groups[1].at, pos2(100.0, 100.0));
         assert_eq!(groups[1].members, [2, 3]);
         assert_eq!(groups[1].count, 4);
+    }
+
+    #[test]
+    fn a_dense_row_of_markers_stays_a_row() {
+        let row: Vec<_> = (0..100).map(|i| (pos2(i as f32 * 10.0, 0.0), 1)).collect();
+        let groups = group_marks(&row);
+        assert_eq!(groups.len(), 50);
+        assert!(groups.iter().all(|g| g.count == 2));
+    }
+
+    #[test]
+    fn the_hatch_moves_with_its_area() {
+        let clip = Rect::from_min_max(pos2(-500.0, -500.0), pos2(500.0, 500.0));
+        let square = [pos2(0.0, 0.0), pos2(50.0, 0.0), pos2(50.0, 50.0), pos2(0.0, 50.0)];
+        let by = vec2(3.0, 1.0);
+        let (still, moved) = (hatch_lines(&square, clip), hatch_lines(&square.map(|p| p + by), clip));
+        assert_eq!(still.len(), moved.len());
+        assert!(still.iter().zip(&moved).all(|(a, b)| (a[0] + by).distance(b[0]) < 0.01 && (a[1] + by).distance(b[1]) < 0.01));
     }
 
     #[test]
