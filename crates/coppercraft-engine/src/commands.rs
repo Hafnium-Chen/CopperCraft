@@ -65,7 +65,7 @@ mod trackedit;
 mod selmore;
 mod boardshape;
 mod planning;
-mod routeclean;
+pub(crate) mod routeclean;
 pub mod libupdate;
 pub mod choosefp;
 pub mod contribute;

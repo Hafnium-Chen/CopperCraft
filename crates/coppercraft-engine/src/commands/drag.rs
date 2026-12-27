@@ -1312,7 +1312,10 @@ mod board_tests {
         line(&mut s, 0, (2 * MM, -3 * MM), (2 * MM, 0), "A");
         let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": t}, {"in": "board", "board": 0, "id": other}], "dx": 0, "dy": "1mm"})).unwrap();
         assert_eq!(r["tracks_added"], 1);
-        assert!(s.project.boards[0].items.iter().any(|i| matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == pt(2 * MM, 0) && b == pt(2 * MM, MM))));
+        // The piece added goes on in a straight line from the branch, so they are one track.
+        assert_eq!(r["joined"].as_array().map(Vec::len), Some(1), "{r}");
+        let ends = [pt(2 * MM, -3 * MM), pt(2 * MM, MM)];
+        assert!(s.project.boards[0].items.iter().any(|i| matches!(i.kind, pcb::Kind::Track { a, b, .. } if ends == [a, b] || ends == [b, a])));
     }
 
     fn to_overlay(s: &mut Session) {

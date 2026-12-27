@@ -87,7 +87,8 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<Plan> {
     // Only this net matters: its copper, and the pads its tracks may end in.
     let mut work = b.clone();
     work.items.retain(|i| i.net == Some(net) || matches!(i.kind, pcb::Kind::Pad(_)));
-    only_near(&mut work, net);
+    let near = Near::new(work.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| line_box(&i.kind)).collect(), 0);
+    only_near(&mut work, Some(net), &near);
     let pieces = split(&mut work, net, &fresh);
     // The graph is of tracks, vias and pads. Laying out a ground net's pours takes far longer, so that
     // waits until a loop is found.
@@ -188,7 +189,7 @@ fn leans_on_unsure_pours(b: &pcb::Board, work: &pcb::Board, whole: &World, net: 
 }
 
 /// The box around a track or arc.
-fn line_box(k: &pcb::Kind) -> Option<Rect> {
+pub(super) fn line_box(k: &pcb::Kind) -> Option<Rect> {
     match k {
         pcb::Kind::Track { a, b, width, .. } => Some(Rect::new(*a, *b).inflate(*width)),
         pcb::Kind::Arc { arc, width, .. } => Some(Rect::new(arc.centre, arc.centre).inflate(arc.radius + width)),
@@ -196,12 +197,12 @@ fn line_box(k: &pcb::Kind) -> Option<Rect> {
     }
 }
 
-/// Leave of the parts only copper of `net` and pads near its routing, and leave out the rules: most
+/// Leave of the parts only copper of `net` and pads `near` the routing, and leave out the rules: most
 /// of a big board is neither, and laying it all out takes longer than all the rest.
-fn only_near(b: &mut pcb::Board, net: pcb::NetId) {
-    let near = Near::new(b.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| line_box(&i.kind)).collect(), 0);
-    let counts = |c: &pcb::Component, i: &pcb::Item| i.net == Some(net) || match &i.kind {
-        pcb::Kind::Pad(p) => p.net == Some(net) || {
+pub(super) fn only_near(b: &mut pcb::Board, net: Option<pcb::NetId>, near: &Near) {
+    let own = |n: Option<pcb::NetId>| n.is_some() && n == net;
+    let counts = |c: &pcb::Component, i: &pcb::Item| own(i.net) || match &i.kind {
+        pcb::Kind::Pad(p) => own(p.net) || {
             // Its corners however it is turned, on any layer, and a hole wider than it.
             let sizes = [Some(p.size), p.bottom.map(|s| s.1), p.mid.map(|s| s.1)];
             let reach = sizes.into_iter().flatten().map(|s| s.x + s.y).max().unwrap_or(0) + p.hole.as_ref().map_or(0, |h| h.diameter + h.slot.unwrap_or(0));
