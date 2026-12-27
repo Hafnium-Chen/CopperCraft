@@ -111,6 +111,15 @@ fn replaces(s: &crate::Session, dest: &Path) -> bool {
     dest.is_file() && dest.canonicalize().ok() != current(s)
 }
 
+/// Whether `dest` is in the folder of the project this session was opened from or last saved to.
+fn in_own_folder(s: &crate::Session, dest: &Path) -> bool {
+    let dir = |p: &Path| {
+        let folder = if p.is_dir() { p } else { p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")) };
+        folder.canonicalize().ok()
+    };
+    s.path.as_deref().and_then(dir).is_some_and(|own| dir(dest).as_ref() == Some(&own))
+}
+
 /// Save the project to `path`, over another project's file when that is what it is. Returns the
 /// file written, and a line for each thing done here that the user would not expect: a file that
 /// should have gone to the Trash and is still there, a document that made way for somebody else's.
@@ -207,7 +216,7 @@ pub(super) fn tell(out: &mut serde_json::Value, fate: Option<crate::Fate>) {
     let Some(fate) = fate else { return };
     if !fate.kept.is_empty() && let Some(warnings) = out["warnings"].as_array_mut() {
         let why = if fate.unsure { "it is not in what is open here" } else { "added on disk since it was opened here" };
-        warnings.push(json!(format!("{} stayed in the project: {why}. Open the project again to see it", fate.kept.join(", "))));
+        warnings.push(json!(format!("{} stayed in the project: {why}", fate.kept.join(", "))));
     }
     if !fate.unsure && let Some(project) = &fate.project && let Some(warnings) = out["warnings"].as_array_mut() {
         warnings.push(json!(format!("{project} itself had changed on disk too (its {}), and now has what is open here", crate::Fate::PROJECT_HOLDS)));
@@ -222,7 +231,7 @@ pub(super) fn tell(out: &mut serde_json::Value, fate: Option<crate::Fate>) {
 /// Refuse to save over what another program or git wrote to this project's files since they were
 /// read, unless `overwrite` asks for it.
 pub(super) fn check_disk(s: &crate::Session, dest: &Path, overwrite: bool) -> crate::Result<()> {
-    if overwrite || !dest.is_file() || replaces(s, dest) {
+    if overwrite || replaces(s, dest) || !dest.is_file() && !in_own_folder(s, dest) {
         return Ok(());
     }
     let changed = s.changed_on_disk();
