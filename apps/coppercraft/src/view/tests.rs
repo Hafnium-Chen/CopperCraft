@@ -260,6 +260,23 @@ fn text_on_pins_100_mil_apart_fits_between_them() {
 }
 
 #[test]
+fn a_blanket_is_picked_by_its_flag_and_inside() {
+    let mil = 25_400;
+    let b = sch::Blanket {
+        points: vec![pt(1000 * mil, 800 * mil), pt(3000 * mil, 800 * mil), pt(3000 * mil, 2000 * mil), pt(1000 * mil, 2000 * mil)],
+        name: "HighSpeed".into(),
+        ..Default::default()
+    };
+    let flag = coppercraft_model::sch_look::blanket(&b).unwrap();
+    let place = sch::LabelPlace { text: b.name.clone(), at: flag.label, anchor: flag.anchor, size: coppercraft_model::sch_look::TEXT_H, angle: 0.0, flipped: false };
+    let label = label_box(&pcb::TextFont::Stroke, &place);
+    let sheet = sheet_of(vec![sch::Item { id: coppercraft_model::Id(7), origin: None, style: Default::default(), kind: sch::Kind::Blanket(b) }]);
+    assert_eq!(pick_sheet(&sheet, flag.circle.0, 0), Some(7), "the flag's circle picks the blanket");
+    assert_eq!(pick_sheet(&sheet, label.centre(), 0), Some(7), "its name picks the blanket");
+    assert_eq!(pick_sheet(&sheet, pt(2000 * mil, 1400 * mil), 0), Some(7), "inside away from the edge still picks it");
+}
+
+#[test]
 fn net_label_box_marks_the_connection_point() {
     let mil = 25_400;
     let mut items = vec![wire(1, pt(0, 0), pt(1000 * mil, 0))];
