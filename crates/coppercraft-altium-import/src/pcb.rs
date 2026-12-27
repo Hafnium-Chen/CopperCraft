@@ -405,15 +405,15 @@ fn far_object(d: &PcbDoc) -> Option<&'static str> {
     let outline_far = |r: &PropRecord| {
         let v = r.values();
         let side_far = |s: String| coppercraft_model::rules::parse_length(&s).is_none_or(|nm| far(nm as f64, 0.0));
-        r.pairs().iter().filter_map(|(k, _)| k.strip_prefix("VX").filter(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()))).any(|n| ["VX", "VY"].iter().any(|p| v.get(&format!("{p}{n}")).is_some_and(|s| side_far(s))))
+        r.pairs().iter().filter_map(|(k, _)| k.strip_prefix("VX").filter(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()))).any(|n| ["VX", "VY"].iter().any(|p| v.get(&format!("{p}{n}")).is_some_and(side_far)))
     };
     if d.regions().iter().any(|r| ring_far(&r.outline(false)) || r.holes(false).unwrap_or_default().iter().any(|h| ring_far(h))) {
         return Some("region");
     }
-    if d.polygons().iter().any(|r| outline_far(r)) {
+    if d.polygons().iter().any(outline_far) {
         return Some("polygon");
     }
-    if d.board().is_some_and(|r| outline_far(r)) {
+    if d.board().is_some_and(outline_far) {
         return Some("board outline");
     }
     if d.bodies().iter().any(|b| ring_far(&b.outline(false))) {
