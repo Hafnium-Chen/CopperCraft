@@ -89,7 +89,8 @@ fn read(raw: &[u8]) -> Option<(Vec<u8>, (f64, f64))> {
     } else {
         return None;
     };
-    let limits = image::Limits { max_image_width: Some(MAX_SIDE), max_image_height: Some(MAX_SIDE), ..Default::default() };
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height) = (Some(MAX_SIDE), Some(MAX_SIDE));
     let mut probe = image_reader(raw)?;
     probe.limits(limits.clone());
     let (w, h) = probe.into_dimensions().ok()?;
