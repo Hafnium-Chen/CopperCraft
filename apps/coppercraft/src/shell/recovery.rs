@@ -37,7 +37,7 @@ pub(super) struct Confirm {
     pub text: String,
     /// The button that goes ahead.
     pub yes: &'static str,
-    /// The command it runs, with its params.
+    /// The command it runs, with its params; empty when the button only closes it.
     pub run: (&'static str, Value),
     /// Offer to open this project again as it is on disk instead.
     pub reload: Option<PathBuf>,
@@ -197,6 +197,7 @@ impl Shell {
         use super::dialog::{Part, Popup, Size, button, main_button};
         let Some(c) = &self.rec.confirm else { return };
         let (mut go, mut reload, mut cancel) = (false, false, false);
+        let ok_only = c.run.0.is_empty();
         let shown = Popup { id: "confirm", title: c.title, subtitle: "", size: Size::Small }.show_modal(ctx, |ui, part| match part {
             Part::Body => {
                 ui.label(&c.text);
@@ -204,7 +205,7 @@ impl Shell {
             Part::Buttons => {
                 go |= main_button(ui, c.yes, true).clicked();
                 reload |= c.reload.is_some() && button(ui, "Reload").clicked();
-                cancel |= button(ui, "Cancel").clicked();
+                cancel |= !ok_only && button(ui, "Cancel").clicked();
             }
             Part::Status => {}
         });
@@ -212,15 +213,23 @@ impl Shell {
             return;
         }
         let Some(c) = self.rec.confirm.take() else { return };
-        if go {
+        let save_first = c.run.0 == super::outjob_doc::SAVE_FIRST;
+        if go && save_first {
+            self.oj_save_then();
+        } else if go && !c.run.0.is_empty() {
             if super::engine_run::slow(c.run.0) {
                 self.engine_start(c.run.0, c.run.1);
             } else {
                 self.engine(c.run.0, c.run.1);
             }
-        } else if let Some(path) = c.reload.filter(|_| reload) {
-            self.rec.reloading = Some(path.clone());
-            self.open_reporting(&path);
+        } else if !go {
+            if save_first {
+                self.oj_cancel_pending();
+            }
+            if let Some(path) = c.reload.filter(|_| reload) {
+                self.rec.reloading = Some(path.clone());
+                self.open_reporting(&path);
+            }
         }
     }
 
