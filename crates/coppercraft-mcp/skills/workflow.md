@@ -65,7 +65,7 @@ A project imported by an older version keeps the pin's own name: import it again
 
 1. **Spec.** Write down the parts, nets and board size before placing anything. `library.search {"query": "0603 res"}`
    lists the parts you can place.
-2. **Project and sheet.** `project.new {"name": ...}`, then `sch.sheet.add {"name": "Main"}`.
+2. **Project and sheet.** `project.new {"name": ...}`, then `sch.sheet.add {"name": "Main"}`. `project.font {"font": "Inter"}` sets the project's font for its sheets and new board text (`"stroke"` for none).
 3. **Place parts.** `sch.place.part {"sheet": 0, "part": "RES-0603", "at": ["1700mil", "1200mil"], "value": "1k"}`.
    To put a two-pin part (resistor, capacitor, LED) into a wire that is already there, place it on the wire with both pins and give
    `"inline": true`: the piece of wire between the pins is taken out, so each pin has its own net, and `wires_split` names the wire
