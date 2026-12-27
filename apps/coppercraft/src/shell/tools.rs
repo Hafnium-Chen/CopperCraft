@@ -625,6 +625,8 @@ impl Shell {
             if resp.double_clicked() {
                 self.cross.centre |= self.tool == Tool::Select && self.st.tool.is_none();
                 self.tool_click(raw, Click::Double, tol);
+            // Before the click picks: Ctrl on the border of the selected polygon would let go of it.
+            } else if resp.clicked() && !busy && self.poly_click(raw, tol) {
             } else if resp.clicked() {
                 self.tool_click(raw, if ctrl && self.tool == Tool::Select { Click::Ctrl } else { Click::Left }, tol);
             } else if right {
