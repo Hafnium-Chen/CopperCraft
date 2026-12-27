@@ -15,7 +15,7 @@ const MODES: [&str; 2] = ["SOLDERMASKEXPANSIONMODE", "PASTEMASKEXPANSIONMODE"];
 
 pub(crate) fn of_via(v: &ap::Via) -> ViaMask {
     let (top, bottom) = v.tented();
-    ViaMask { open: Sides { top: !top, bottom: !bottom }, expansion: (v.mask_from_rule() == Some(false)).then(|| nm(v.mask_expansion().0)) }
+    ViaMask { open: Sides { top: !top, bottom: !bottom }, expansion: (v.mask_from_rule() == Some(false)).then(|| nm(v.mask_expansion().0)), protection: None }
 }
 
 /// What the solder mask settings of `d` have that a board here cannot hold.

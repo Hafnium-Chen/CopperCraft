@@ -477,7 +477,7 @@ mod tests {
     #[test]
     fn a_bare_via_and_no_tented_pad_is_an_opening_for_silk_to_mask() {
         let mut b = Board::default();
-        let via = |open| item(1, None, pcb::Kind::Via(Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: pcb::ViaMask { open, expansion: None } }));
+        let via = |open| item(1, None, pcb::Kind::Via(Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: pcb::ViaMask { open, expansion: None, protection: None } }));
         b.items = vec![via(Sides::default()).into(), silk(2, pt(mm(-1.0), 0), pt(mm(1.0), 0)).into()];
         assert!(kinds(&b).is_empty(), "a via is covered unless it says otherwise");
         for (open, found) in [(Sides { top: true, bottom: false }, 1), (Sides { top: false, bottom: true }, 0)] {

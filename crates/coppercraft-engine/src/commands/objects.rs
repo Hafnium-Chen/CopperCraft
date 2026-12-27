@@ -593,7 +593,7 @@ mod tests {
         assert_eq!((pe.tented, pe.mask), (Sides { top: false, bottom: true }, Some(-50_000)));
         s.run("edit.undo", json!({})).unwrap();
         let (vm, pe) = state(&s);
-        assert_eq!((vm, pe), (ViaMask { open: Sides { top: true, bottom: true }, expansion: None }, Expansion::default()), "undo brings back open with no expansion");
+        assert_eq!((vm, pe), (ViaMask { open: Sides { top: true, bottom: true }, expansion: None, protection: None }, Expansion::default()), "undo brings back open with no expansion");
         s.run("pcb.items.set", json!({"items": items, "mask": "covered", "mask_expansion": "0.08mm"})).unwrap();
         let (vm, pe) = state(&s);
         assert_eq!((vm.expansion, pe.mask), (Some(80_000), Some(80_000)), "a covered item keeps its expansion");

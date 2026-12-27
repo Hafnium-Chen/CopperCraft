@@ -17,7 +17,7 @@ fn item(kind: Kind) -> pcb::Item {
 }
 
 fn via(x: f64, open: Sides, from: Layer, to: Layer) -> pcb::Item {
-    item(Kind::Via(Via { at: pt(mm(x), mm(40.0)), diameter: mm(0.8), hole: mm(0.4), from, to, mask: ViaMask { open, expansion: None } }))
+    item(Kind::Via(Via { at: pt(mm(x), mm(40.0)), diameter: mm(0.8), hole: mm(0.4), from, to, mask: ViaMask { open, expansion: None, protection: None } }))
 }
 
 /// What each pad is on, whether it has a hole, the sides the mask covers, and the layers KiCad

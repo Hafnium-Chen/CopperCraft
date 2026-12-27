@@ -292,7 +292,7 @@ fn mask_paste_and_silk() {
 #[test]
 fn vias_left_bare_open_the_mask_and_tented_pads_close_it() {
     let sides = |top, bottom| Sides { top, bottom };
-    let via = |x: f64, to: u8, open, expansion| item(Kind::Via(Via { at: pt(mm(x), mm(5.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(to), mask: ViaMask { open, expansion } }));
+    let via = |x: f64, to: u8, open, expansion| item(Kind::Via(Via { at: pt(mm(x), mm(5.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(to), mask: ViaMask { open, expansion, protection: None } }));
     let mut b = Board { name: "v".into(), ..Default::default() };
     b.stack.layers = (0..4).map(|i| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{}", i + 1), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None, altium: None }).collect();
     b.items = [

@@ -269,7 +269,7 @@ impl Shell {
                         ui.end_row();
                         ui.label("");
                         ui.vertical(|ui| {
-                            if let Some(f) = super::super::font_pick::picker_as(ui, "label_font", &self.opts.label_font, "Default") {
+                            if let Some(f) = super::super::font_pick::picker_as(ui, "label_font", "Font", &self.opts.label_font, "Default") {
                                 self.opts.label_font = f;
                             }
                         });
