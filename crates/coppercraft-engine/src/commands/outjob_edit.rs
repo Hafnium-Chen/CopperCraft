@@ -507,45 +507,41 @@ pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, 
         }
         let file = match id {
             "drc_report" => {
-                let drc = s.run("pcb.drc", json!({"board": board, "limit": 0}))?;
-                // No count is no pass.
-                if drc["errors"].as_u64() != Some(0) {
-                    failed.push(format!("design rules check: {}", drc["message"].as_str().unwrap_or("violations")));
+                let drc = super::design::drc_result(s, board, Some(0), false)?;
+                if drc.errors != 0 {
+                    let (count, errors) = (drc.count as u64, drc.errors as u64);
+                    failed.push(format!("design rules check: {}", crate::check_summary("Design rule check", count, errors, count - errors)));
                 }
-                (format!("{name}-DRC.html"), super::drc_report::html(&name, &board_name, &date, &drc).0.into_bytes())
+                (format!("{name}-DRC.html"), super::drc_report::html(&name, &board_name, &date, &json!(drc)).0.into_bytes())
             }
             "erc_report" => {
                 use coppercraft_connect::erc_options::Level;
 
-                let erc = s.run("sch.erc", json!({}))?;
-                let list = erc["violations"].as_array().cloned().unwrap_or_default();
-                let rows: Vec<(bool, Vec<String>)> = list.iter().enumerate().map(|(i, x)| {
-                    let f = |k: &str| x.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-                    let level = x["severity"].as_str().and_then(Level::parse).unwrap_or(Level::Warning);
-                    (!level.blocking(), vec![(i + 1).to_string(), level.name().into(), f("message"), f("fix")])
+                let found = super::check::erc_with_library(s);
+                let rows: Vec<(bool, Vec<String>)> = found.iter().enumerate().map(|(i, x)| {
+                    let level = Level::parse(x.severity).unwrap_or(Level::Warning);
+                    (!level.blocking(), vec![(i + 1).to_string(), level.name().into(), x.message.clone(), x.fix.clone()])
                 }).collect();
-                let errors = erc["errors"].as_u64().unwrap_or(list.len().max(1) as u64);
+                let errors = found.iter().filter(|x| x.blocking()).count();
                 if errors > 0 {
                     failed.push(format!("electrical rules check: {errors} error(s)"));
                 }
-                let verdict = if list.is_empty() { "ERC passed: no violations".to_string() } else { format!("ERC finished: {errors} error(s), {} warning(s)", (list.len() as u64).saturating_sub(errors)) };
+                let verdict = if found.is_empty() { "ERC passed: no violations".to_string() } else { format!("ERC finished: {errors} error(s), {} warning(s)", found.len() - errors) };
                 (format!("{name}-ERC.html"), page("Electrical Rules Check Report", [&name, &board_name, &date], errors == 0, &verdict, &["No.", "Severity", "Message", "How to fix"], &rows))
             }
             _ => {
-                let check = s.run("design.check", json!({"board": board, "variant": variant.as_deref().unwrap_or(""), "limit": 0}))?;
-                let ready = check["ready"].as_bool().unwrap_or(false);
-                if !ready {
-                    let names: Vec<&str> = check["failing"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-                    failed.push(format!("design check{}: {}", variant.as_ref().map_or(String::new(), |v| format!(" of variant {v}")), names.join(", ")));
+                let check = super::check::design_check(s, board, Some(variant.as_deref().unwrap_or("")), 0)?;
+                if !check.ready {
+                    failed.push(format!("design check{}: {}", variant.as_ref().map_or(String::new(), |v| format!(" of variant {v}")), check.failing.join(", ")));
                 }
-                let rows: Vec<(bool, Vec<String>)> = check["checks"].as_array().into_iter().flatten().map(|c| {
-                    let ok = c["ok"].as_bool().unwrap_or(false);
-                    let details: Vec<String> = c["details"].as_array().into_iter().flatten().map(detail).collect();
-                    let what = if ok { "Passed".to_string() } else { format!("{} found", c["count"].as_u64().unwrap_or(details.len() as u64)) };
-                    (ok || !c["blocking"].as_bool().unwrap_or(true), vec![c["name"].as_str().unwrap_or("").to_string(), what, details.join("; "), if ok { String::new() } else { c["fix"].as_str().unwrap_or("").to_string() }])
+                let rows: Vec<(bool, Vec<String>)> = check.checks.iter().map(|c| {
+                    let ok = c.ok;
+                    let details: Vec<String> = c.details.iter().map(detail).collect();
+                    let what = if ok { "Passed".to_string() } else { format!("{} found", c.count) };
+                    (ok || !c.blocking, vec![c.name.to_string(), what, details.join("; "), if ok { String::new() } else { c.fix.clone() }])
                 }).collect();
-                let verdict = if ready { "Ready to order: every blocking check passes".to_string() } else { format!("Not ready to order: {} blocking check(s) fail", check["failing"].as_array().map_or(0, Vec::len)) };
-                (format!("{name}-Design-Check.html"), page("Design Check Report", [&name, &variant.as_ref().map_or(board_name.clone(), |v| format!("{board_name}, variant {v}")), &date], ready, &verdict, &["Check", "Result", "Details", "How to fix"], &rows))
+                let verdict = if check.ready { "Ready to order: every blocking check passes".to_string() } else { format!("Not ready to order: {} blocking check(s) fail", check.failing.len()) };
+                (format!("{name}-Design-Check.html"), page("Design Check Report", [&name, &variant.as_ref().map_or(board_name.clone(), |v| format!("{board_name}, variant {v}")), &date], check.ready, &verdict, &["Check", "Result", "Details", "How to fix"], &rows))
             }
         };
         out.insert((id, variant), vec![file]);

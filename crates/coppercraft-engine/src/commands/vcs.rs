@@ -322,9 +322,9 @@ cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab
             s.run("project.save", json!({}))?;
         }
         super::needs::ready(s)?;
-        let check = s.run("design.check", json!({"board": a.board}))?;
-        if check["ready"] != json!(true) {
-            let failing: Vec<String> = check["checks"].as_array().into_iter().flatten().filter(|c| c["blocking"] == json!(true) && c["ok"] != json!(true)).map(|c| format!("{} ({})", c["name"].as_str().unwrap_or("?"), c["fix"].as_str().unwrap_or(""))).collect();
+        let check = super::check::design_check(s, a.board, None, 50)?;
+        if !check.ready {
+            let failing: Vec<String> = check.checks.iter().filter(|c| c.blocking && !c.ok).map(|c| format!("{} ({})", c.name, c.fix)).collect();
             return Err(Error::Refused(format!("design.check is not ready, so nothing was released: {}", failing.join("; "))));
         }
         let mut params = json!({"board": a.board, "dir": dir, "export_anyway": a.export_anyway});
