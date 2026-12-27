@@ -432,6 +432,23 @@ pub fn same_copper(before: &Board, after: &mut Board, layers: &[Layer]) {
     }
 }
 
+/// The [`stale`] pours of `board` that what changed since `was` has a part in: not those that were
+/// out of date before and are poured from the same things now. Their fills are to be as in `was`.
+pub fn stale_since(board: &Board, was: &Board) -> Vec<Id> {
+    let mut old = stale(board);
+    // Looking at the board before takes as long again, so only for these.
+    if !old.is_empty() {
+        let of = |b: &Board| {
+            let s = Settings::from_board(b);
+            let pours: Vec<usize> = (0..b.items.len()).filter(|i| old.contains(&b.items[*i].id)).collect();
+            stamps(&Book::of(b), &pours, &s, &flat::flatten(b, s.tolerance.max(100))).into_iter().map(|(i, h)| (b.items[i].id, h)).collect::<BTreeMap<_, _>>()
+        };
+        let (now, before) = (of(board), of(was));
+        old.retain(|id| now.get(id) != before.get(id));
+    }
+    old
+}
+
 /// [`stale`], with the board's copper `cu` flattened already.
 fn stale_among(board: &Board, s: &Settings, cu: &[Cu], count: &dyn Fn(Id) -> bool) -> Vec<Id> {
     let book = Book::of(board);

@@ -587,6 +587,7 @@ A project imported by an older version keeps the pin's own name: import it again
     (`pcb.stackup.layer {"layer": "GND", "kind": "plane"}`) or pick it. `{"layer": "Bottom Layer", "top_ref": "GND", "bottom_ref": "none"}` changes them and `"off": true` drops a layer.
     `pcb.impedance {"board": 0}` lists every profile with each layer's `width`, `gap` and achieved `z` (nm and ohms), or the
     `error` that stopped it (no Dk, no reference). It follows the stack: change a dielectric and the widths change.
+    `pcb.impedance.suggest {"board": 0}` reads the board's texts for targets such as "90 ohm" or "50R single ended" and lists suggested profiles with their target, kind, layers and text, without working out any widths.
     On a board from Altium a rule keeps the sizes Altium worked out, on each layer where the stack and the profile are
     still as Altium had them. The command that changes them names the rule in `warnings` and says whether to run `pcb.drc`. Profiles
     save in the .ccpcb; `pcb.impedance.delete` removes one. Thickness and Dk go into the job file (`DielectricConstant`) and the fab drawing's stackup table. The stackup also goes into the

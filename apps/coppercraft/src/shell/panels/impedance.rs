@@ -8,13 +8,76 @@ use coppercraft_model::pcb::{self, StackKind};
 use egui::{Color32, Ui, vec2};
 use serde_json::{Value, json};
 
-/// A profile name not yet on the board: `base`, then `base 2`, `base 3`...
-fn fresh(b: &pcb::Board, base: &str) -> String {
-    (1..).map(|n| if n == 1 { base.to_string() } else { format!("{base} {n}") }).find(|n| !b.impedance.iter().any(|p| p.name.eq_ignore_ascii_case(n))).unwrap_or_default()
+/// A profile one text on the board asks for, as `pcb.impedance.suggest` reports it.
+#[derive(Clone)]
+struct Suggestion {
+    name: String,
+    target: Value,
+    differential: bool,
+    coplanar: bool,
+    text: String,
+}
+
+impl Suggestion {
+    fn parse(v: &Value) -> Option<Self> {
+        Some(Suggestion {
+            name: v["name"].as_str()?.to_string(),
+            target: v["target"].clone(),
+            differential: v["differential"].as_bool()?,
+            coplanar: v["coplanar"].as_bool().unwrap_or(false),
+            text: v["text"].as_str()?.to_string(),
+        })
+    }
+}
+
+/// What `pcb.impedance.suggest` found for a board, and which lines are ticked.
+#[derive(Clone, Default)]
+struct SuggestCache {
+    key: Option<(u64, u64, usize)>,
+    rows: Vec<(Suggestion, bool)>,
+}
+
+fn shortened(text: &str) -> String {
+    let mut out: String = text.chars().take(160).collect();
+    if out.len() < text.len() {
+        out += "...";
+    }
+    out
 }
 
 impl Shell {
+    /// What `pcb.impedance.suggest` says of board `bi`, worked out again only when the design changes.
+    fn impedance_suggest(&mut self, ui: &mut Ui, bi: usize) -> Vec<(Suggestion, bool)> {
+        let key = (self.session.edits, self.session.project_replacement(), bi);
+        let id = egui::Id::unique(("impedance_suggest", bi));
+        if let Some(cache) = ui.data(|d| d.get_temp::<SuggestCache>(id))
+            && cache.key == Some(key)
+        {
+            return cache.rows;
+        }
+        let rows: Vec<(Suggestion, bool)> = self.session.run("pcb.impedance.suggest", json!({"board": bi})).ok()
+            .and_then(|v| v.get("suggestions").and_then(Value::as_array).cloned()).unwrap_or_default()
+            .iter().filter_map(Suggestion::parse)
+            .map(|s| { let ticked = !s.coplanar; (s, ticked) }).collect();
+        ui.data_mut(|d| d.insert_temp(id, SuggestCache { key: Some(key), rows: rows.clone() }));
+        rows
+    }
+
+    /// Keep the ticked lines while the design is as it was.
+    fn impedance_ticks(&self, ui: &mut Ui, bi: usize, rows: &[(Suggestion, bool)]) {
+        let key = (self.session.edits, self.session.project_replacement(), bi);
+        let id = egui::Id::unique(("impedance_suggest", bi));
+        let Some(mut cache) = ui.data(|d| d.get_temp::<SuggestCache>(id)) else { return };
+        if cache.key == Some(key) && cache.rows.len() == rows.len() {
+            for (row, (_, ticked)) in cache.rows.iter_mut().zip(rows) {
+                row.1 = *ticked;
+            }
+            ui.data_mut(|d| d.insert_temp(id, cache));
+        }
+    }
+
     pub(super) fn pn_impedance(&mut self, ui: &mut Ui, bi: usize) {
+        let mut suggest = if self.session.project.boards.get(bi).is_some_and(|b| b.impedance.is_empty()) { self.impedance_suggest(ui, bi) } else { vec![] };
         let Some(b) = self.session.project.boards.get(bi) else { return };
         let mm = self.units_mm;
         let len = move |t: String| if t.trim().parse::<f64>().is_ok() { format!("{}{}", t.trim(), if mm { "mm" } else { "mil" }) } else { t };
@@ -32,11 +95,11 @@ impl Shell {
             }
             ui.separator();
             if ui.button("+ Single Ended").on_hover_text("Add a 50 ohm single-ended profile").clicked() {
-                ops.push(("pcb.impedance.profile", json!({"board": bi, "name": fresh(b, "50R"), "target": 50})));
+                ops.push(("pcb.impedance.profile", json!({"board": bi, "name": imp::fresh_name(&b.impedance, "50R"), "target": 50})));
                 sel = b.impedance.len();
             }
             if ui.button("+ Differential").on_hover_text("Add a 90 ohm differential pair profile (USB)").clicked() {
-                ops.push(("pcb.impedance.profile", json!({"board": bi, "name": fresh(b, "90R Diff"), "target": 90, "differential": true})));
+                ops.push(("pcb.impedance.profile", json!({"board": bi, "name": imp::fresh_name(&b.impedance, "90R Diff"), "target": 90, "differential": true})));
                 sel = b.impedance.len();
             }
             if let Some(p) = b.impedance.get(sel)
@@ -47,7 +110,34 @@ impl Shell {
             }
         });
         let Some(p) = b.impedance.get(sel) else {
-            ui.weak("No impedance profiles yet. Add one, and Width or Differential Pairs Routing rules can take their widths from it.");
+            ui.weak("This board has no impedance profiles saved in it. Add one, and Width or Differential Pairs Routing rules can take their widths from it.");
+            if !suggest.is_empty() {
+                ui.add_space(4.0);
+                ui.weak("Texts on the board name these:");
+                let mut changed = false;
+                for (s, ticked) in &mut suggest {
+                    ui.horizontal(|ui| {
+                        let kind = if s.differential { "differential" } else { "single ended" };
+                        if ui.checkbox(ticked, format!("{} ohm, {kind}", s.target)).changed() {
+                            changed = true;
+                        }
+                        if s.coplanar {
+                            ui.weak("coplanar: not worked out by CopperCraft");
+                        }
+                    });
+                    ui.indent(("impedance_text", s.text.as_str()), |ui| ui.add(egui::Label::new(egui::RichText::new(shortened(&s.text)).weak()).wrap()));
+                }
+                if changed {
+                    self.impedance_ticks(ui, bi, &suggest);
+                }
+                if ui.button("Add Selected").clicked() {
+                    for (s, ticked) in &suggest {
+                        if *ticked {
+                            ops.push(("pcb.impedance.profile", json!({"board": bi, "name": s.name, "target": s.target, "differential": s.differential})));
+                        }
+                    }
+                }
+            }
             ui.data_mut(|d| d.insert_temp(sel_id, sel));
             self.engine_each(ops);
             return;

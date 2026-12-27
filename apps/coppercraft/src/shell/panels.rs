@@ -477,8 +477,22 @@ pub(in crate::shell) fn len_text(nm: Coord, mm: bool) -> String {
     format!("{}{}", len_number(nm, mm), if mm { "mm" } else { "mil" })
 }
 
+/// A grid for a command: the text of [`len_text`] where that is exact, so a message can name it as
+/// the person knows it, else nanometres.
+pub(in crate::shell) fn grid_param(nm: Coord, mm: bool) -> serde_json::Value {
+    let exact = len_number(nm, mm).parse::<f64>().is_ok_and(|n| (n * if mm { 1e6 } else { 25_400.0 }).round() as Coord == nm);
+    if exact { len_text(nm, mm).into() } else { nm.into() }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_grid_is_never_rounded() {
+        assert_eq!(super::grid_param(150_000, true), "0.15mm");
+        assert_eq!(super::grid_param(635_000, false), "25mil");
+        assert_eq!(super::grid_param(150_000, false), 150_000, "5.91mil is another grid");
+    }
+
     #[test]
     fn lengths_are_rounded_and_trimmed() {
         assert_eq!(super::len_text(150_000, true), "0.15mm");
