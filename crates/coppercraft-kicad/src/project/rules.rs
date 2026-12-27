@@ -125,9 +125,27 @@ fn atom(atom: &str) -> Option<(bool, String)> {
     Some((second, if not { format!("not {scope}") } else { scope }))
 }
 
+/// `text` without the brackets around all of it.
+fn bare(text: &str) -> &str {
+    let text = text.trim();
+    let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')).filter(|t| !t.trim().is_empty()) else { return text };
+    let (mut depth, mut name) = (0, false);
+    for c in inner.chars() {
+        match c {
+            '\'' => name = !name,
+            '(' if !name => depth += 1,
+            ')' if !name && depth == 0 => return text,
+            ')' if !name => depth -= 1,
+            _ => {}
+        }
+    }
+    if depth == 0 && !name { bare(inner) } else { text }
+}
+
 /// A custom rule's condition as pairs of scopes for its first and second object, any of which
 /// may fit, or the part of it that has no scope here.
 fn condition(text: &str) -> Result<Vec<[String; 2]>, String> {
+    let text = bare(text);
     text.split("||").map(|all| {
         let mut scopes: [Vec<String>; 2] = Default::default();
         for a in all.split("&&").map(str::trim).filter(|a| !a.is_empty() || !text.trim().is_empty()) {
@@ -633,7 +651,9 @@ mod tests {
         assert_eq!(one("A.hasNetclass('H*') && A.NetName == '/U?B*'"), ["NetClass Like 'H*' and Net Like '/U?B*'", "All"]);
         assert_eq!(condition("A.Type == 'Track' || B.Type == 'Pad'").unwrap(), [["(IsTrack or IsArc)", "All"], ["All", "IsPad"]]);
         assert_eq!(one(""), ["All", "All"]);
-        for no in ["A.Type == '*Text'", "A.NetClass == 'D*'", "A.NetClass == 'Default'", "A.NetClass != 'It'", "A.insideArea('x')", "!A.isPlated()", "(A.Type == 'Via')", "A.Type == 'Via' &&", "A.Layer == 'F.Cu'", "A.hasExactNetclass('It')"] {
+        assert_eq!(one("(A.NetName == 'A')"), ["InNet('A')", "All"]);
+        assert_eq!(one("( (A.NetName == 'Net-(R1)' && B.hasNetclass('H')) )"), ["InNet('Net-(R1)')", "InNetClass('H')"]);
+        for no in ["A.Type == '*Text'", "A.NetClass == 'D*'", "A.NetClass == 'Default'", "A.NetClass != 'It'", "A.insideArea('x')", "!A.isPlated()", "(A.Type == 'Via') || (A.Type == 'Pad')", "()", "(A.Type == 'Via'", "A.Type == 'Via' &&", "A.Layer == 'F.Cu'", "A.hasExactNetclass('It')"] {
             assert!(condition(no).is_err(), "{no}");
         }
         assert_eq!((length("8mil"), length("0.2 mm"), length("3deg"), length("0.2")), (Some(0.2032), Some(0.2), None, None));
