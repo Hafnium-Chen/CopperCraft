@@ -532,7 +532,12 @@ pub(super) fn ask(ctx: &egui::Context, title: &str, text: &str, buttons: &[(&str
 
 /// The question about an autosave of the project called `name`.
 fn offer_text(name: &str, p: &autosave::Pending) -> String {
-    let older = if p.older_than_files { " The files were saved elsewhere since, by another window or git: if you recover it, the next save asks before it replaces them." } else { "" };
+    let newer = match p.newer.len() {
+        0 => "The files were".into(),
+        n @ 1..=5 => format!("{} {}", p.newer.join(", "), if n == 1 { "was" } else { "were" }),
+        n => format!("{} and {} more files were", p.newer[..4].join(", "), n - 4),
+    };
+    let older = if p.older_than_files { format!(" {newer} saved elsewhere since, by another window or git: if you recover it, the next save asks before it replaces anything.") } else { String::new() };
     format!("{name} has work from {} that was autosaved but never saved, probably because CopperCraft closed unexpectedly{}.{older} Recover it, or discard it and keep the files as they are?", ago(p.saved_at), with_parts(&p.parts))
 }
 
@@ -770,6 +775,7 @@ mod tests {
         }
         let text = asked();
         assert!(text.contains("saved elsewhere since"), "{text}");
+        assert!(text.contains("Theirs.ccsch, Work.ccprj"), "the files are named: {text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
