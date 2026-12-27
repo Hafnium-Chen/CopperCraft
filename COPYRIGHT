@@ -26,5 +26,11 @@ logo as a trademark. TRADEMARKS.md says what you may do with them.
 
 Other people's work
 
+The keys of the KiCad keyboard preset, apps/coppercraft/keymap/kicad.toml, come from the source code of
+KiCad, copyright the KiCad developers, under the GNU General Public License, version 3 or later.
+
+crates/coppercraft-agent/src/process.rs is adapted from SolidCraft, copyright (c) 2026 SolidCraft
+contributors, under the MIT licence or the Apache License 2.0.
+
 CopperCraft is built with software and fonts that keep their own licences. Each installer has them in
 THIRD-PARTY.txt, which scripts/third_party.py writes.

@@ -143,7 +143,7 @@ Similar) take under 3 ms each; select connection up to 8 ms.
 
 ## Release speed check
 
-`scripts/bench/release_check.py` compares two builds before a release ([checklist](release-checklist.md))
+`scripts/bench/release_check.py` compares two builds before a release
 and fails when the new one is slower than `scripts/bench/limits.json` allows. It uses AFC v3.1 for opening,
 frames, tabs, schematic edits, import and the memory of a full repour (once for each build), and LimeSDR-PCIe
 for dragging on a board, 3D, repour, DRC and KiCad export.

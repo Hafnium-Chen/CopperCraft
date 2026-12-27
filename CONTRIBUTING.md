@@ -1,17 +1,27 @@
 # Contributing to CopperCraft
 
-Thanks for helping. CopperCraft is built by people and AI agents together, and it is built for both to use. Read [AGENTS.md](AGENTS.md) too: its rules apply to human contributors as much as to agents.
+Thanks for helping. **Bug reports and ideas are welcome now.** Code contributions open once the contributor agreement is ready, so please do not send pull requests yet.
 
-## Getting started
+CopperCraft is built by people and AI agents together, and it is built for both to use. Read [AGENTS.md](AGENTS.md) too: its rules apply to human contributors as much as to agents.
+
+## Bug reports and ideas
+
+Use the [issue forms](../../issues/new/choose).
+
+- **Try a finished board.** Work on a copy. Open it, move something and export it, then tell us what broke.
+- **Ask for a feature.** Say what you are trying to do, and how you do it today.
+- **Do not post private designs.** Issues here are public. Describe the problem, or make a small file that shows it.
+
+## Build it
 
 ```sh
-git clone <repo> && cd coppercraft
+git clone https://github.com/Impedance-Works/CopperCraft && cd CopperCraft
 cargo build
 cargo test --workspace
 cargo run -p coppercraft -- examples/led-board/design.json
 ```
 
-You need a recent stable Rust. The GUI pulls SolidCraft's UI crates as a pinned git dependency; the first build takes a while.
+The [README](README.md#build-it) lists what to install first. The app pulls SolidCraft's UI crates as a pinned git dependency; the first build takes a while.
 
 ## What a good change looks like
 
@@ -28,7 +38,7 @@ Parts are generated from parameters in `crates/coppercraft-parts/src/generate.rs
 
 ## Adding a command
 
-1. Define it with `cmd!` in `crates/coppercraft-engine/src/commands.rs` or `commands/design.rs`, with an id that follows the Altium-like namespace and matches `keymap/altium.toml` if it has a shortcut.
+1. Define it with `cmd!` in `crates/coppercraft-engine/src/commands.rs` or `commands/design.rs`, with an id like the command names in `apps/coppercraft/keymap/`, the same as there if it has a shortcut.
 2. Parse params with `params::<T>()`; accept units through `Len` and points through `P`.
 3. Return JSON with created ids; refuse with a message that names objects and the next step.
 4. Add it to `BUILT` in `apps/coppercraft/src/shell/soon.rs` if the app exposes it, so its Soon badge goes away and releases show it. `COPPERCRAFT_RELEASE_VIEW=1` gives a development build the release's view, without anything marked Soon.
@@ -37,15 +47,15 @@ Parts are generated from parameters in `crates/coppercraft-parts/src/generate.rs
 ## Altium and KiCad compatibility
 
 - Altium files must round-trip byte for byte when nothing was edited. Readers keep unknown fields; writers re-encode only edited records.
-- Work out file formats from files and public write-ups. KiCad's importer is GPL and belongs to its authors: read it for understanding if you must, never copy from it. We could not offer CopperCraft under another licence with their code in it.
-- Never commit customer design files. Use `COPPERCRAFT_CORPUS` to point tests at a local corpus.
+- Work out file formats from files and public write-ups. KiCad's importer is GPL and belongs to its authors: read it for understanding if you must, never copy from it.
+- Never commit private design files. Use `COPPERCRAFT_CORPUS` to point the tests at a folder of your own designs.
 
 ## UI
 
-The app follows Altium's menus, panels and shortcut chords so Altium users are productive straight away, but the artwork is ours: do not copy Altium icons, logos, splash screens or help text.
+The wording, layout and artwork are our own. Do not copy icons, logos, splash screens, menus or help text from another PCB program.
 
 ## License
 
-CopperCraft is under the [GNU General Public License, version 3 or later](LICENSE). Contributions from outside the team need the [contributor agreement](CONTRIBUTOR-AGREEMENT.md), which is still a draft. Until it is in force we cannot merge them, but issues and ideas are welcome.
+CopperCraft is under the [GNU General Public License, version 3 or later](LICENSE). Before we take your first change, we will ask you to accept a short contributor agreement. It is not ready yet. You keep the copyright in your work. The agreement also lets us release it under other licences, including paid ones.
 
 A new dependency needs a licence that `deny.toml` allows. Fonts, icons and example files need their licence beside them.

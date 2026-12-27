@@ -1,4 +1,4 @@
-# cargo deny check, run by .ci/workflows/quality.yml
+# cargo deny check, run by scripts/ci/dependencies.sh
 [graph]
 targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin", "x86_64-apple-darwin"]
 

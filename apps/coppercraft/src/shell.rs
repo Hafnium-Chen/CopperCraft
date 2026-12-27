@@ -1,6 +1,6 @@
-//! The window shell, laid out the way Altium users expect: menus, document tabs, Projects on the
+//! The window shell, with menus, document tabs, Projects on the
 //! left, Properties on the right, Messages below, the Active Bar over the canvas and, in a PCB
-//! document, the layer tabs along the bottom. Drawn with our own glyphs, not Altium's artwork.
+//! document, the layer tabs along the bottom. Drawn with our own glyphs.
 
 mod accel;
 mod agents;

@@ -1,4 +1,4 @@
-//! Reads the feeds `scripts/ci/sign_feed.sh` writes, as strictly as Sparkle does: nothing of a feed
+//! Reads the signed update feeds, as strictly as Sparkle does: nothing of a feed
 //! counts before its signature is checked, and a package only counts with its own signature.
 
 use ed25519_dalek::{Signature, VerifyingKey};

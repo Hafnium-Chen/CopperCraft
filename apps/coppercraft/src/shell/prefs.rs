@@ -1,9 +1,9 @@
-//! Tools > Preferences, laid out as in Altium: a category tree on the left, the page on the right,
+//! Tools > Preferences, with a category tree on the left, the page on the right,
 //! and OK / Cancel / Apply. Stored as prefs.json in the app data folder. Covers the default units,
 //! the schematic and PCB snap grids, the autosave interval, the dark or light theme, the keyboard
 //! preset (Altium, KiCad or the User preset, with a searchable, rebindable table), cross probing,
 //! the output folder, new sheets' paper and template, and the board layer colours. The Schematic
-//! branch has Altium's eight pages; settings not built yet show greyed with a Soon badge. Every setting
+//! branch has eight pages; settings not built yet show greyed with a Soon badge. Every setting
 //! takes effect on OK or Apply. Dev: `COPPERCRAFT_PREFS=<page>` (general, autosave, keys,
 //! navigation, outputs, device_sheets, schematic, schematic.grids and the other schematic pages, pcb, colors) opens the dialog on that page and
 //! `COPPERCRAFT_THEME=light` starts in the light theme; dev runs never write the file.
@@ -475,7 +475,7 @@ enum Page {
     Outputs,
     /// Data Management > Device Sheets.
     DeviceSheets,
-    /// Schematic > one of Altium's eight schematic pages.
+    /// Schematic > one of its eight pages.
     Sch(SchPage),
     Pcb,
     Colors,
@@ -500,7 +500,7 @@ impl Page {
     }
 }
 
-/// Altium's schematic preference pages, in its order: (page, dev name, title).
+/// The schematic preference pages, in the order shown: (page, dev name, title).
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum SchPage {
     General,
