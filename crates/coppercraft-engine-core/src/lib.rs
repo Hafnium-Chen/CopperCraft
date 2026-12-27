@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 
 pub mod footprints;
 mod messages;
+pub use messages::check_summary;
 mod turn;
 use footprints::{Alone, chosen_id, is_folder};
 
