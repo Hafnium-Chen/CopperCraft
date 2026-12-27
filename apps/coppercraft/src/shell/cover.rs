@@ -154,12 +154,14 @@ fn impedance_target(text: &str) -> Option<f64> {
 
 /// What Update PCB makes for the blanket, in one sentence.
 fn will_make(plan: &Plan, pairs: usize, target: Option<f64>) -> String {
+    let made = format!("{pairs} pair{}", if pairs == 1 { "" } else { "s" });
     let Some(class) = plan.class.as_deref() else {
-        return "Nothing: give the directive a name or a net class.".into();
+        let what = if pairs == 0 { "Nothing" } else { &made };
+        return format!("{what}: give the directive a name or a net class{}.", if pairs == 0 { "" } else { " for a class and rules too" });
     };
     let mut parts = vec![format!("Net class {class}")];
     if pairs > 0 {
-        parts.push(format!("{pairs} pair{}", if pairs == 1 { "" } else { "s" }));
+        parts.push(made);
     }
     if let Some(target) = target {
         let ohms = format!("{target} Ω");
