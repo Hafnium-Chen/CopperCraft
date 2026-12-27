@@ -43,7 +43,7 @@ mod part_wizard;
 mod recovery;
 mod compare;
 mod export_anyway;
-#[allow(dead_code)] // connected in the next change
+mod export_run;
 mod export_window;
 mod file_menu;
 mod control;
@@ -447,6 +447,8 @@ pub struct Shell {
     jobs: jobs::Jobs,
     /// An export that was stopped, while the window that asks about it is open.
     stopped: Option<export_anyway::Stopped>,
+    /// The export window while it is open.
+    export: Option<export_window::ExportWindow>,
     updates: updates::Updates,
     whats_new: whats_new::State,
     set_up: set_up::State,
@@ -557,6 +559,7 @@ impl Shell {
             home: home::State::new(home::at_start(open.is_some())),
             jobs: jobs::Jobs::new(ctx),
             stopped: None,
+            export: None,
             updates: Default::default(),
             whats_new: Default::default(),
             set_up: Default::default(),
@@ -722,12 +725,7 @@ impl Shell {
             "app.fabrication_outputs.gerber_setup" => return self.output_setup("gerber"),
             "app.fabrication_outputs.nc_drill_setup" => return self.output_setup("nc_drill"),
             "app.smart_pdf" => return self.smart_pdf(board),
-            "app.export.gerber_files" | "pcb.fabrication.gerber_files" => {
-                if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for Gerber and drill files").pick_folder() {
-                    self.engine_start("export.gerbers", json!({"board": board, "dir": dir}));
-                }
-                return;
-            }
+            "app.export.gerber_files" | "pcb.fabrication.gerber_files" => return self.export_open(&export_window::KINDS[1], json!({"board": board})),
             "app.export.altium" => {
                 // Only a design that came from Altium is written over its originals; one made
                 // here is written from scratch.
@@ -1093,6 +1091,7 @@ impl eframe::App for Shell {
         self.close_documents_window(&ctx);
         self.pick_place_window(&ctx);
         self.bom_export_window(&ctx);
+        self.export_window(&ctx);
         self.export_anyway_window(&ctx);
         self.class_window(&ctx);
         self.libs_window(&ctx);

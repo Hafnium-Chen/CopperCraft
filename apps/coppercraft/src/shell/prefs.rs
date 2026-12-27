@@ -53,6 +53,8 @@ pub struct Prefs {
     pub output_dir: String,
     /// Board layer colours changed from the defaults, by layer name ("Top Layer"), as 0xRRGGBB.
     pub layer_colors: BTreeMap<String, u32>,
+    /// Folders remembered for exports, by "<kind.id> <project path>".
+    pub export_folders: BTreeMap<String, String>,
     /// Cross probing: parts selected in one editor are selected in the other, which shows them.
     pub cross_select: bool,
     /// A net highlighted with Ctrl+click lights up on the sheets and the board alike.
@@ -106,6 +108,7 @@ impl Default for Prefs {
             sheet_template: frame::NEW.into(),
             output_dir: OUTPUTS.into(),
             layer_colors: BTreeMap::new(),
+            export_folders: BTreeMap::new(),
             cross_select: true,
             cross_net: true,
             key_feedback: true,
@@ -315,6 +318,18 @@ pub fn set_grid(sheet: bool, nm: Coord) -> Result<(), String> {
     store(&p)
 }
 
+/// The folder remembered for an export key ("<kind.id> <project path>").
+pub fn export_folder(key: &str) -> Option<std::path::PathBuf> {
+    get().export_folders.get(key).map(std::path::PathBuf::from)
+}
+
+/// Remember the folder for an export key.
+pub fn set_export_folder(key: &str, dir: &std::path::Path) -> Result<(), String> {
+    let mut p = get();
+    p.export_folders.insert(key.to_string(), dir.display().to_string());
+    store(&p)
+}
+
 /// Keep that the notes of release `version` were shown.
 pub fn set_notes_seen(version: &str) -> Result<(), String> {
     let mut p = get();
@@ -394,6 +409,7 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         sheet_template: v["new_sheet_template"].as_str().or_else(|| v["sheet_template"].as_str().filter(|t| *t != "Standard")).map_or(d.sheet_template, str::to_string),
         output_dir: text("output_dir", d.output_dir),
         layer_colors: v["layer_colors"].as_object().map(|m| m.iter().filter_map(|(k, c)| Some((k.clone(), u32::from_str_radix(c.as_str()?.trim_start_matches('#'), 16).ok()?))).collect()).unwrap_or_default(),
+        export_folders: v["export_folders"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default(),
         cross_select: flag("cross_select", d.cross_select),
         cross_net: flag("cross_highlight_nets", d.cross_net),
         key_feedback: flag("shortcut_feedback", d.key_feedback),
@@ -416,6 +432,7 @@ fn from_json(v: &serde_json::Value) -> Prefs {
 
 fn to_json(p: &Prefs) -> serde_json::Value {
     let colors: serde_json::Map<String, serde_json::Value> = p.layer_colors.iter().map(|(k, c)| (k.clone(), json!(format!("#{c:06X}")))).collect();
+    let folders: serde_json::Map<String, serde_json::Value> = p.export_folders.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
     let mut out = json!({
         "units": if p.units_mm { "mm" } else { "mil" },
         "agent_setting": p.agent_setting,
@@ -439,6 +456,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "new_sheet_template": p.sheet_template,
         "output_dir": p.output_dir,
         "layer_colors": colors,
+        "export_folders": folders,
         "cross_select": p.cross_select,
         "new_route_replaces_old": p.remove_loops,
         "cross_highlight_nets": p.cross_net,
@@ -1188,6 +1206,7 @@ mod tests {
             sheet_template: "Compact".into(),
             output_dir: "/tmp/fab".into(),
             layer_colors: BTreeMap::from([("Top Layer".to_string(), 0x12AB34), ("Mid-Layer 1".to_string(), 0xFFFFFF)]),
+            export_folders: BTreeMap::from([("kicad /tmp/board.ccprj".to_string(), "/tmp/kicad".to_string())]),
             cross_select: false,
             cross_net: false,
             key_feedback: false,

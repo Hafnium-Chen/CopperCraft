@@ -21,9 +21,9 @@ pub const KINDS: [Kind; 2] = [
 
 /// One file the export would write.
 pub struct File {
-    name: String,
-    bytes: u64,
-    replaces: bool,
+    pub(super) name: String,
+    pub(super) bytes: u64,
+    pub(super) replaces: bool,
 }
 
 /// One line of the file list.
@@ -182,10 +182,10 @@ fn inner_copper(s: &str) -> Option<&'static str> {
 
 /// What an export command found to write.
 pub struct Listing {
-    dir: PathBuf,
-    files: Vec<File>,
-    warnings: Vec<String>,
-    unmapped: Vec<String>,
+    pub(super) dir: PathBuf,
+    pub(super) files: Vec<File>,
+    pub(super) warnings: Vec<String>,
+    pub(super) unmapped: Vec<String>,
 }
 
 /// Read the listing out of an export command's result.
@@ -254,13 +254,15 @@ pub struct ExportWindow {
     pub kind: &'static Kind,
     pub project: String,
     pub folder: Option<PathBuf>,
+    pub params: Value,
+    pub run: u64,
     pub state: State,
     show_all: bool,
 }
 
 impl ExportWindow {
-    pub fn new(kind: &'static Kind, project: String, folder: Option<PathBuf>) -> Self {
-        Self { kind, project, folder, state: State::Looking, show_all: false }
+    pub fn new(kind: &'static Kind, project: String, folder: Option<PathBuf>, params: Value) -> Self {
+        Self { kind, project, folder, params, run: 0, state: State::Looking, show_all: false }
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<Act> {
@@ -617,14 +619,14 @@ mod tests {
         ];
         for (state, expected) in cases {
             let ctx = egui::Context::default();
-            let mut w = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: Some(PathBuf::from("/tmp/out")), state, show_all: false };
+            let mut w = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: Some(PathBuf::from("/tmp/out")), params: serde_json::json!({}), run: 0, state, show_all: false };
             let texts = warm(&ctx, &mut w);
             for want in expected {
                 assert!(texts.iter().any(|t| t == want), "missing {want:?} in {texts:?}");
             }
         }
         let ctx = egui::Context::default();
-        let mut looking = ExportWindow::new(&KINDS[0], "p".to_string(), None);
+        let mut looking = ExportWindow::new(&KINDS[0], "p".to_string(), None, serde_json::json!({}));
         let texts = warm(&ctx, &mut looking);
         assert!(texts.iter().any(|t| t == "Choose a folder for the files.") && texts.iter().any(|t| t == "Change..."));
     }
@@ -632,7 +634,7 @@ mod tests {
     #[test]
     fn ready_export_button_gives_export() {
         let ctx = egui::Context::default();
-        let mut w = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: None, state: State::Ready(sample()), show_all: false };
+        let mut w = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: None, params: serde_json::json!({}), run: 0, state: State::Ready(sample()), show_all: false };
         let (_, texts) = frame(&ctx, &mut w, vec![]);
         let (_, texts) = frame(&ctx, &mut w, vec![]);
         let at = texts.iter().find(|t| t.0 == "Export").expect("the Export button").1.center();
@@ -647,13 +649,13 @@ mod tests {
     #[test]
     fn esc_closes_ready_but_not_running() {
         let ctx = egui::Context::default();
-        let mut ready = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: None, state: State::Ready(sample()), show_all: false };
+        let mut ready = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: None, params: serde_json::json!({}), run: 0, state: State::Ready(sample()), show_all: false };
         warm(&ctx, &mut ready);
         let (act, _) = frame(&ctx, &mut ready, key(egui::Key::Escape));
         assert_eq!(act, Some(Act::Close));
 
         let ctx = egui::Context::default();
-        let mut running = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: None, state: State::Running { since: -5.0 }, show_all: false };
+        let mut running = ExportWindow { kind: &KINDS[0], project: "p".to_string(), folder: None, params: serde_json::json!({}), run: 0, state: State::Running { since: -5.0 }, show_all: false };
         warm(&ctx, &mut running);
         let (act, _) = frame(&ctx, &mut running, key(egui::Key::Escape));
         assert_eq!(act, None);
@@ -666,6 +668,8 @@ mod tests {
             kind: &KINDS[0],
             project: "p".to_string(),
             folder: None,
+            params: serde_json::json!({}),
+            run: 0,
             state: State::Stopped { listing: None, why: vec!["nope".to_string()] },
             show_all: false,
         };
