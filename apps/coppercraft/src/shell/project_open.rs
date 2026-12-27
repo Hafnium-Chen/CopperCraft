@@ -60,7 +60,7 @@ impl Shell {
         let title = title(&path);
         let work = move |w: &super::jobs::Worker<Read>| {
             w.step("Reading the files");
-            read(&from)
+            w.watch(|| read(&from))
         };
         self.run_job(&title, true, work, move |shell, got| shell.project_open_ready(&path, import, edits, got.and_then(|read| read)));
     }

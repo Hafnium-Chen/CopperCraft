@@ -11,7 +11,7 @@ use coppercraft_model::{Id, param};
 use coppercraft_pour::{Holed, Rings};
 use coppercraft_shapes::{Copper, PadOn, Place, slot_length};
 use coppercraft_model::pcb::{
-    Board, Component, Edge, Expansion, Footprint, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, RuleKind, Via,
+    Board, Component, Edge, Expansion, Footprint, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, RuleKind, Via, ViaProtection,
 };
 use std::collections::HashMap;
 
@@ -430,10 +430,32 @@ fn component_node(
         .child(node("embedded_fonts").atom("no"))
 }
 
-/// The sides a via is open on. KiCad covers a via that does not say, as we do.
-fn via_tenting(v: &Via) -> Option<Node> {
-    let side = |name: &str, open: bool| node(name).atom(if open { "no" } else { "yes" });
-    (!v.mask.open.is_none()).then(|| node("tenting").child(side("front", v.mask.open.top)).child(side("back", v.mask.open.bottom)))
+/// A via's solder mask openings and how its fab closes it up.
+fn via_tenting(v: &Via) -> Vec<Node> {
+    let say = |name: &str, on: bool| node(name).atom(if on { "yes" } else { "no" });
+    let two = |head: &str, top: bool, bottom: bool| node(head).child(say("front", top)).child(say("back", bottom));
+    let tenting = || two("tenting", !v.mask.open.top, !v.mask.open.bottom);
+    let Some(p) = v.mask.protection else {
+        return (!v.mask.open.is_none()).then(tenting).into_iter().collect();
+    };
+    let mut out = vec![tenting()];
+    match p {
+        ViaProtection::Ia | ViaProtection::Ib => {}
+        ViaProtection::IIa | ViaProtection::IIb => out.push(two("covering", !v.mask.open.top, !v.mask.open.bottom)),
+        // The plug is on the closed side, or on top when the mask says nothing.
+        ViaProtection::IIIa | ViaProtection::IVa => {
+            let bottom = v.mask.open.top && !v.mask.open.bottom;
+            out.push(two("plugging", !bottom, bottom));
+        }
+        ViaProtection::IIIb | ViaProtection::IVb => out.push(two("plugging", true, true)),
+        ViaProtection::V | ViaProtection::VIa | ViaProtection::VIb | ViaProtection::VII => {
+            out.push(node("filling").atom("yes"));
+            if p == ViaProtection::VII {
+                out.push(node("capping").atom("yes"));
+            }
+        }
+    }
+    out
 }
 
 /// KiCad opens the mask over every via by the board's own expansion: a warning for the open vias
