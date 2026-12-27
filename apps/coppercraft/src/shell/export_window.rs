@@ -311,7 +311,7 @@ impl ExportWindow {
                 ui.label(RichText::new("Will be written").strong());
                 let replaced = l.files.iter().filter(|f| f.replaces).count();
                 if replaced > 0 {
-                    ui.label(format!("{replaced} files in this folder are replaced."));
+                    ui.label(if replaced == 1 { "1 file in this folder is replaced.".to_string() } else { format!("{replaced} files in this folder are replaced.") });
                 }
                 for row in rows(self.kind, &l.files) {
                     draw_row(ui, &row, if row.replaces > 0 { "Replaces" } else { "" });
@@ -347,7 +347,7 @@ impl ExportWindow {
             }
             State::Done(l) => {
                 let total: u64 = l.files.iter().map(|f| f.bytes).sum();
-                ui.label(format!("{} files, {}", l.files.len(), file_size(total)));
+                ui.label(format!("{} file{}, {}", l.files.len(), if l.files.len() == 1 { "" } else { "s" }, file_size(total)));
                 for row in rows(self.kind, &l.files) {
                     draw_row(ui, &row, &file_size(row.bytes));
                 }

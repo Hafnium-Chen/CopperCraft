@@ -42,7 +42,7 @@ impl Shell {
     fn export_act(&mut self, ctx: &egui::Context, act: Act) {
         match act {
             Act::Close => {
-                if self.export.as_ref().is_some_and(|w| matches!(&w.state, State::Looking)) {
+                if self.export.as_ref().is_some_and(|w| w.folder.is_some() && matches!(&w.state, State::Looking)) {
                     self.job_drop();
                 }
                 self.export = None;
@@ -105,11 +105,7 @@ impl Shell {
         }
         match got {
             Ok(Ok(v)) => win.state = State::Ready(listing(&v)),
-            Ok(Err(e)) if export_anyway::asks(&e) => {
-                let why = coppercraft_engine::commands::export_problems(&e.to_string()).into_iter().map(str::to_string).collect();
-                win.state = State::Stopped { listing: None, why };
-            }
-            Ok(Err(e)) => win.state = State::Failed(e.to_string()),
+            Ok(Err(e)) => win.state = failed(&e),
             Err(why) => win.state = State::Failed(why),
         }
     }
@@ -150,6 +146,10 @@ impl Shell {
     }
 
     fn export_job(&mut self, kind: &'static Kind, params: Value, writes: bool, then: impl FnOnce(&mut Shell, Result<Result<Value, Error>, String>) + 'static) {
+        if writes {
+            // As engine_job does: the copy may write them while undo takes them out here.
+            self.session.keep_ids();
+        }
         let mut copy = self.session.clone();
         let command = kind.command;
         let work = move |worker: &Worker<Result<Value, Error>>| worker.watch(|| copy.run(command, params));
@@ -163,9 +163,12 @@ impl Shell {
         };
         let outcome = match &result {
             Ok(v) => Ok(listing(v)),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(failed(e)),
         };
-        let _ = self.engine_done(kind.command, before, result);
+        // Stopped is a question in the window, not a failure to report.
+        if !matches!(outcome, Err(State::Stopped { .. })) {
+            self.engine_done(kind.command, before, result);
+        }
         let mut remember = false;
         if let Some(win) = self.export.as_mut()
             && win.run == run
@@ -176,13 +179,23 @@ impl Shell {
                     win.state = State::Done(list);
                     remember = true;
                 }
-                Err(msg) => win.state = State::Failed(msg),
+                Err(state) => win.state = state,
             }
         }
         if remember {
             self.export_remember(kind, folder);
         }
     }
+}
+
+/// What the window shows for an export that was refused: the question, if it can be written all the same.
+fn failed(e: &Error) -> State {
+    let said = e.to_string();
+    if export_anyway::asks(e) {
+        let why = coppercraft_engine::commands::export_problems(&said).into_iter().map(str::to_string).collect();
+        return State::Stopped { listing: None, why };
+    }
+    State::Failed(said)
 }
 
 fn folder_title(kind: &Kind) -> &'static str {
@@ -291,7 +304,7 @@ mod tests {
         shell.export_act(&ctx, Act::Export);
         finish(&ctx, &mut shell);
         assert!(!dir.exists(), "Export alone wrote the wrong board");
-        assert!(matches!(&shell.export.as_ref().expect("the window is open").state, State::Failed(_)));
+        assert!(matches!(&shell.export.as_ref().expect("the window is open").state, State::Stopped { .. }) && shell.stopped.is_none(), "one window asks");
         shell.export_act(&ctx, Act::ExportAnyway);
         finish(&ctx, &mut shell);
         assert!(matches!(&shell.export.as_ref().expect("the window is open").state, State::Done(_)), "Export Anyway finished");
