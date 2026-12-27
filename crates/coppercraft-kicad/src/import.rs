@@ -3,7 +3,7 @@
 //! unverified, and say where they came from.
 
 use crate::sexpr::{self, Node};
-use crate::util::{read_text, refuse_old};
+use crate::util::read_text;
 use coppercraft_model::Param;
 use coppercraft_model::geom::{Arc, Point, Polygon, mm, pt};
 use coppercraft_model::pcb::{Body, Footprint, Hole, Item, Kind, Layer, ModelPlacement, Pad, PadShape, RegionKind};
@@ -223,7 +223,6 @@ pub fn parse_symbols(text: &str, lib: &str) -> Result<(Vec<(Imported, String)>, 
     if root.head() != Some("kicad_symbol_lib") {
         return Err("not a KiCad symbol library (no kicad_symbol_lib); open and save it in KiCad, or get a new copy".into());
     }
-    refuse_old(root.find("version").and_then(|v| v.arg(0)), 20_231_120, "the symbol library")?;
     let mut defs: HashMap<&str, Def> = HashMap::new();
     let mut order = vec![];
     for s in root.find_all("symbol") {
@@ -512,7 +511,6 @@ pub fn parse_footprint(text: &str) -> Result<ParsedFootprint, String> {
     if !matches!(root.head(), Some("footprint" | "module")) {
         return Err("not a KiCad footprint (no footprint node); open and save it in KiCad, or get a new copy".into());
     }
-    refuse_old(root.find("version").and_then(|v| v.arg(0)), 20_240_108, "the footprint")?;
     let mut warnings = vec![];
     let mut ids = Ids(0);
     let mut items: Vec<Item> = vec![];

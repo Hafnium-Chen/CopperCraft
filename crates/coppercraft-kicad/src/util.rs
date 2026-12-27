@@ -27,16 +27,6 @@ pub fn read_text(path: &Path) -> Result<String, String> {
     })
 }
 
-/// Refuse a KiCad file saved before KiCad 8, telling the user to open and save it in KiCad 10 first.
-pub fn refuse_old(version: Option<&str>, oldest: i64, what: &str) -> Result<(), String> {
-    let Some(version) = version else { return Ok(()) };
-    let v = version.parse::<i64>().map_err(|_| format!("{what} has the version `{version}`, which is not a number; open it in KiCad 10, save it, and import it again"))?;
-    if v < oldest {
-        return Err(format!("{what} was saved by KiCad 7 or older (format {v}); open it in KiCad 10, save it, and import it again"));
-    }
-    Ok(())
-}
-
 /// A stable UUID derived from a seed, so re-exporting the same project gives the same files.
 pub fn uuid(seed: &str) -> String {
     fn fnv(seed: &str, basis: u64) -> u64 {

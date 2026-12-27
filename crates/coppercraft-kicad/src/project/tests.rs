@@ -425,11 +425,8 @@ fn absurd_project_numbers_are_refused() {
 }
 
 #[test]
-fn older_and_absurd_drawing_sheets_are_told() {
+fn an_absurd_drawing_sheet_is_told() {
     let pro = r#"{"schematic":{"page_layout_descr_file":"b.kicad_wks"}}"#;
-    let old = "(kicad_wks (version 20220228) (setup (left_margin 10) (right_margin 10) (top_margin 10) (bottom_margin 10)))\n";
-    let r = open(&[("b.kicad_pcb", &board(20_260_206, "")), ("b.kicad_sch", MINI_SHEET), ("b.kicad_pro", pro), ("b.kicad_wks", old)]).unwrap();
-    assert!(r.warnings.iter().any(|w| w.contains("b.kicad_wks") && w.contains("KiCad 7 or older") && w.contains("open it in KiCad 10, save it")), "{:?}", r.warnings);
     let huge = "(kicad_wks (version 20231118) (setup (left_margin 1e300) (right_margin 10) (top_margin 10) (bottom_margin 10)) (line (start 0 0) (end 10 0)))\n";
     let r = open(&[("b.kicad_pcb", &board(20_260_206, "")), ("b.kicad_sch", MINI_SHEET), ("b.kicad_pro", pro), ("b.kicad_wks", huge)]).unwrap();
     assert!(r.warnings.iter().any(|w| w.contains("b.kicad_wks") && w.contains("1e300") && w.contains("damaged")), "{:?}", r.warnings);
@@ -438,8 +435,7 @@ fn older_and_absurd_drawing_sheets_are_told() {
 #[test]
 fn damaged_custom_rules_files_are_refused_or_told() {
     let good = board(20_260_206, "");
-    let e = open(&[("b.kicad_pcb", &good), ("b.kicad_dru", "")]).unwrap_err();
-    assert!(e.contains("b.kicad_dru") && e.contains("empty") && e.contains("Custom Rules"), "{e}");
+    assert!(open(&[("b.kicad_pcb", &good), ("b.kicad_dru", "")]).is_ok(), "an empty file has no rules");
     let e = open(&[("b.kicad_pcb", &good), ("b.kicad_dru", "(kicad_pcb (version 20260206))\n")]).unwrap_err();
     assert!(e.contains("b.kicad_dru") && e.contains("not a KiCad custom rules file") && e.contains("Custom Rules"), "{e}");
     let huge = "(version 1)\n(rule \"a\" (constraint clearance (min 100001mm)))\n";

@@ -279,12 +279,6 @@ impl Cx<'_> {
         let file = format!("{}.kicad_dru", self.file.trim_end_matches(".kicad_pcb"));
         let doc = Doc::parse_many(text).map_err(|e| format!("{file} is damaged: {e}; correct it under Board Setup > Custom Rules in KiCad"))?;
         let roots: Vec<Node> = doc.roots().map(|r| r.to_node()).collect();
-        if roots.is_empty() {
-            if text.trim().is_empty() {
-                return Err(format!("{file} is damaged: it is empty; restore it from a backup, or correct it under Board Setup > Custom Rules in KiCad"));
-            }
-            return Ok(vec![]);
-        }
         if let Some(bad) = roots.iter().find(|r| !matches!(r.head(), Some("version" | "rule"))) {
             let what = bad.head().unwrap_or("a bare word");
             return Err(format!("{file} is not a KiCad custom rules file: it has {what} where a rule is expected; open and save it in KiCad under Board Setup > Custom Rules"));

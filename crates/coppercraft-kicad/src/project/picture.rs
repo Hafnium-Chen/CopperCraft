@@ -112,7 +112,7 @@ fn size(png: &[u8]) -> Option<(f64, f64)> {
         return None;
     }
     let (w, h) = (number(16)?, number(20)?);
-    if w <= 0.0 || h <= 0.0 || w > f64::from(MAX_SIDE) || h > f64::from(MAX_SIDE) || w * h > f64::from(MAX_PIXELS) {
+    if w <= 0.0 || h <= 0.0 || w > f64::from(MAX_SIDE) || h > f64::from(MAX_SIDE) || w * h > MAX_PIXELS as f64 {
         return None;
     }
     let mut at = 8;

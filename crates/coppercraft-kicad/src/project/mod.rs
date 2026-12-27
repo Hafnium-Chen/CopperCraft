@@ -25,7 +25,7 @@ mod unused;
 mod zone;
 
 use crate::sexpr::{Doc, Node};
-use crate::util::{read_text, refuse_old};
+use crate::util::read_text;
 use coppercraft_model::geom::Point;
 use coppercraft_model::{Origin, Project};
 use serde_json::Value;
@@ -196,10 +196,6 @@ fn drawing_sheet(dir: &Path, settings: &Value, out: &mut Imported) {
             return;
         }
     };
-    if let Err(e) = refuse_old(root.find("version").and_then(|v| v.arg(0)), 20_231_118, &format!("the drawing sheet {raw}")) {
-        out.warnings.push(format!("{e}; the sheets keep CopperCraft's own"));
-        return;
-    }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let name = if stem.is_empty() { "Drawing Sheet".into() } else { stem };
     let mut sizes: Vec<(Point, String)> = vec![];

@@ -512,16 +512,8 @@ fn folders_and_non_utf8_library_files_are_refused_in_plain_words() {
 }
 
 #[test]
-fn older_library_files_say_to_open_and_save_in_kicad_10() {
-    let dir = std::env::temp_dir().join(format!("coppercraft-kicad-oldlib-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let sym = dir.join("L.kicad_sym");
-    std::fs::write(&sym, r#"(kicad_symbol_lib (version 20220914) (symbol "R"))"#).unwrap();
-    let e = import(&sym, &[], &Options::default()).unwrap_err();
-    assert!(e.contains("L.kicad_sym") && e.contains("KiCad 7 or older") && e.contains("open it in KiCad 10, save it"), "{e}");
-    let fp = dir.join("R.kicad_mod");
-    std::fs::write(&fp, r#"(footprint "R" (version 20221018) (layer "F.Cu"))"#).unwrap();
-    let e = read_footprint(&fp).err().unwrap();
-    assert!(e.contains("R.kicad_mod") && e.contains("KiCad 7 or older") && e.contains("open it in KiCad 10, save it"), "{e}");
-    std::fs::remove_dir_all(dir).ok();
+fn libraries_from_kicad_7_are_still_read() {
+    let (symbols, _) = parse_symbols(r#"(kicad_symbol_lib (version 20220914) (symbol "R" (symbol "R_1_1" (pin passive line (at 0 0 0) (length 2.54) (name "A") (number "1")))))"#, "L").unwrap();
+    assert_eq!(symbols.len(), 1);
+    assert!(parse_footprint(r#"(footprint "R" (version 20221018) (layer "F.Cu") (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")))"#).is_ok());
 }
