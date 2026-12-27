@@ -233,7 +233,6 @@ impl Shell {
         }
         if close || shown.close {
             *open = None;
-            *sending = None;
         }
     }
 }
