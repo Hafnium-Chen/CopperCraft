@@ -433,6 +433,14 @@ fn an_absurd_drawing_sheet_is_told() {
 }
 
 #[test]
+fn a_missing_top_sheet_is_told() {
+    let pro = r#"{"schematic": {"top_level_sheets": [{"filename": "b.kicad_sch", "name": "One"}, {"filename": "two.kicad_sch", "name": "Two"}]}}"#;
+    let r = open(&[("b.kicad_pro", pro), ("b.kicad_sch", MINI_SHEET)]).unwrap();
+    assert_eq!(r.project.sheets.len(), 1);
+    assert!(warned(&r, "the top sheet two.kicad_sch is not there, so its parts and nets are not imported") && !warned(&r, "sheet b.kicad_sch"), "{:?}", r.warnings);
+}
+
+#[test]
 fn damaged_custom_rules_files_are_refused_or_told() {
     let good = board(20_260_206, "");
     assert!(open(&[("b.kicad_pcb", &good), ("b.kicad_dru", "")]).is_ok(), "an empty file has no rules");

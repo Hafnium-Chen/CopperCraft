@@ -154,6 +154,8 @@ fn top_sheets(dir: &Path, name: &str, settings: &Value, warnings: &mut Vec<Strin
             out.push((path, title.into()));
         } else if path.is_dir() {
             warnings.push(format!("the top sheet {file} is a folder, not a file, so it was not read; save the sheet file there"));
+        } else {
+            warnings.push(format!("the top sheet {file} is not there, so its parts and nets are not imported; put the file back, or remove the sheet from the project in KiCad"));
         }
     }
     let own = dir.join(format!("{name}.kicad_sch"));
