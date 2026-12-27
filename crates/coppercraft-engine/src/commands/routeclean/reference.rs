@@ -108,6 +108,11 @@ impl Run {
         self.line.windows(2).map(|w| distance_to_segment(p, w[0], w[1])).fold(f64::MAX, f64::min)
     }
 
+    /// No longer than it is wide: what ends at one end of it also touches the other.
+    fn is_short(&self) -> bool {
+        self.line.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>() <= self.width as f64
+    }
+
     /// `p`, the end of a track `width` wide, lands on this one away from its own ends.
     fn joined_at(&self, p: Point, width: Coord) -> bool {
         let reach = (self.width + width) as f64 / 2.0;
@@ -186,7 +191,8 @@ fn part_way(b: &pcb::Board, world: &World, net: pcb::NetId, g: &mut Graph) -> Ve
         for (other, r) in runs.iter().enumerate().filter(|(o, r)| *o != e && r.layer == run.layer && r.bbox.intersects(&run.bbox)) {
             for (p, n) in [(r.line[0], g.edges[other].1[0]), (r.line[r.line.len() - 1], g.edges[other].1[1])] {
                 let least = || runs.iter().zip(&g.edges).filter(|(_, e)| e.1.contains(&n)).map(|(r, _)| r.width).min().unwrap_or(0);
-                if run.joined_at(p, r.width) && (OLD_LINKS.get() || matches!(g.nodes[n], Node::Free(..)) && run.distance(p) <= (run.width + least()) as f64 / 2.0) {
+                let short = || g.edges[e].1.iter().any(|&m| runs.iter().zip(&g.edges).any(|(r, e)| (e.1 == [m, n] || e.1 == [n, m]) && r.is_short()) && [m, n].iter().all(|k| matches!(g.nodes[*k], Node::Free(..)) && g.edges.iter().flat_map(|e| e.1).filter(|x| x == k).count() == 2));
+                if run.joined_at(p, r.width) && !short() && (OLD_LINKS.get() || matches!(g.nodes[n], Node::Free(..)) && run.distance(p) <= (run.width + least()) as f64 / 2.0) {
                     mids[e].push(n);
                 }
             }
