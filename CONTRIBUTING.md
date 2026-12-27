@@ -21,7 +21,7 @@ cargo test --workspace
 cargo run -p coppercraft -- examples/led-board/design.json
 ```
 
-The [README](README.md#build-it) lists what to install first. The app pulls SolidCraft's UI crates as a pinned git dependency; the first build takes a while.
+The [README](README.md#quick-start) lists what to install first. The app pulls SolidCraft's UI crates as a pinned git dependency; the first build takes a while.
 
 ## What a good change looks like
 
