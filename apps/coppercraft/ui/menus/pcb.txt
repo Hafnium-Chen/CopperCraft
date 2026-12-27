@@ -552,5 +552,7 @@ Help
   Keyboard Shortcuts...                         help.keyboard_shortcuts
   Online Documentation                          help.online_documentation
   Check for Updates                             help.check_for_updates
+  Report a Bug...                               help.report_bug
+  Request a Feature...                          help.request_feature
   ---
   About...                                      help.about
