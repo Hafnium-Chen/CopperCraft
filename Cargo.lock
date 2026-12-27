@@ -969,6 +969,7 @@ dependencies = [
  "coppercraft-pour",
  "coppercraft-render",
  "coppercraft-route",
+ "coppercraft-shapes",
  "coppercraft-vcs",
  "i_overlay",
  "jiff",
