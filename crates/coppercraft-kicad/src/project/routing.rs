@@ -77,6 +77,16 @@ impl Cx<'_> {
         out
     }
 
+    /// What is done to the hole of a pad or via after its first drilling, which has no place here.
+    pub fn hole_losses(&mut self, n: &Node, who: &str) {
+        if n.find("backdrill").or_else(|| n.find("tertiary_drill")).is_some() {
+            self.notes.fab("a backdrill is left out, so its hole stays plated all the way", who);
+        }
+        if n.find("front_post_machining").or_else(|| n.find("back_post_machining")).is_some() {
+            self.notes.fab("a hole's counterbore or countersink is left out", who);
+        }
+    }
+
     pub fn via(&mut self, n: &Node) -> Option<Item> {
         let uuid = child_text(n, "uuid").unwrap_or("").to_string();
         let net = self.nets.of(n);
@@ -96,9 +106,7 @@ impl Cx<'_> {
         if n.find("padstack").is_some() {
             self.notes.fab("a via with a size for each layer has its outer size on all of them", &who);
         }
-        if n.find("backdrill").or_else(|| n.find("tertiary_drill")).is_some() {
-            self.notes.fab("a via's backdrill is left out", &who);
-        }
+        self.hole_losses(n, &who);
         if child_text(n, "locked") == Some("yes") {
             self.locked += 1;
         }

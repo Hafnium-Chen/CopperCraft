@@ -239,6 +239,7 @@ impl Cx<'_> {
 
     /// What of a pad has no place here.
     fn pad_losses(&mut self, n: &Node, who: &str) {
+        self.hole_losses(n, who);
         if number(n, "clearance").is_some_and(|c| c != 0.0) {
             self.notes.note("a pad's own clearance is not kept; add a clearance rule for it", who);
         }

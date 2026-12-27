@@ -6,22 +6,39 @@ use super::layers::{names, takes_in};
 use crate::import::{child_text, pin_hidden};
 use crate::sexpr::Node;
 use crate::slit::bridged;
-use coppercraft_model::geom::{Point, Polygon, mm};
+use coppercraft_model::geom::{Arc, Point, Polygon, distance_to_segment, mm, pt, ring_area};
 use coppercraft_model::pcb::{Item, KeepOutKinds, KeptOut, Kind, Layer, Pour, PourConnect, PourSettings, RegionKind};
 
-/// The pours of a board with the KiCad priority of each, which gives their order at the end.
+/// A pour with what of its KiCad zone waits for the others.
+struct Zone {
+    priority: i64,
+    item: Item,
+    outline: Polygon,
+    smooth: Option<Smooth>,
+}
+
+/// The pours of a board. The KiCad priorities give their order at the end, and their corners are
+/// smoothed then.
 #[derive(Default)]
-pub(super) struct Pours(Vec<(i64, Item)>);
+pub(super) struct Pours(Vec<Zone>);
 
 impl Pours {
     /// KiCad fills the highest priority first and ours is the lowest order.
     pub fn in_order(self) -> Vec<Item> {
-        let mut ranks: Vec<i64> = self.0.iter().map(|(p, _)| *p).collect();
+        let mut ranks: Vec<i64> = self.0.iter().map(|z| z.priority).collect();
         ranks.sort_unstable_by(|a, b| b.cmp(a));
         ranks.dedup();
-        self.0.into_iter().map(|(priority, mut item)| {
+        let on = |z: &Zone| if let Kind::Pour(p) = &z.item.kind { Some((p.layer, p.net?)) } else { None };
+        let rings: Vec<Option<Vec<Point>>> = self.0.iter().map(|z| z.smooth.map(|s| {
+            // Zones of one net that meet are smoothed as one.
+            let beside: Vec<&Polygon> = self.0.iter().filter(|o| !std::ptr::eq(*o, z) && on(z).is_some() && on(o) == on(z)).map(|o| &o.outline).collect();
+            bridged(&smoothed(&z.outline, s, |c| beside.iter().any(|o| touches(o, c))))
+        })).collect();
+        self.0.into_iter().zip(rings).map(|(z, ring)| {
+            let mut item = z.item;
             if let Kind::Pour(p) = &mut item.kind {
-                p.order = ranks.iter().position(|r| *r == priority).unwrap_or(0) as u32;
+                p.order = ranks.iter().position(|r| *r == z.priority).unwrap_or(0) as u32;
+                p.outline = ring.unwrap_or_else(|| bridged(&z.outline));
             }
             item
         }).collect()
@@ -35,13 +52,88 @@ fn length(n: &Node, name: &str) -> Option<i64> {
 /// The zone's outlines, each with the holes drawn in it.
 fn outlines(zone: &Node, at: &impl Fn((f64, f64)) -> Point) -> Vec<Polygon> {
     let mut out: Vec<Polygon> = vec![];
-    for ring in zone.find_all("polygon").map(|p| pts_ring(p, at)).filter(|r| r.len() >= 3) {
+    for mut ring in zone.find_all("polygon").map(|p| pts_ring(p, at)).filter(|r| r.len() >= 3) {
         match out.iter_mut().find(|o| ring.iter().all(|p| o.contains(*p))) {
-            Some(o) => o.holes.push(ring),
+            Some(o) => {
+                // Joined to the outline in one ring, a hole is one only when it runs against it.
+                if (ring_area(&ring) > 0.0) == (ring_area(&o.outline) > 0.0) {
+                    ring.reverse();
+                }
+                o.holes.push(ring);
+            }
             None => out.push(Polygon::new(ring)),
         }
     }
     out
+}
+
+/// How a zone's corners are smoothed: whether they are round, and by how much.
+type Smooth = (bool, f64);
+
+fn smoothing(zone: &Node) -> Option<Smooth> {
+    let fill = zone.find("fill")?;
+    let round = match child_text(fill, "smoothing")? {
+        "fillet" => true,
+        "chamfer" => false,
+        _ => return None,
+    };
+    length(fill, "radius").filter(|r| *r > 0).map(|r| (round, r as f64))
+}
+
+/// Whether `c` is in `o` or on its edge.
+fn touches(o: &Polygon, c: Point) -> bool {
+    let edge = |r: &Vec<Point>| (0..r.len()).any(|i| distance_to_segment(c, r[i], r[(i + 1) % r.len()]) <= 1_000.0);
+    o.contains(c) || edge(&o.outline) || o.holes.iter().any(edge)
+}
+
+/// `p` with its corners cut or rounded as KiCad does before it fills: a cut starts `size` from
+/// the corner and a round one has that radius, and neither takes more than half of an edge.
+/// Corners that point into the copper stay sharp, as copper never leaves the drawn outline, and so
+/// do those that are `kept`.
+fn smoothed(p: &Polygon, (round, size): Smooth, kept: impl Fn(Point) -> bool) -> Polygon {
+    let ring = |r: &Vec<Point>, hole: bool| {
+        let mut r = r.clone();
+        r.dedup();
+        while r.len() > 1 && r.first() == r.last() {
+            r.pop();
+        }
+        let n = r.len();
+        let ccw = ring_area(&r) > 0.0;
+        let mut out = vec![];
+        for i in 0..n {
+            let (a, c, b) = (r[(i + n - 1) % n], r[i], r[(i + 1) % n]);
+            let (la, lb) = (c.distance(a), c.distance(b));
+            let (ua, ub) = (((a.x - c.x) as f64 / la, (a.y - c.y) as f64 / la), ((b.x - c.x) as f64 / lb, (b.y - c.y) as f64 / lb));
+            let turn = (ua.0 * ub.1 - ua.1 * ub.0).atan2(ua.0 * ub.0 + ua.1 * ub.1);
+            let half = turn.abs() / 2.0;
+            // Straight on, or straight back: no corner to smooth.
+            if n < 3 || kept(c) || (turn < 0.0) != (ccw != hole) || half.sin() < 1e-6 || half.cos() < 1e-6 {
+                out.push(c);
+                continue;
+            }
+            // A corner that is as good as round, as on a circle of many short edges.
+            if round && size * (1.0 / half.sin() - 1.0) < 5_000.0 {
+                out.push(c);
+                continue;
+            }
+            let back = (if round { size / half.tan() } else { size }).min(la / 2.0).min(lb / 2.0);
+            let at = |u: (f64, f64), d: f64| pt(c.x + (u.0 * d).round() as i64, c.y + (u.1 * d).round() as i64);
+            out.push(at(ua, back));
+            if round {
+                let mid = (ua.0 + ub.0, ua.1 + ub.1);
+                let long = mid.0.hypot(mid.1);
+                let centre = at((mid.0 / long, mid.1 / long), back / half.cos());
+                let start = ((c.y as f64 + ua.1 * back - centre.y as f64).atan2(c.x as f64 + ua.0 * back - centre.x as f64)).to_degrees();
+                let sweep = (std::f64::consts::PI - turn.abs()).to_degrees() * -turn.signum();
+                let arc = Arc { centre, radius: (back * half.tan()).round() as i64, start, sweep }.flatten(5_000);
+                out.extend(arc.iter().skip(1).take(arc.len().saturating_sub(2)));
+            }
+            out.push(at(ub, back));
+        }
+        out.dedup();
+        out
+    };
+    Polygon { outline: ring(&p.outline, false), holes: p.holes.iter().map(|h| ring(h, true)).collect() }
 }
 
 impl Cx<'_> {
@@ -67,11 +159,10 @@ impl Cx<'_> {
         if get("mode") == Some("hatch") {
             self.notes.note("a hatched zone keeps its stored fill, and becomes solid when it is poured again", who);
         }
-        if get("smoothing").is_some_and(|s| s != "none") {
-            self.notes.note("a zone with smoothed corners keeps its stored fill, and gets sharp corners when it is poured again", who);
-        }
-        if get("island_removal_mode") == Some("2") {
-            self.notes.note("a zone that removes only small islands keeps them all when it is poured again", who);
+        // KiCad leaves out small pieces only where nothing joins them.
+        let small = (get("island_removal_mode") == Some("2")).then(|| get("island_area_min").and_then(|v| v.parse::<f64>().ok())).flatten().filter(|a| *a > 0.0);
+        if small.is_some() {
+            self.notes.note("a zone that removes only small islands also leaves out pieces that small that are joined to its net, when it is poured again", who);
         }
         PourSettings {
             clearance: connect.and_then(|c| length(c, "clearance")),
@@ -79,7 +170,7 @@ impl Cx<'_> {
             pads: Some(pads),
             vias: Some(PourConnect::Direct),
             min_width: length(zone, "min_thickness"),
-            min_island: None,
+            min_island: small.map(|mm2| (mm2 * 1e12).round() as i64),
             remove_dead: false,
         }
     }
@@ -142,6 +233,7 @@ impl Cx<'_> {
             self.locked += 1;
         }
         let split = outlines.len() > 1;
+        let smooth = smoothing(zone);
         for (oi, o) in outlines.iter().enumerate() {
             for c in &copper {
                 let Some(layer) = self.layer(c) else { continue };
@@ -160,9 +252,9 @@ impl Cx<'_> {
                 if fill.is_empty() && zone.find("filled_polygon").is_none() {
                     self.notes.note("a zone was saved with no fill; pour it (Tools > Polygon Pours > Repour All)", &who);
                 }
-                let pour = Pour { name: name.clone(), layer, outline: bridged(o), net, order: 0, remove_islands: !keeps, settings, fill: fill.into(), poured: 0 };
+                let pour = Pour { name: name.clone(), layer, outline: vec![], net, order: 0, remove_islands: !keeps, settings, fill: fill.into(), poured: 0 };
                 let it = self.item(&uuid, Kind::Pour(pour), net);
-                self.pours.0.push((priority, it));
+                self.pours.0.push(Zone { priority, item: it, outline: o.clone(), smooth });
             }
         }
         vec![]

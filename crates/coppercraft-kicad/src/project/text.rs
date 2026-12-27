@@ -1,13 +1,13 @@
 //! Texts on the board and in parts.
 
 use super::board::Cx;
-use super::graphic::Frame;
+use super::graphic::{Frame, pts_ring};
 use super::layers::names;
 use super::notes::Notes;
 use crate::import::{child_text, num, pin_hidden};
 use crate::sexpr::Node;
-use coppercraft_model::geom::{Point, mm, pt};
-use coppercraft_model::pcb::{Item, Kind, Text, TextFont};
+use coppercraft_model::geom::{Point, Polygon, mm, pt};
+use coppercraft_model::pcb::{Item, Kind, Layer, RegionKind, Text, TextFont};
 use coppercraft_model::stroke_font;
 use std::collections::HashMap;
 
@@ -86,6 +86,17 @@ pub(super) fn resolved(text: &str, vars: &[&HashMap<String, String>], notes: &mu
     out + rest
 }
 
+/// The letters of `text` as KiCad stored them, on the board: for a text in an outline font on a
+/// layer that is made of its exact shapes. The font can be missing or another one here.
+fn drawn_letters(n: &Node, text: &str, layer: Layer, s: &Style) -> Option<Vec<Polygon>> {
+    let made = layer.is_copper() || matches!(layer, Layer::TopSolder | Layer::BottomSolder | Layer::TopPaste | Layer::BottomPaste);
+    let cache = n.find("render_cache").filter(|c| made && s.font != TextFont::Stroke && c.arg(0) == Some(text))?;
+    let knockout = n.find("layer").is_some_and(|l| yes(l, "knockout"));
+    let rings = cache.find_all("polygon").map(|p| pts_ring(p, &crate::import::fp)).filter(|r| r.len() >= 3);
+    let out: Vec<Polygon> = rings.flat_map(|r| coppercraft_pour::unslit(&r)).collect();
+    (!knockout && !out.is_empty()).then_some(out)
+}
+
 impl Cx<'_> {
     /// The items of one text: a line of text each. `special` is what our text says when it is a
     /// field of the part.
@@ -122,6 +133,15 @@ impl Cx<'_> {
             self.notes.note("a text that KiCad prints upside down is turned in its place to read, as all texts here are", who);
         }
         let point = at.map_or((0.0, 0.0), |a| (num(a, 0), num(a, 1)));
+        if special.is_none()
+            && let Some(shapes) = drawn_letters(n, &text, layer, &s)
+        {
+            self.notes.note("lettering in an outline font on copper, solder mask or paste is the shapes KiCad stored, and not a text to edit", who);
+            return shapes.into_iter().map(|mut polygon| {
+                polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|p| *p = frame.place.unapply(*p));
+                self.item(uuid, Kind::Region { layer: frame.layer(layer), polygon, kind: RegionKind::Copper }, None)
+            }).collect();
+        }
         // On the board, where the text's own directions are plain.
         let anchor = frame.place.apply(frame.local(point));
         let lines: Vec<&str> = text.split('\n').collect();
