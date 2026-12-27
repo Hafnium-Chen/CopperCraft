@@ -411,7 +411,8 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         &|b| b.keepout_kinds.push(pcb::KeepOutKinds { id: Id(900), kinds: vec![] }),
         &|b| b.not_held.push("w".into()),
     ];
-    for (k, (edit, want)) in kept.iter().map(|e| (e, "ccpcb 1")).chain(lost.iter().map(|e| (e, "ccpcb 2"))).enumerate() {
+    let newest: [Edit; 1] = [&|b| { b.not_held.push("w".into()); b.own_settings.push(pcb::OwnSettings { id: Id(900) }) }];
+    for (k, (edit, want)) in kept.iter().map(|e| (e, "ccpcb 1")).chain(lost.iter().map(|e| (e, "ccpcb 2"))).chain(newest.iter().map(|e| (e, "ccpcb 3"))).enumerate() {
         let mut b = board.clone();
         edit(&mut b);
         let text = board_text(&b).unwrap();
@@ -752,8 +753,8 @@ fn pad_and_polygon_classes_are_one_stable_line_each() {
     // A file written before the number changed still opens; one from a later version is refused.
     let old = parse_board(&text.replacen("ccpcb 2", "ccpcb 1", 1), "board.ccpcb").unwrap();
     assert_eq!(board_text(&old).unwrap(), text);
-    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 3", 1), "board.ccpcb").unwrap_err().to_string();
-    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 3`") && e.contains("`ccpcb 2`"), "{e}");
+    let e = parse_board(&text.replacen("ccpcb 2", "ccpcb 4", 1), "board.ccpcb").unwrap_err().to_string();
+    assert!(e.contains("newer CopperCraft") && e.contains("`ccpcb 4`") && e.contains("`ccpcb 3`"), "{e}");
 }
 
 /// The pads of a class follow their parts, also when one designator starts another (`U1`, `U1-3`).

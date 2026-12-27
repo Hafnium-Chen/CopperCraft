@@ -245,7 +245,7 @@ cmd!(PROJECT_RELOAD_ALTIUM, "project.reload_altium", "Load Changes From Altium",
 #[cfg(test)]
 mod tests {
     use crate::Session;
-    use coppercraft_altium::pcb::PcbDoc;
+    use coppercraft_altium::pcb::{PcbDoc, Primitive};
     use coppercraft_model::impedance::{BASIS, Source, sources};
     use coppercraft_model::pcb::{Board, Kind, PadClass, PairClass, PolygonClass, StackKind, Text, TextBox};
     use coppercraft_model::rules::{Rule, RuleKind};
@@ -639,6 +639,31 @@ mod tests {
             let (now, least) = settings(s);
             assert!(least == Some(1_612_900_000_000) && name.is_none_or(|n| n == now), "{now} {least:?}");
         }
+    }
+
+    /// A design imported before tracks with settings of their own were noted gets them, and that is
+    /// no change that anybody made.
+    #[test]
+    fn tracks_with_settings_of_their_own_come_in() {
+        let b = Bench::new("own-settings");
+        let mut s = b.open();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "35mm"], ["15mm", "35mm"]], "width": "0.25mm"})).unwrap();
+        b.to_altium(&mut s, false);
+        let file = b.prj.with_file_name("Board.PcbDoc");
+        let mut doc = PcbDoc::read(&file).unwrap();
+        let t = doc.tracks_mut().iter_mut().find(|t| t.component().is_none() && t.layer_id() == 1).unwrap();
+        t.set_flags(t.flags() & !4);
+        doc.to_compound().write(&file).unwrap();
+        let mut s = b.open();
+        let own = s.project.boards[0].own_settings.clone();
+        assert_eq!(own.len(), 1);
+        s.project.boards[0].own_settings.clear();
+        s.project.boards[0].imported = coppercraft_altium_import::OWN_REV - 1;
+        b.in_altium(|s| place(s, "R2", "25mm", "10mm"));
+        let r = changes(&mut s);
+        assert_eq!((&r["can_keep"], &r["here"]), (&json!(true), &json!([])), "{r:#}");
+        s.run("project.reload_altium", json!({"keep": true})).unwrap();
+        assert_eq!((at(&s, "R2"), &s.project.boards[0].own_settings), ((25, 10), &own));
     }
 
     /// Before revision 13 a pad was read at its own place, not where its copper is. Only the files

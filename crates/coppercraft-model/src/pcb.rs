@@ -910,7 +910,7 @@ impl Board {
             classes: self.classes.clone(), component_classes: self.component_classes.clone(), pairs: self.pairs.clone(), pair_classes: self.pair_classes.clone(),
             pad_classes: self.pad_classes.clone(), polygon_classes: self.polygon_classes.clone(), schematic_constraints: self.schematic_constraints.clone(),
             options: self.options.clone(), rules: self.rules.clone(), fab: self.fab.clone(), arrays: self.arrays.clone(), copied: self.copied.clone(),
-            unions: self.unions.clone(), stripped: self.stripped.clone(), keepout_kinds: self.keepout_kinds.clone(), tables: self.tables.clone(),
+            unions: self.unions.clone(), stripped: self.stripped.clone(), keepout_kinds: self.keepout_kinds.clone(), own_settings: self.own_settings.clone(), tables: self.tables.clone(),
             impedance: self.impedance.clone(), imported: self.imported, not_held: self.not_held.clone(),
         }
     }
@@ -973,6 +973,9 @@ pub struct Board {
     /// Keepouts that keep out only some kinds of object. One not named here keeps out everything.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keepout_kinds: Vec<KeepOutKinds>,
+    /// Tracks whose Altium file has settings for them alone. One not named here has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_settings: Vec<OwnSettings>,
     /// Polygon pours put aside by Tools > Polygon Pours > Shelve: not drawn, plotted or checked
     /// until restored. They keep their outline, net and settings but no fill.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1055,6 +1058,14 @@ pub struct Stripped {
 pub struct KeepOutKinds {
     pub id: Id,
     pub kinds: Vec<KeptOut>,
+}
+
+/// A track (`id`) with settings of its own in its Altium file that this model does not hold, such as
+/// an opening in the solder mask. They stay in the file, for its whole length, so it is never made
+/// one with another track.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OwnSettings {
+    pub id: Id,
 }
 
 /// A kind of object a keepout can keep out.

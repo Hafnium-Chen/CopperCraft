@@ -3,6 +3,7 @@
 
 pub(super) mod auto;
 mod blocks;
+pub(crate) mod join;
 mod routes;
 #[cfg(test)]
 mod reference;
@@ -606,37 +607,77 @@ fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: 
     left.gone
 }
 
+/// The one line that two straight tracks lie on, from end to end, when they meet or overlap; `off`
+/// is how far off it, in nanometres, the ends between may be.
+fn one_line(p: [Point; 2], q: [Point; 2], off: f64) -> Option<[Point; 2]> {
+    let all = [p[0], p[1], q[0], q[1]];
+    let ways = [(0, 1), (2, 3), (0, 2), (0, 3), (1, 2), (1, 3)];
+    let (a, z) = ways.into_iter().map(|(i, j)| (all[i], all[j])).reduce(|m, w| if w.0.distance(w.1) > m.0.distance(m.1) { w } else { m })?;
+    let meet = p[0].distance(p[1]) + q[0].distance(q[1]) + 1_000.0 >= a.distance(z);
+    (meet && !near(a, z) && all.iter().all(|x| distance_to_segment(*x, a, z) <= off)).then_some([a, z])
+}
+
+type MayJoin<'a> = dyn Fn([u64; 2], pcb::Layer, &[Point]) -> bool + 'a;
+
+/// How [`gloss_pass`] joins tracks.
+struct Joining<'a> {
+    /// Whether two tracks on a layer may become one, the given ends of theirs being inside it.
+    may: &'a MayJoin<'a>,
+    /// Whether a track is new: one that is not keeps its id.
+    fresh: &'a dyn Fn(u64) -> bool,
+    /// As for [`one_line`].
+    off: f64,
+    /// The zero-length tracks that go too.
+    empty: &'a dyn Fn(u64) -> bool,
+}
+
 /// One pass of glossing: zero-length tracks go, and two straight tracks of one layer and width
-/// that meet end to end in a straight line (with nothing else there) become one.
-fn gloss_pass(b: &mut pcb::Board, pads: &Pads, net: pcb::NetId, only: Option<&BTreeSet<u64>>) -> (usize, Vec<u64>) {
+/// that meet end to end in a straight line, or overlap on it, become one where nothing else is at
+/// an end inside it. Returns the tracks that went, each with the one it is part of now.
+fn gloss_pass(b: &mut pcb::Board, pads: &Pads, net: pcb::NetId, how: &Joining) -> Vec<(u64, Option<u64>)> {
     let g = graph(b, net, pads);
-    let ok = |id: u64| only.is_none_or(|o| o.contains(&id));
-    let width_layer = |b: &pcb::Board, id: u64| b.items.iter().find(|i| i.id.0 == id).and_then(|i| match i.kind { pcb::Kind::Track { layer, width, .. } => Some((layer, width)), _ => None });
-    let mut removed: Vec<u64> = g.edges.iter().filter(|(id, ends, pts)| ok(*id) && (ends[0] == ends[1] && pts.is_some_and(|[a, z]| near(a, z)))).map(|e| e.0).collect();
-    let mut merged = 0;
-    let mut touched = BTreeSet::new();
-    for n in 0..g.nodes.len() {
-        let Node::Free(_, p) = g.nodes[n] else { continue };
-        let at: Vec<usize> = (0..g.edges.len()).filter(|&e| g.edges[e].1.contains(&n) && !removed.contains(&g.edges[e].0)).collect();
-        let [e1, e2] = at[..] else { continue };
-        let ((i1, _, Some(p1)), (i2, _, Some(p2))) = (g.edges[e1], g.edges[e2]) else { continue };
-        if !ok(i1) || !ok(i2) || touched.contains(&i1) || touched.contains(&i2) || width_layer(b, i1) != width_layer(b, i2) {
-            continue;
-        }
-        let far = |q: [Point; 2]| if near(q[0], p) { q[1] } else { q[0] };
-        let (a, z) = (far(p1), far(p2));
-        if distance_to_segment(p, a, z) > 500.0 || near(a, z) {
-            continue;
-        }
-        if let Some(pcb::Kind::Track { a: ta, b: tb, .. }) = b.items.iter_mut().find(|i| i.id.0 == i1).map(|i| &mut i.kind) {
-            (*ta, *tb) = (a, z);
-        }
-        removed.push(i2);
-        touched.extend([i1, i2]);
-        merged += 1;
+    let mut used: Vec<bool> = g.edges.iter().map(|(id, ends, pts)| ends[0] == ends[1] && pts.is_some_and(|[a, z]| near(a, z)) && (how.empty)(*id)).collect();
+    let mut gone: Vec<(u64, Option<u64>)> = g.edges.iter().zip(&used).filter(|x| *x.1).map(|(e, _)| (e.0, None)).collect();
+    let mut at = vec![vec![]; g.nodes.len()];
+    for (e, edge) in g.edges.iter().enumerate().filter(|(e, _)| !used[*e]) {
+        edge.1.iter().for_each(|&n| at[n].push(e));
     }
-    b.items.retain(|i| !removed.contains(&i.id.0));
-    (merged, removed)
+    let joined = |e: usize, o: usize| {
+        let ((i, m, Some(p)), (j, n, Some(q))) = (g.edges[e], g.edges[o]) else { return None };
+        if (g.runs[e].layer, g.runs[e].width) != (g.runs[o].layer, g.runs[o].width) {
+            return None;
+        }
+        let [a, z] = one_line(p, q, how.off)?;
+        // Also an end right beside the line's own: what is on it would no longer end where this does.
+        let inside: Vec<(Point, usize)> = p.into_iter().zip(m).chain(q.into_iter().zip(n)).filter(|(x, _)| *x != a && *x != z).collect();
+        let free = |n: usize| matches!(g.nodes[n], Node::Free(..)) && at[n].iter().all(|&k| k == e || k == o);
+        let points: Vec<Point> = inside.iter().map(|x| x.0).collect();
+        (inside.iter().all(|x| free(x.1)) && (how.may)([i, j], g.runs[e].layer, &points)).then_some([a, z])
+    };
+    let boxes = Near::new(g.runs.iter().map(|r| r.bbox).collect(), 0);
+    let mut kept: HashMap<u64, [Point; 2]> = HashMap::new();
+    for e in 0..g.edges.len() {
+        if used[e] || g.edges[e].2.is_none() {
+            continue;
+        }
+        let Some((o, line)) = boxes.touching(g.runs[e].bbox).into_iter().filter(|&o| o > e && !used[o]).find_map(|o| Some((o, joined(e, o)?))) else { continue };
+        (used[e], used[o]) = (true, true);
+        let (i, j) = (g.edges[e].0, g.edges[o].0);
+        let (stays, goes) = if (how.fresh)(i) && !(how.fresh)(j) { (j, i) } else { (i, j) };
+        kept.insert(stays, line);
+        gone.push((goes, Some(stays)));
+    }
+    if gone.is_empty() {
+        return gone;
+    }
+    let out: HashSet<u64> = gone.iter().map(|x| x.0).collect();
+    b.items.retain(|i| !out.contains(&i.id.0));
+    for i in &mut b.items {
+        if let Some(line) = kept.get(&i.id.0) && let pcb::Kind::Track { a, b, .. } = &mut i.kind {
+            [*a, *b] = *line;
+        }
+    }
+    gone
 }
 
 fn gloss(s: &mut Session, name: &str, v: Value, scope: u8) -> Result<Value> {
@@ -658,23 +699,25 @@ fn gloss(s: &mut Session, name: &str, v: Value, scope: u8) -> Result<Value> {
     let nets = nets_of(b, if scope == 1 { &a.net } else { &None })?;
     let world = World::new(b);
     let pads = Pads::of(&world);
+    let ok = |id: u64| only.as_ref().is_none_or(|o| o.contains(&id));
+    let own: HashSet<u64> = b.own_settings.iter().map(|o| o.id.0).collect();
+    let how = Joining { may: &|ids, _, _| ids.into_iter().all(|id| ok(id) && !own.contains(&id)), fresh: &|_| false, off: 500.0, empty: &ok };
     let (mut merged, mut removed) = (0, vec![]);
     for net in nets {
         loop {
-            let (m, r) = gloss_pass(b, &pads, net, only.as_ref());
-            merged += m;
-            let done = r.is_empty();
-            removed.extend(r);
-            if done {
+            let gone = gloss_pass(b, &pads, net, &how);
+            if gone.is_empty() {
                 break;
             }
+            merged += gone.iter().filter(|x| x.1.is_some()).count();
+            removed.extend(gone.into_iter().map(|x| x.0));
         }
     }
     s.selection.retain(|x| !matches!(x, Sel::Board { board, id } if *board == a.board && removed.contains(id)));
     Ok(json!({"merged": merged, "removed": removed}))
 }
 
-cmd!(GLOSS_SELECTED, "pcb.route.glossing.gloss_selected", "Gloss Selected", "Tidy the selected tracks (or `items`): tracks that continue each other in a straight line on one layer and width, with nothing else joined where they meet, become one track, and zero-length tracks go. Nothing moves, so clearances do not change. Returns how many were `merged` and the `removed` ids.", edits: true,
+cmd!(GLOSS_SELECTED, "pcb.route.glossing.gloss_selected", "Gloss Selected", "Tidy the selected tracks (or `items`): tracks that continue or overlap each other in a straight line on one layer and width, with nothing else joined where they meet, become one track, and zero-length tracks go. Nothing moves, so clearances do not change. Routing, dragging and deleting do this by themselves to the tracks they change. Returns how many were `merged` and the `removed` ids.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| gloss(s, "pcb.route.glossing.gloss_selected", v, 0));
 

@@ -88,6 +88,9 @@ pub struct Hooks {
     pub restore_joined_pads: fn(&Project, &mut Project),
     /// After an edit: keep the variants in step, and note it in the result.
     pub after_edit: fn(&Project, &mut Project, &mut Value),
+    /// After an edit (by its command id) that is not part of another: join the straight tracks it
+    /// left in pieces.
+    pub join_tracks: fn(&Project, &mut Session, &str, &mut Value),
     /// The revision and date that title blocks show, for the project at this path (unsaved or not).
     pub stamp: fn(Option<&std::path::Path>, bool) -> coppercraft_model::frame::Stamp,
     /// Move a file to the system's Trash, or leave it and say why not.
@@ -625,6 +628,9 @@ impl Session {
                     // A via or pad that copper has come to join gets its pad back, however the copper came.
                     (self.hooks.restore_joined_pads)(&before, &mut self.project);
                     (self.hooks.after_edit)(&before, &mut self.project, &mut v);
+                    if !within {
+                        (self.hooks.join_tracks)(&before, self, id, &mut v);
+                    }
                 }
                 if self.project != before || self.editing != parts {
                     self.dirty |= self.project != before || self.part_edited_since(&parts);

@@ -60,7 +60,7 @@ pub const PROJECT_FORMAT: &str = "ccprj 1";
 /// The newest formats of a sheet and a board. A file has the lowest number that keeps all it
 /// holds: see [`format`].
 pub const SHEET_FORMAT: &str = "ccsch 2";
-pub const BOARD_FORMAT: &str = "ccpcb 2";
+pub const BOARD_FORMAT: &str = "ccpcb 3";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -256,6 +256,7 @@ enum BoardLine {
     Union(pcb::Union),
     Stripped(pcb::Stripped),
     KeepoutKinds(pcb::KeepOutKinds),
+    OwnSettings(pcb::OwnSettings),
     Shelved(pcb::Item),
     Table(pcb::FabTable),
     Impedance(crate::impedance::ImpedanceProfile),
@@ -379,6 +380,11 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     kinds.sort_by_key(|k| k.id);
     for k in kinds {
         doc.line("keepout_kinds", k)?;
+    }
+    let mut own: Vec<&pcb::OwnSettings> = board.own_settings.iter().collect();
+    own.sort_by_key(|o| o.id);
+    for o in own {
+        doc.line("own_settings", o)?;
     }
     let mut shelved: Vec<&pcb::Item> = board.shelved.iter().map(|x| &**x).collect();
     shelved.sort_by_key(|i| i.id);
@@ -719,6 +725,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Union(v) => b.unions.push(v),
             BoardLine::Stripped(v) => b.stripped.push(v),
             BoardLine::KeepoutKinds(v) => b.keepout_kinds.push(v),
+            BoardLine::OwnSettings(v) => b.own_settings.push(v),
             BoardLine::Shelved(v) => b.shelved.push(v.into()),
             BoardLine::Table(v) => b.tables.push(v),
             BoardLine::Impedance(v) => b.impedance.push(v),

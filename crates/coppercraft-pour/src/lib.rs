@@ -410,6 +410,28 @@ pub fn stale_of(board: &Board, count: &dyn Fn(Id) -> bool) -> Vec<Id> {
     stale_among(board, &s, &flat::flatten(board, s.tolerance.max(100)), count)
 }
 
+/// Keep the pours on `layers` that were up to date on `before` up to date on `after`, whose copper
+/// is the same but lies in other pieces, such as two tracks that became one.
+pub fn same_copper(before: &Board, after: &mut Board, layers: &[Layer]) {
+    let pos = |l: Layer| coppercraft_model::copper::position(&coppercraft_model::copper::layers(before), l);
+    let on: BTreeSet<Option<usize>> = layers.iter().map(|l| pos(*l)).collect();
+    let mut ids: BTreeSet<Id> = before.items.iter().filter(|i| matches!(&i.kind, Kind::Pour(p) if p.poured != 0 && on.contains(&pos(p.layer)))).map(|i| i.id).collect();
+    if ids.is_empty() {
+        return;
+    }
+    for id in stale_of(before, &|id| ids.contains(&id)) {
+        ids.remove(&id);
+    }
+    let s = Settings::from_board(after);
+    let pours: Vec<usize> = (0..after.items.len()).filter(|i| ids.contains(&after.items[*i].id)).collect();
+    let now = stamps(&Book::of(after), &pours, &s, &flat::flatten(after, s.tolerance.max(100)));
+    for (i, h) in now {
+        if let Kind::Pour(p) = &mut after.items[i].kind {
+            p.poured = h;
+        }
+    }
+}
+
 /// The [`stale`] pours of `board` that what changed since `was` has a part in: not those that were
 /// out of date before and are poured from the same things now. Their fills are to be as in `was`.
 pub fn stale_since(board: &Board, was: &Board) -> Vec<Id> {

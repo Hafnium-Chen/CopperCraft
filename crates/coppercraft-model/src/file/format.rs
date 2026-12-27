@@ -25,7 +25,11 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 /// `ccpcb 2`: solder mask on pads and vias, the chosen stackup, Altium's layer numbers, hidden
 /// layers, accepted violations, pad and polygon classes, mechanical layer pairs, what a keepout keeps out,
 /// what an import could not hold, and the scale and path of a 3D model.
+/// `ccpcb 3`: tracks with settings of their own in the Altium file.
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
+    if !b.own_settings.is_empty() {
+        return BOARD_FORMAT;
+    }
     let item = |i: &pcb::Item| match &i.kind {
         pcb::Kind::Pad(p) => !p.expansion.tented.is_none(),
         pcb::Kind::Via(v) => !v.mask.is_tented(),
@@ -42,5 +46,5 @@ pub(super) fn of_board(b: &pcb::Board) -> &'static str {
         || b.stack.layers.iter().any(|l| l.altium.is_some())
         || b.items.iter().chain(&b.shelved).any(|i| item(i))
         || b.components.iter().any(|c| c.footprint.items.iter().any(item) || c.footprint.bodies.iter().any(body));
-    if newer { BOARD_FORMAT } else { "ccpcb 1" }
+    if newer { "ccpcb 2" } else { "ccpcb 1" }
 }
