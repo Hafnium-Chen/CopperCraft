@@ -737,10 +737,6 @@ impl Session {
         self.undo.back().map(|(t, ..)| t.as_str())
     }
 
-    pub fn can_redo(&self) -> Option<&str> {
-        self.redo.last().map(|(t, ..)| t.as_str())
-    }
-
     /// Titles of the changes that can be undone (oldest first) and redone (next first).
     pub fn history(&self) -> (Vec<&str>, Vec<&str>) {
         (self.undo.iter().map(|u| u.0.as_str()).collect(), self.redo.iter().rev().map(|r| r.0.as_str()).collect())

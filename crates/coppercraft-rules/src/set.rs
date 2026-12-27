@@ -36,11 +36,6 @@ impl RuleSet {
         RuleSet { rules }
     }
 
-    /// From PcbDoc Rules6 records (each given as its ordered pairs).
-    pub fn from_records<'a>(records: impl IntoIterator<Item = &'a [(String, String)]>) -> RuleSet {
-        RuleSet { rules: records.into_iter().map(Rule::from_props).collect() }
-    }
-
     pub fn from_rul(f: &RulFile) -> RuleSet {
         RuleSet { rules: f.rules().cloned().collect() }
     }
