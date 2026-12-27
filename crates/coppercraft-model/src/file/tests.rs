@@ -373,7 +373,7 @@ fn newer_files_are_refused_plainly() {
     std::fs::write(dir.join("x.ccprj"), "{\"format\":\"ccprj 9\",\"name\":\"x\",\"next_id\":1}\n").unwrap();
     let err = open(&dir.join("x.ccprj")).unwrap_err().to_string();
     assert!(err.contains("newer"), "{err}");
-    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 3\"}\n").unwrap();
+    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 4\"}\n").unwrap();
     let err = open(&dir.join("s.ccsch")).unwrap_err().to_string();
     assert!(err.contains("newer") && err.contains("update CopperCraft"), "{err}");
     std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 0\"}\n").unwrap();
@@ -443,10 +443,19 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         &|c| c.symbol.pins[0].no_connect = true,
         &|c| c.symbol.pins[0].own_name = Some("PA0".into()),
     ];
+    let pin = sch::Pin {
+        number: "1".into(), name: "A".into(), at: pt(0, 0), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false,
+        part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+    };
+    let part = sch::Component {
+        designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { pins: vec![pin], ..Default::default() }, lib_ref: "RES".into(),
+        description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
+    };
     for (k, edit) in edits.iter().enumerate() {
         let mut s = sheet.clone();
-        let c = s.items.iter_mut().find_map(|i| match &mut i.kind { sch::Kind::Component(c) if !c.symbol.pins.is_empty() => Some(c), _ => None }).unwrap();
-        edit(c);
+        let mut c = part.clone();
+        edit(&mut c);
+        s.items.push(sch::Item { id: Id(902), origin: None, style: Default::default(), kind: sch::Kind::Component(c) }.into());
         let text = sheet_text(&s).unwrap();
         assert_eq!((tag(&text), sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap()), ("ccsch 3".into(), text), "part {k}");
     }

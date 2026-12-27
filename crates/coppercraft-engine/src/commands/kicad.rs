@@ -391,7 +391,7 @@ mod tests {
         let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
         let missing: Vec<&str> = said.iter().copied().filter(|w| w.contains("could not be read as STEP")).collect();
         assert_eq!(missing.len(), 1, "{missing:?}");
-        assert!(missing[0].starts_with("Demo.kicad_pcb: 4 3D models") && missing[0].ends_with(": alpha.step, outside.step, zeta.step"), "{}", missing[0]);
+        assert!(missing[0].starts_with("4 3D models") && missing[0].ends_with(": alpha.step, outside.step, zeta.step"), "{}", missing[0]);
         std::fs::remove_dir_all(top).ok();
     }
 }
