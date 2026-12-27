@@ -290,6 +290,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use super::Shell;
     use egui::{Pos2, Rect, vec2};
     use serde_json::json;
 
