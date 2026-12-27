@@ -135,22 +135,19 @@ fn component_box(c: &sch::Component) -> Rect {
 
 fn sheet_geo(item: &sch::Item) -> Geo {
     let at = |q: Point, d: Coord| Geo::Boxed(Rect::new(q, q).inflate(d));
+    if let Some(points) = item.kind.path() {
+        return Geo::Path(points, 0);
+    }
     match &item.kind {
         sch::Kind::Component(c) => Geo::Boxed(component_box(c)),
-        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => Geo::Path(points.clone(), 0),
         sch::Kind::HarnessConnector(c) => Geo::Boxed(Rect::new(c.at, c.at + pt(c.size.x, -c.size.y))),
         sch::Kind::NetLabel(l) => Geo::Boxed(l.rect()),
         sch::Kind::PowerPort(p) => Geo::Boxed(Rect::new(p.at, Point::polar(p.at, 5_080_000, p.angle)).inflate(2_540_000)),
         sch::Kind::Junction { at: q } | sch::Kind::NoErc { at: q, .. } => at(*q, 1_270_000),
-        sch::Kind::BusEntry { a, b } => Geo::Path(vec![*a, *b], 0),
         sch::Kind::Port(p) => Geo::Boxed(Rect::new(p.at - pt(0, p.height / 2), p.at + pt(p.width, p.height / 2))),
         sch::Kind::SheetSymbol(s) => Geo::Boxed(Rect::new(s.at, s.at + pt(s.size.x, -s.size.y))),
         sch::Kind::Text(t) => Geo::Boxed(sch::label_rect(&t.place())),
-        sch::Kind::Shape(sh) => match sh {
-            sch::Shape::Line { a, b, .. } => Geo::Path(vec![*a, *b], 0),
-            sch::Shape::Polyline { points, .. } => Geo::Path(points.clone(), 0),
-            _ => Geo::Boxed(sh.bbox()),
-        },
+        sch::Kind::Shape(sh) => Geo::Boxed(sh.bbox()),
         sch::Kind::TextFrame(f) => Geo::Boxed({
             let (lo, hi) = f.shown_box();
             Rect::new(lo, hi)
@@ -158,6 +155,8 @@ fn sheet_geo(item: &sch::Item) -> Geo {
         sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => Geo::Boxed(Rect::new(*a, *b)),
         sch::Kind::Blanket(b) => Geo::Boxed(b.bbox()),
         sch::Kind::ParameterSet(p) => Geo::Boxed(Rect::new(p.at, Point::polar(p.at, 2_540_000, p.angle + 90.0)).inflate(1_016_000)),
+        // The path kinds all return above.
+        _ => unreachable!(),
     }
 }
 
