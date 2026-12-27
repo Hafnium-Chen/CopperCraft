@@ -191,7 +191,7 @@ const WAYS: [Way; 9] = [
         r.frame(vec![fake::button(at, PointerButton::Middle, true)]);
         r.frame(vec![fake::button(at, PointerButton::Middle, false)]);
     }),
-    ("the shortcut", |r| r.frame(if cfg!(target_os = "macos") { key(Key::W, Modifiers::COMMAND) } else { key(Key::F4, Modifiers::CTRL) })),
+    ("the shortcut", |r| r.frame(if cfg!(target_os = "macos") { key(Key::W, Modifiers { mac_cmd: true, ..Modifiers::COMMAND }) } else { key(Key::F4, Modifiers::CTRL) })),
     ("Close in the menus", |r| r.s.dispatch("window.close_document")),
     ("Close All in the menus", |r| r.s.dispatch("window.close_all_documents")),
     ("Close Others on another tab", |r| r.s.dt_close_others_for_test(0)),

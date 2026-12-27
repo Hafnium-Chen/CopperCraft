@@ -1010,6 +1010,7 @@ dependencies = [
  "coppercraft-model",
  "coppercraft-shapes",
  "jiff",
+ "rayon",
  "serde_json",
  "thiserror 2.0.21",
  "zip",
@@ -1128,6 +1129,7 @@ dependencies = [
  "coppercraft-model",
  "coppercraft-shapes",
  "i_overlay",
+ "rayon",
  "serde_json",
 ]
 
