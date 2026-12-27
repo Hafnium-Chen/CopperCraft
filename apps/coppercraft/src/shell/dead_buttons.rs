@@ -120,7 +120,7 @@ fn every_built_command_does_something() {
                     if fell && menu.contains(id) {
                         dead.push(format!("{id} ({})", if kind == DocKind::Pcb { "pcb" } else { "sch" }));
                     }
-                    traced |= !fell && (!new.is_empty() || !dialog::take_log().is_empty() || s.quitting() || s.asking().is_some() || s.docs.len() != docs);
+                    traced |= !fell && (!new.is_empty() || !dialog::take_log().is_empty() || s.quitting() || s.asking().is_some() || s.docs.len() != docs || s.export.is_some());
                 }
             }
         }

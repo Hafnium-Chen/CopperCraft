@@ -261,7 +261,7 @@ pub struct ExportWindow {
 }
 
 impl ExportWindow {
-    pub fn new(kind: &'static Kind, project: String, folder: Option<PathBuf>, params: Value) -> Self {
+    pub fn open(kind: &'static Kind, project: String, folder: Option<PathBuf>, params: Value) -> Self {
         Self { kind, project, folder, params, run: 0, state: State::Looking, show_all: false }
     }
 
@@ -626,7 +626,7 @@ mod tests {
             }
         }
         let ctx = egui::Context::default();
-        let mut looking = ExportWindow::new(&KINDS[0], "p".to_string(), None, serde_json::json!({}));
+        let mut looking = ExportWindow::open(&KINDS[0], "p".to_string(), None, serde_json::json!({}));
         let texts = warm(&ctx, &mut looking);
         assert!(texts.iter().any(|t| t == "Choose a folder for the files.") && texts.iter().any(|t| t == "Change..."));
     }

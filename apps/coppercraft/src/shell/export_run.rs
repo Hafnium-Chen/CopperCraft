@@ -14,7 +14,7 @@ impl Shell {
         let key = self.export_key(kind);
         let folder = key.as_deref().and_then(prefs::export_folder).or_else(|| outjob_doc::project_dir(self.session.path.as_deref()).map(|d| d.join(kind.folder)));
         let project = self.project_file();
-        self.export = Some(ExportWindow::new(kind, project, folder, params));
+        self.export = Some(ExportWindow::open(kind, project, folder, params));
         self.export_look();
     }
 
@@ -229,7 +229,7 @@ mod tests {
     }
 
     fn open(shell: &mut Shell, kind: &'static Kind, folder: PathBuf, params: Value) {
-        shell.export = Some(ExportWindow::new(kind, "p".to_string(), Some(folder), params));
+        shell.export = Some(ExportWindow::open(kind, "p".to_string(), Some(folder), params));
         shell.export_look();
     }
 
