@@ -120,7 +120,6 @@ mod size_pick;
 mod pour_mgr;
 mod stale_pours;
 mod blocked_pours;
-mod pair_offer;
 mod pick_list;
 mod panelize;
 mod outputs;
@@ -669,7 +668,7 @@ impl Shell {
             "app.new.schematic" => return self.add_document(DocKind::Schematic),
             "app.new.pcb" => return self.add_document(DocKind::Pcb),
             "app.home" => return self.home_show(),
-            "help.release_notes" => return self.whats_new_show(false),
+            "help.release_notes" => return self.whats_new_show(),
             "help.set_up" => return self.set_up_show(),
             "help.report_bug" => return self.report_show(report::Kind::Bug),
             "help.request_feature" => return self.report_show(report::Kind::Feature),
@@ -703,14 +702,14 @@ impl Shell {
                 self.pn.classes_open = true;
                 return;
             }
-            "template.outjob.custom" => return self.oj_ask_name(),
             // File > New > Output Job from Template, Design > Import Rules from Template.
             c if c.starts_with("template.") => {
-                if let Some((kind, name)) = c["template.".len()..].split_once('.')
-                    && let Some(v) = self.engine("project.add_template", json!({"kind": kind, "name": name, "board": board}))
-                    && kind == "outjob"
-                {
-                    self.opened_template(&v);
+                if let Some((kind, name)) = c["template.".len()..].split_once('.') {
+                    if kind == "outjob" {
+                        self.oj_template(kind, name, board);
+                    } else {
+                        self.engine("project.add_template", json!({"kind": kind, "name": name, "board": board}));
+                    }
                 }
                 return;
             }
@@ -936,6 +935,12 @@ fn soon_heading(ui: &mut egui::Ui, label: &str) {
     ui.label(egui::RichText::new(label).small().color(solidcraft_theme::Tokens::get().form_dim));
 }
 
+/// Height a menu may take below the cursor without leaving the window, with room for its frame.
+pub(super) fn menu_room(ui: &egui::Ui) -> f32 {
+    let bottom = ui.ctx().content_rect().bottom() - egui::Frame::menu(ui.style()).total_margin().bottom;
+    (bottom - ui.cursor().top()).max(0.0)
+}
+
 /// The rows of a menu, for the editor `context` stands for. The panels in `open` have a tick.
 fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Option<String>, keys: &keys::Keys, context: coppercraft_keymap::Context, open: &[String]) {
     // Submenu rows are flat like item rows, with their label where item labels start.
@@ -948,34 +953,38 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
         .iter()
         .map(|e| match &e.command {
             Some(c) => soon::row_width(ui, &e.label, shortcut(c, e.attr("path")).as_deref(), built(c)),
-            None => soon::row_width(ui, &e.label, None, true) + 16.0,
+            None => soon::row_width(ui, &e.label, None, true),
         })
-        .fold(200.0, f32::max);
-    for e in entries {
-        if e.separator {
-            ui.separator();
-        } else if !e.children.is_empty() {
-            ui.scope(|ui| {
-                ui.spacing_mut().button_padding = vec2(26.0, 3.0);
-                ui.set_min_width(width);
-                let label = accel::job(&e.label, e.accel, egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label), Color32::PLACEHOLDER);
-                let r = ui.menu_button(label, |ui| show_entries(ui, &e.children, chosen, keys, context, open)).response;
-                let (c, x) = (r.rect.center().y, r.rect.left() + width - 14.0);
-                let ink = solidcraft_theme::Tokens::get().form_dim;
-                ui.painter().line(vec![pos2(x - 3.0, c - 4.0), pos2(x + 1.0, c), pos2(x - 3.0, c + 4.0)], Stroke::new(1.2, ink));
-            });
-        } else if let Some(c) = &e.command {
-            let row = soon::menu_row(ui, width, e.attr("icon"), &e.label, e.accel, shortcut(c, e.attr("path")).as_deref(), built(c));
-            if open.contains(c) {
-                let m = pos2(row.rect.left() + 14.0, row.rect.center().y);
-                ui.painter().line(vec![m + vec2(-5.0, 0.0), m + vec2(-1.5, 3.5), m + vec2(5.0, -4.0)], Stroke::new(1.8, solidcraft_theme::Tokens::get().accent));
+        .fold(0.0, f32::max);
+    let room = menu_room(ui);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.set_width(width);
+        ui.set_max_height(room);
+        egui::ScrollArea::vertical().id_salt("menu_entries").min_scrolled_height(0.0).max_height(room).show(ui, |ui| {
+            ui.set_width(width);
+            for e in entries {
+                if e.separator {
+                    ui.separator();
+                } else if !e.children.is_empty() {
+                    let row = soon::menu_row(ui, width, e.attr("icon"), &e.label, e.accel, None, true);
+                    let (tip, cy) = (row.rect.right() - 8.0, row.rect.center().y);
+                    ui.painter().line(vec![pos2(tip - 4.0, cy - 4.0), pos2(tip, cy), pos2(tip - 4.0, cy + 4.0)], Stroke::new(1.2, solidcraft_theme::Tokens::get().form_dim));
+                    let _ = egui::containers::menu::SubMenu::new().show(ui, &row, |ui| show_entries(ui, &e.children, chosen, keys, context, open));
+                } else if let Some(c) = &e.command {
+                    let row = soon::menu_row(ui, width, e.attr("icon"), &e.label, e.accel, shortcut(c, e.attr("path")).as_deref(), built(c));
+                    if open.contains(c) {
+                        let m = pos2(row.rect.left() + 14.0, row.rect.center().y);
+                        ui.painter().line(vec![m + vec2(-5.0, 0.0), m + vec2(-1.5, 3.5), m + vec2(5.0, -4.0)], Stroke::new(1.8, solidcraft_theme::Tokens::get().accent));
+                    }
+                    if row.clicked() {
+                        *chosen = Some(c.clone());
+                        ui.close();
+                    }
+                }
             }
-            if row.clicked() {
-                *chosen = Some(c.clone());
-                ui.close();
-            }
-        }
-    }
+        });
+    });
 }
 
 impl eframe::App for Shell {

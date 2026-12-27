@@ -124,6 +124,21 @@ impl Connect {
         }
     }
 
+    /// How `rule` joins `what` in a pour that joins others by `pour`, which says what the rule leaves out.
+    fn over(rule: &Rule, what: Joins, pour: Connect, clearance: Coord) -> Connect {
+        let p = PolygonConnect::of(rule, what);
+        match (Connect::from_rule(rule, what, clearance), pour) {
+            (Connect::Relief { .. }, Connect::Direct | Connect::None) if p.style.is_none() => pour,
+            (Connect::Relief { spokes, angle, conductor_width, air_gap }, Connect::Relief { spokes: s, angle: a, conductor_width: w, air_gap: g }) => Connect::Relief {
+                spokes: if p.entries.is_some() { spokes } else { s },
+                angle: if p.angle.is_some() { angle } else { a },
+                conductor_width: if p.conductor_width.is_some() { conductor_width } else { w },
+                air_gap: if p.air_gap.is_some() { air_gap } else { g },
+            },
+            (own, _) => own,
+        }
+    }
+
     fn from_model(c: PourConnect) -> Connect {
         match c {
             PourConnect::Direct => Connect::Direct,
@@ -181,12 +196,17 @@ pub fn grown(p: &Polygon, by: Coord) -> Vec<Polygon> {
     shapes.into_iter().map(to_polygon).collect()
 }
 
+/// The areas a ring encloses, where it may touch itself: a slit in to a hole and back becomes the hole.
+pub fn unslit(ring: &[Point]) -> Vec<Polygon> {
+    geo::union(&geo::polygon(&[ring.to_vec()])).into_iter().map(to_polygon).collect()
+}
+
 /// Connection style for a target with the effective pour settings already applied.
 pub fn polygon_connection(settings: &Settings, overrides: &PourSettings, rule: Option<&Rule>, what: Joins) -> Connect {
     let via = what == Joins::Via;
     let (explicit, fallback) = if via { (overrides.vias, settings.vias) } else { (overrides.pads, settings.pads) };
     if explicit.is_some() {
-        return fallback;
+        return rule.filter(|r| PolygonConnect::of(r, what).over_pour == Some(true)).map_or(fallback, |r| Connect::over(r, what, fallback, settings.clearance));
     }
     // Keep the default direct via connection unless a rule explicitly scopes a via or has a style for vias.
     rule.filter(|rule| !via || !rule.queries().0.is_all() || rule.get("VIA.CONNECTSTYLE").is_some())
@@ -870,7 +890,7 @@ fn edge_points(e: &Edge, tol: Coord) -> Vec<Point> {
 }
 
 /// Edges into closed loops, joining ends that meet within a micron.
-fn loops(edges: &[Edge], tol: Coord) -> Vec<Vec<Point>> {
+pub fn loops(edges: &[Edge], tol: Coord) -> Vec<Vec<Point>> {
     let near = |a: Point, b: Point| (a.x - b.x).abs() <= 1000 && (a.y - b.y).abs() <= 1000;
     let mut rest: Vec<Vec<Point>> = edges.iter().map(|e| edge_points(e, tol)).filter(|p| p.len() >= 2).collect();
     let mut out = vec![];

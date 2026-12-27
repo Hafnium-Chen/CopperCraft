@@ -12,23 +12,25 @@ use coppercraft_model::frame::{self, Fields, Object, Prim, Style, Template};
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::sch::justify_anchor;
 
+/// The template fields that KiCad has variables of their own for, and those variables.
+pub(crate) const VARS: [(&str, &str); 11] = [
+    ("Title", "TITLE"),
+    ("Revision", "REVISION"),
+    ("Date", "ISSUE_DATE"),
+    ("Company", "COMPANY"),
+    ("SheetNumber", "#"),
+    ("SheetTotal", "##"),
+    ("DocumentName", "FILENAME"),
+    ("ProjectName", "PROJECTNAME"),
+    ("DocumentNumber", "COMMENT1"),
+    ("DrawnBy", "COMMENT2"),
+    ("CheckedBy", "COMMENT3"),
+];
+
 /// The KiCad variable a template field reads.
 pub(crate) fn var(field: &str) -> String {
     let k = frame::key(field);
-    let v = match k.as_str() {
-        "title" => "TITLE",
-        "revision" => "REVISION",
-        "date" => "ISSUE_DATE",
-        "company" => "COMPANY",
-        "sheetnumber" => "#",
-        "sheettotal" => "##",
-        "documentname" => "FILENAME",
-        "projectname" => "PROJECTNAME",
-        "documentnumber" => "COMMENT1",
-        "drawnby" => "COMMENT2",
-        "checkedby" => "COMMENT3",
-        _ => return format!("${{{}}}", k.to_ascii_uppercase()),
-    };
+    let v = VARS.iter().find(|(f, _)| frame::key(f) == k).map_or_else(|| k.to_ascii_uppercase(), |(_, v)| (*v).to_string());
     format!("${{{v}}}")
 }
 

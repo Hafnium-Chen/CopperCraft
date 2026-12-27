@@ -100,6 +100,9 @@ pub(super) struct DrcMarker {
 }
 
 fn parse_point(q: &serde_json::Value) -> Option<Point> {
+    if let Some([x, y]) = q.as_array().map(Vec::as_slice) {
+        return Some(Point { x: x.as_i64()?, y: y.as_i64()? });
+    }
     Some(Point { x: q["x"].as_i64()?, y: q["y"].as_i64()? })
 }
 
@@ -413,7 +416,7 @@ impl Shell {
 
     fn drc_then(&mut self, board: usize, show: Show, then: impl FnOnce(&mut Shell, bool) + 'static) {
         let seen = Seen::of(&self.session);
-        self.engine_job("pcb.drc", json!({"board": board}), move |shell, v| {
+        self.engine_job("pcb.drc", json!({"board": board, "areas": true}), move |shell, v| {
             if let Some(v) = &v {
                 shell.keep_check(Some(board), seen, v);
                 shell.drc_done(board, v);

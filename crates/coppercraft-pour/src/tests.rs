@@ -877,6 +877,23 @@ fn a_polygon_rule_joins_through_hole_pads_smd_pads_and_vias_apart() {
     assert_eq!(joined("All", 0.1, &[("CONNECTSTYLE", "Relief")]), [false, false, true], "one value for the whole board leaves vias direct");
 }
 
+/// A rule with `OVERPOUR` is a pad's own word, as in KiCad: it goes before the pour's setting,
+/// which decides what the rule leaves open.
+#[test]
+fn a_rule_over_the_pour_goes_before_its_own_setting() {
+    let relief = PourConnect::Relief { spokes: 4, angle: 0.0, width: mm(0.3), air_gap: mm(0.3) };
+    let pour = |pads| coppercraft_model::pcb::PourSettings { pads: Some(pads), ..Default::default() };
+    let joins = |values: &[(&str, &str)], pads| {
+        let mut r = Rule::new(RuleKind::PolygonConnect, "Pad", 1);
+        values.iter().for_each(|(k, v)| r.set(k, *v));
+        matches!(polygon_connection(&Settings::default().with_pour(&pour(pads)), &pour(pads), Some(&r), coppercraft_model::rules::values::Joins::Pad), Connect::Direct)
+    };
+    assert!(!joins(&[("CONNECTSTYLE", "Direct")], relief));
+    assert!(joins(&[("CONNECTSTYLE", "Direct"), ("OVERPOUR", "TRUE")], relief));
+    assert!(!joins(&[("CONNECTSTYLE", "Relief"), ("OVERPOUR", "TRUE")], PourConnect::Direct));
+    assert!(joins(&[("AIRGAPWIDTH", "0.5mm"), ("OVERPOUR", "TRUE")], PourConnect::Direct));
+}
+
 /// A plane rule for a net class reaches a hole through its net's class, so putting the net in
 /// the class makes the plane out of date. A class no plane rule names does not.
 #[test]

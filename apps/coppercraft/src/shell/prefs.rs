@@ -59,9 +59,6 @@ pub struct Prefs {
     pub cross_net: bool,
     /// A command run from a shortcut shows a brief pill on the canvas with its title and keys.
     pub key_feedback: bool,
-    /// Interactive Routing started on a differential pair asks once per session (Route as pair or
-    /// Single track) and keeps the answer; off asks every time.
-    pub pair_remember: bool,
     /// A finished route takes the place of the older routing it makes redundant. Off by default.
     pub remove_loops: bool,
     /// Auto-Increment During Placement: Primary steps net labels, ports and sheet entries, Secondary steps pin numbers in the part editor. Negative counts down.
@@ -81,7 +78,6 @@ pub struct Prefs {
     /// The newest release whose notes were shown, or were there on the first start.
     pub notes_seen: String,
     /// The version that ran before the last update, empty when it is not known; None on a new install.
-    /// What there is to check is that of every release since.
     pub notes_from: Option<String>,
     /// The first-start setup screen was shown and closed.
     pub set_up_done: bool,
@@ -113,7 +109,6 @@ impl Default for Prefs {
             cross_select: true,
             cross_net: true,
             key_feedback: true,
-            pair_remember: true,
             remove_loops: true,
             auto_primary: 1,
             auto_secondary: 1,
@@ -402,7 +397,6 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         cross_select: flag("cross_select", d.cross_select),
         cross_net: flag("cross_highlight_nets", d.cross_net),
         key_feedback: flag("shortcut_feedback", d.key_feedback),
-        pair_remember: flag("remember_pair_route_choice", d.pair_remember),
         // Not the old keys `remove_loops` and `auto_remove_loops`: those saved the default of the time for everyone.
         remove_loops: flag("new_route_replaces_old", d.remove_loops),
         auto_primary: v["auto_increment_primary"].as_i64().unwrap_or(d.auto_primary),
@@ -449,7 +443,6 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "new_route_replaces_old": p.remove_loops,
         "cross_highlight_nets": p.cross_net,
         "shortcut_feedback": p.key_feedback,
-        "remember_pair_route_choice": p.pair_remember,
         "auto_increment_primary": p.auto_primary,
         "auto_increment_secondary": p.auto_secondary,
         "page_setup": p.page,
@@ -809,10 +802,6 @@ impl Shell {
                 ui.add_space(12.0);
                 title(ui, "Interactive Routing", "What finishing a route does to the net's older tracks.");
                 ui.checkbox(&mut p.remove_loops, "Automatically Remove Loops").on_hover_text("On by default. A new route between two places an older one already joined replaces it. Branches, connections by way of another pad, rings, meshes, stubs and vias in a pour or plane of the net stay, and a net that would lose a connection keeps all its routing. Off keeps both routes.");
-                ui.add_space(12.0);
-                title(ui, "Differential Pairs", "Interactive Routing (P,T) started on a net of a pair offers Route as pair (P,I) or Single track.");
-                ui.checkbox(&mut p.pair_remember, "Remember the choice until CopperCraft closes");
-                ui.label(RichText::new("Off asks every time a route starts on a pair.").color(t.form_dim).small());
             }
             Page::Keys => self.keys_page(ui, p),
             Page::Navigation => {
@@ -1203,7 +1192,6 @@ mod tests {
             cross_net: false,
             key_feedback: false,
             remove_loops: false,
-            pair_remember: false,
             auto_primary: -2,
             auto_secondary: 5,
             page: coppercraft_outjob::SchematicPdfSettings { paper: coppercraft_outjob::Paper::A3, margin_mm: 12.5, ..Default::default() },
@@ -1225,6 +1213,17 @@ mod tests {
         for (old, now) in [("Standard", frame::NEW), ("Compact", "Compact")] {
             assert_eq!(from_json(&json!({"sheet_template": old})).sheet_template, now);
         }
+    }
+
+    #[test]
+    fn an_old_remember_pair_route_choice_still_loads() {
+        let dir = std::env::temp_dir().join(format!("cc-prefs-old-{}", std::process::id()));
+        let f = dir.join("prefs.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&f, r#"{"remember_pair_route_choice": false, "units": "mm", "board_grid_nm": 127000}"#).unwrap();
+        let p = load_from(&f);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(p.units_mm && p.board_grid == 127_000, "an old file with the removed key keeps its other settings");
     }
 
     #[test]

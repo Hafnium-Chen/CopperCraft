@@ -37,6 +37,23 @@ fn drawn(s: &mut Shell, width: f32) -> Vec<(String, egui::Rect)> {
     out
 }
 
+/// The app's real frames, with the text each one drew.
+pub(in crate::shell) fn frame_texts(r: &mut Rig, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+    let screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1400.0, 1000.0)));
+    let time = r.ctx.input(|i| i.time) + 0.05;
+    let mut raw = egui::RawInput { screen_rect, events, time: Some(time), focused: true, ..Default::default() };
+    let s = &mut r.s;
+    s.pcb_tab_events(&r.ctx, &mut raw.events);
+    let mut out = r.ctx.run_ui(raw, |ui| {
+        s.auto_panels();
+        s.handle_keys(ui.ctx());
+        s.docks(ui, |s, ui, _, blocked| s.canvas(ui, blocked));
+        s.search_window(ui.ctx());
+    });
+    out.textures_delta.clear();
+    super::super::popout::fake::text(&out.shapes)
+}
+
 fn has(shown: &[(String, egui::Rect)], text: &str) -> bool {
     shown.iter().any(|t| t.0 == text)
 }
@@ -131,6 +148,20 @@ fn half_a_point_moves_only_that_half() {
     let b = &s.session.project.boards[0];
     let pcb::Kind::Track { a, b, .. } = b.items.iter().find(|i| i.id.0 == TRACK[0]).unwrap().kind else { panic!() };
     assert_eq!((a, b), (pt(MM, MM), pt(12 * MM, MM)));
+}
+
+#[test]
+fn a_via_can_be_covered_or_opened_in_properties() {
+    let mut s = board();
+    pick(&mut s, &[VIA]);
+    let shown = words(&mut s);
+    for text in ["Solder mask", "Openings", "Covered both sides", "Opening past pad"] {
+        assert!(has(&shown, text), "{text} is missing from {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
+    }
+    s.set_prop("mask", json!("open_top"));
+    let b = &s.session.project.boards[0];
+    let pcb::Kind::Via(v) = &b.items.iter().find(|i| i.id.0 == VIA).unwrap().kind else { panic!() };
+    assert_eq!(v.mask.open, pcb::Sides { top: true, bottom: false });
 }
 
 #[test]
@@ -315,4 +346,31 @@ fn enter_keeps_a_typed_text_on_the_board() {
     let b = serde_json::to_string(&r.s.session.project.boards[0]).unwrap();
     assert_eq!(b.matches("QZX").count(), 1);
     assert!(!r.ctx.egui_wants_keyboard_input());
+}
+
+#[test]
+fn polygon_pours_have_their_actions_in_properties_and_shelve_shelves_them() {
+    let mut r = Rig::new(DocKind::Pcb);
+    fill(&mut r.s);
+    let labels = ["Repour", "Shelve", "Polygon Manager..."];
+    pick(&mut r.s, &[POUR]);
+    (0..3).for_each(|_| r.frame(vec![]));
+    let shown = frame_texts(&mut r, vec![]);
+    for label in labels {
+        assert!(has(&shown, label), "{label} is missing from {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
+    }
+    pick(&mut r.s, &[TRACK[0]]);
+    (0..3).for_each(|_| r.frame(vec![]));
+    let shown = frame_texts(&mut r, vec![]);
+    for label in labels {
+        assert!(!has(&shown, label), "{label} is shown for a track");
+    }
+    pick(&mut r.s, &[POUR]);
+    (0..3).for_each(|_| r.frame(vec![]));
+    let shown = frame_texts(&mut r, vec![]);
+    let at = shown.iter().rfind(|t| t.0 == "Shelve").expect("the Shelve button").1.center();
+    r.click(at);
+    let board = &r.s.session.project.boards[0];
+    assert!(board.items.iter().all(|i| i.id.0 != POUR), "the pour left the board");
+    assert!(board.shelved.iter().any(|i| i.id.0 == POUR), "the pour is on the shelf");
 }

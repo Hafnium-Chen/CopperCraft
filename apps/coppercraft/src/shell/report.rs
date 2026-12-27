@@ -1,10 +1,14 @@
 //! Help > Report a Bug and Help > Request a Feature: a window with what is written on the left and
-//! exactly what Copy puts on the clipboard on the right. Nothing is sent, and the fields stay
-//! until the app closes.
+//! exactly what Copy puts on the clipboard on the right. Builds with a report service can also
+//! send it in the background; the fields stay until the app closes.
+
+mod send;
 
 use super::dialog::{self, Part, Popup, Size};
+use super::jobs::Job;
 use super::Shell;
 use egui::{Frame, Margin, RichText, Stroke, Ui, UiBuilder, vec2};
+use send::Outcome;
 use solidcraft_theme::Tokens;
 use std::time::{Duration, Instant};
 
@@ -29,15 +33,50 @@ struct Fields {
     second: String,
 }
 
-#[derive(Default)]
 pub struct State {
     open: Option<Kind>,
     bug: Fields,
     feature: Fields,
     copied: Option<Instant>,
+    /// Where reports go in this build; none leaves the window as it was.
+    pub(super) address: Option<String>,
+    sending: Option<(Kind, Job<Outcome>)>,
+    done: Option<Kind>,
+    failed: Option<(Kind, &'static str)>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            open: None,
+            bug: Fields::default(),
+            feature: Fields::default(),
+            copied: None,
+            address: option_env!("COPPERCRAFT_REPORT_URL").filter(|u| u.starts_with("https://")).map(str::to_owned),
+            sending: None,
+            done: None,
+            failed: None,
+        }
+    }
+}
+
+impl State {
+    fn fields_mut(&mut self, kind: Kind) -> &mut Fields {
+        match kind {
+            Kind::Bug => &mut self.bug,
+            Kind::Feature => &mut self.feature,
+        }
+    }
 }
 
 impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Bug => "bug",
+            Self::Feature => "feature",
+        }
+    }
+
     fn window_title(self) -> &'static str {
         match self {
             Self::Bug => "Report a Bug",
@@ -92,46 +131,105 @@ impl Shell {
     pub(super) fn report_show(&mut self, kind: Kind) {
         self.report.open = Some(kind);
         self.report.copied = None;
+        if self.report.sending.is_none() {
+            self.report.done = None;
+            self.report.failed = None;
+        }
     }
 
     /// Draw the report window while it is open.
     pub(super) fn report_window(&mut self, ctx: &egui::Context) {
-        let State { open, bug, feature, copied } = &mut self.report;
+        let finished = self.report.sending.as_mut().and_then(|(kind, job)| job.poll_done().map(|result| (*kind, result)));
+        if let Some((kind, result)) = finished {
+            self.report.sending = None;
+            match result {
+                Ok(Outcome::Sent) => {
+                    self.report.done = Some(kind);
+                    self.report.failed = None;
+                    *self.report.fields_mut(kind) = Fields::default();
+                }
+                Ok(outcome) => self.report.failed = Some((kind, outcome.message())),
+                Err(_) => self.report.failed = Some((kind, Outcome::Failed.message())),
+            }
+        }
+        let State { open, bug, feature, copied, address, sending, done, failed } = &mut self.report;
         let Some(kind) = *open else { return };
         let fields = match kind {
             Kind::Bug => bug,
             Kind::Feature => feature,
         };
+        let sending_now = sending.is_some();
+        let sent = *done == Some(kind);
+        let direct = address.as_deref();
         let can_copy = !fields.title.trim().is_empty();
-        let (mut copy, mut close) = (false, false);
+        let (mut copy, mut close, mut go) = (false, false, false);
         let shown = Popup { id: "report", title: kind.window_title(), subtitle: "", size: Size::Edge(1080, 700) }.show(ctx, |ui, part| match part {
-            Part::Body => body(ui, kind, &mut *fields),
-            Part::Buttons => {
-                copy |= dialog::main_button(ui, "Copy", can_copy).clicked();
-                close |= dialog::button(ui, "Cancel").clicked();
+            Part::Body if sent => {
+                ui.label(Outcome::Sent.message());
             }
-            Part::Status => {
-                let left = if copy {
-                    Some(COPIED)
+            Part::Body => body(ui, kind, &mut *fields, direct.is_some()),
+            Part::Buttons if sent => {
+                close |= dialog::button(ui, "Close").clicked();
+            }
+            Part::Buttons => {
+                if direct.is_some() {
+                    let label = if sending_now { "Sending..." } else { "Send Report" };
+                    go |= dialog::main_button(ui, label, !sending_now && send::sendable(kind, fields)).clicked();
+                    copy |= dialog::button_when(ui, "Copy", can_copy).clicked();
+                    close |= dialog::button(ui, "Cancel").clicked();
                 } else {
-                    (*copied).and_then(|at| {
-                        let left = COPIED.saturating_sub(at.elapsed());
-                        (!left.is_zero()).then_some(left)
-                    })
-                };
-                match left {
-                    Some(left) => {
-                        ui.label("Copied");
-                        ui.ctx().request_repaint_after(left);
+                    copy |= dialog::main_button(ui, "Copy", can_copy).clicked();
+                    close |= dialog::button(ui, "Cancel").clicked();
+                }
+            }
+            Part::Status if sent => {}
+            Part::Status => {
+                let too_long = if direct.is_some() { send::too_long(kind, fields) } else { None };
+                if let Some(text) = too_long {
+                    dialog::problem(ui, &text);
+                } else {
+                    let left = if copy {
+                        Some(COPIED)
+                    } else {
+                        (*copied).and_then(|at| {
+                            let left = COPIED.saturating_sub(at.elapsed());
+                            (!left.is_zero()).then_some(left)
+                        })
+                    };
+                    match left {
+                        Some(left) => {
+                            ui.label("Copied");
+                            ui.ctx().request_repaint_after(left);
+                        }
+                        None => {
+                            *copied = None;
+                            let failure = match failed.as_ref() {
+                                Some((k, why)) if *k == kind => Some(*why),
+                                _ => None,
+                            };
+                            match (direct, failure) {
+                                (None, _) => {}
+                                (Some(_), Some(why)) => dialog::problem(ui, why),
+                                (Some(_), None) => drop(ui.label("It goes to the CopperCraft team.")),
+                            }
+                        }
                     }
-                    None => *copied = None,
                 }
             }
         });
-        copy |= shown.enter && can_copy;
+        if direct.is_none() {
+            copy |= shown.enter && can_copy;
+        }
         if copy {
             ctx.copy_text(report_text(kind, fields));
             *copied = Some(Instant::now());
+        }
+        if go && let Some(url) = direct {
+            let body = send::body(kind, fields, &crate::version_label(), system());
+            let url = url.to_string();
+            *sending = Some((kind, Job::start("Sending the report", ctx, move |_| send::post(&url, &body))));
+            *failed = None;
+            ctx.request_repaint();
         }
         if close || shown.close {
             *open = None;
@@ -140,7 +238,7 @@ impl Shell {
 }
 
 /// The two columns, each scrolling when the window is smaller than what it holds.
-fn body(ui: &mut Ui, kind: Kind, fields: &mut Fields) {
+fn body(ui: &mut Ui, kind: Kind, fields: &mut Fields, sends: bool) {
     let outer = ui.available_rect_before_wrap();
     let area = outer.shrink2(vec2(24.0, 16.0));
     let left_w = ((area.width() - GAP) * 0.5).max(120.0);
@@ -150,7 +248,7 @@ fn body(ui: &mut Ui, kind: Kind, fields: &mut Fields) {
     let mut left = ui.new_child(UiBuilder::new().max_rect(egui::Rect::from_min_size(area.min, vec2(left_w, height))).id_salt("report_fields"));
     let mut right = ui.new_child(UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::pos2(right_x, area.top()), vec2(right_w, height))).id_salt("report_preview"));
     egui::ScrollArea::vertical().id_salt("report_fields_scroll").max_height(height).auto_shrink([false, false]).show(&mut left, |ui| fields_column(ui, kind, fields));
-    egui::ScrollArea::vertical().id_salt("report_preview_scroll").max_height(height).auto_shrink([false, false]).show(&mut right, |ui| preview(ui, kind, fields, height));
+    egui::ScrollArea::vertical().id_salt("report_preview_scroll").max_height(height).auto_shrink([false, false]).show(&mut right, |ui| preview(ui, kind, fields, height, sends));
     ui.advance_cursor_after_rect(outer);
 }
 
@@ -174,11 +272,11 @@ fn multiline(ui: &mut Ui, text: &mut String) {
 }
 
 /// `height` is that of the column, which the box fills.
-fn preview(ui: &mut Ui, kind: Kind, fields: &Fields, height: f32) {
+fn preview(ui: &mut Ui, kind: Kind, fields: &Fields, height: f32, sends: bool) {
     let t = Tokens::get();
     let bottom = ui.cursor().top() + height;
     ui.spacing_mut().item_spacing.y = 8.0;
-    ui.label("Exactly what will be copied");
+    ui.label(if sends { "Exactly what will be sent" } else { "Exactly what will be copied" });
     Frame::NONE.fill(t.control_fill).stroke(Stroke::new(1.0, t.control_border)).corner_radius(6).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         // Less the margin and the line round it.
@@ -223,5 +321,52 @@ mod tests {
         assert_eq!(s.report.open, Some(Kind::Bug));
         s.dispatch("help.request_feature");
         assert_eq!(s.report.open, Some(Kind::Feature));
+    }
+
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.job.text.clone()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+        out
+    }
+
+    fn draw(ctx: &egui::Context, s: &mut Shell) -> Vec<String> {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| s.report_window(ui.ctx()));
+        out.textures_delta.clear();
+        texts(&out.shapes)
+    }
+
+    #[test]
+    fn without_an_address_the_window_has_no_send_report() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.report.address = None;
+        s.dispatch("help.report_bug");
+        let _ = draw(&ctx, &mut s);
+        let seen = draw(&ctx, &mut s);
+        assert!(!seen.iter().any(|t| t == "Send Report"), "{seen:?}");
+        assert!(seen.iter().any(|t| t == "Copy"), "{seen:?}");
+        assert!(seen.iter().any(|t| t == "Exactly what will be copied"), "{seen:?}");
+    }
+
+    #[test]
+    fn with_an_address_the_window_offers_to_send() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.report.address = Some("https://reports.example".into());
+        s.dispatch("help.report_bug");
+        let _ = draw(&ctx, &mut s);
+        let seen = draw(&ctx, &mut s);
+        for text in ["Send Report", "Copy", "Cancel", "Exactly what will be sent", "It goes to the CopperCraft team."] {
+            assert!(seen.iter().any(|t| t == text), "{text} missing from {seen:?}");
+        }
+        assert!(!seen.iter().any(|t| t == "Exactly what will be copied"), "{seen:?}");
     }
 }

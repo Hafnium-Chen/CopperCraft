@@ -304,6 +304,27 @@ fn a_change_to_the_project_itself_is_told() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A project file that has been deleted or renamed does not hide a document somebody else changed.
+#[test]
+fn a_missing_project_file_does_not_hide_a_changed_document() {
+    for rename in [false, true] {
+        let dir = temp("gone-list-changed");
+        let (mut a, mut b, file) = two(&dir);
+        part(&mut b, 0, "R1");
+        run(&mut b, "project.save", json!({}));
+        let theirs = std::fs::read(dir.join("Main.ccsch")).unwrap();
+        let moved = dir.join("moved.ccprj");
+        if rename { std::fs::rename(&file, &moved).unwrap(); } else { std::fs::remove_file(&file).unwrap(); }
+        let e = a.run("project.save", json!({})).unwrap_err().to_string();
+        assert!(e.contains("Main.ccsch") && e.contains("changed on disk since"), "{rename}: {e}");
+        assert_eq!(std::fs::read(dir.join("Main.ccsch")).unwrap(), theirs, "{rename}");
+        run(&mut a, "project.save", json!({"overwrite": true}));
+        assert!(file.is_file(), "{rename}");
+        assert_eq!(sheets(&open(&file)), [of("Main", &[])], "{rename}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// `Power.ccsch` and `power.ccsch` are one file on macOS and Windows.
 #[test]
 fn a_name_that_differs_in_case_from_an_unreadable_sheet_is_taken() {
@@ -392,6 +413,63 @@ fn recovering_keeps_what_was_saved_meanwhile() {
         got_boards.sort();
         names.sort();
         assert_eq!((got, got_boards), (want, names.iter().map(|n| n.to_string()).collect()), "0.2.0: {old}, mine: {mine}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// #1191: the crashed session knew Mine, which somebody else took out before adding a sheet and a
+/// board of their own that got the same ids. Theirs are not the known ones moved to another file.
+#[test]
+fn recovering_keeps_what_got_a_known_id() {
+    let dir = temp("recover-known-id");
+    let (mut a, mut b, file) = two(&dir);
+    add(&mut a, "Mine");
+    run(&mut a, "project.save", json!({}));
+    let ids = ids_of(&a);
+    part(&mut a, 1, "R2");
+    crash(a);
+    later();
+    let mut c = open(&file);
+    run(&mut c, "sch.sheet.remove", json!({"sheet": "Mine"}));
+    run(&mut c, "pcb.board.remove", json!({"board": "Mine"}));
+    run(&mut c, "project.save", json!({}));
+    add(&mut b, "Theirs");
+    part(&mut b, 1, "R1");
+    assert_eq!(ids_of(&b), ids, "the case under test: the ids are used again");
+    run(&mut b, "project.save", json!({"overwrite": true}));
+    let mut c = open(&file);
+    assert_eq!(run(&mut c, "project.recover", json!({}))["newer"], json!(["Theirs.ccpcb", "Theirs.ccsch", "p.ccprj"]));
+    save_recovered(&mut c, &[dir.join("Theirs.ccsch"), dir.join("Theirs.ccpcb")]);
+    let mut got = sheets(&open(&file));
+    got.sort();
+    assert_eq!(got, [of("Main", &[]), of("Mine", &["R2"]), of("Theirs", &["R1"])]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1191: an unsaved change of the sheets' order is work the files lack.
+#[test]
+fn an_unsaved_order_is_offered_with_the_files_saved_since() {
+    for old in [false, true] {
+        let dir = temp("recover-order");
+        let (mut a, mut b, file) = two_sheets(&dir);
+        a.project.sheets.reverse();
+        a.dirty = true;
+        let autosave = crash(a);
+        if old {
+            as_0_2_0(&autosave);
+        }
+        later();
+        // Saved with nothing new in it.
+        run(&mut b, "project.save", json!({}));
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text + "\n").unwrap();
+        let mut c = coppercraft_engine::session();
+        let opened = run(&mut c, "project.open", json!({"path": file}));
+        assert_eq!(opened["recovery"]["older_than_files"], json!(true), "0.2.0: {old}: {opened}");
+        let newer = opened["recovery"]["newer"].clone();
+        assert!(newer.as_array().unwrap().contains(&json!("p.ccprj")), "{newer}");
+        assert_eq!(run(&mut c, "project.recover", json!({}))["newer"], newer);
+        assert_eq!(sheets(&c).iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["Two", "Main"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

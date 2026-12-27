@@ -21,10 +21,15 @@ impl<'de> Deserialize<'de> for Len {
             S(String),
         }
         match Raw::deserialize(d)? {
-            Raw::N(n) => Ok(Len(n.round() as Coord)),
-            Raw::S(s) => parse_len(&s).map(Len).ok_or_else(|| serde::de::Error::custom(format!("`{s}` is not a length (try \"100mil\" or \"2.54mm\")"))),
+            Raw::N(n) => whole(n).map(Len).ok_or_else(|| serde::de::Error::custom(format!("{n} nanometres is too far (100 m at most); a number is in nanometres, or give the unit, as in \"2.54mm\""))),
+            Raw::S(s) => parse_len(&s).map(Len).ok_or_else(|| serde::de::Error::custom(format!("`{s}` is not a length of at most 100 m (try \"100mil\" or \"2.54mm\")"))),
         }
     }
+}
+
+/// `nm` as a coordinate; none beyond 100 m, where sums of coordinates could overflow.
+fn whole(nm: f64) -> Option<Coord> {
+    (nm.abs() <= 1e11).then(|| nm.round() as Coord)
 }
 
 pub fn parse_len(s: &str) -> Option<Coord> {
@@ -40,7 +45,7 @@ pub fn parse_len(s: &str) -> Option<Coord> {
         "in" | "inch" => v * 25_400_000.0,
         _ => return None,
     };
-    Some(nm.round() as Coord)
+    whole(nm)
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -132,7 +137,9 @@ mod sch_more;
 mod netparams;
 mod edit2;
 pub use edit2::unannotated;
+mod imported;
 mod kicad;
+mod staged;
 mod find;
 mod labels;
 mod wire_vertex;
@@ -1067,6 +1074,8 @@ mod tests {
         assert_eq!(parse_len("2.54 mm"), Some(2_540_000));
         assert_eq!(parse_len("0.1in"), Some(2_540_000));
         assert_eq!(parse_len("12"), Some(12));
+        assert_eq!((parse_len("100m"), parse_len("99999mm"), parse_len("1e300"), parse_len("NaN")), (None, Some(99_999_000_000), None, None));
+        assert!(serde_json::from_value::<Len>(json!(1e19)).is_err() && serde_json::from_value::<Len>(json!(-254_000)).is_ok());
         assert_eq!(parse_len("3 furlongs"), None);
     }
 
