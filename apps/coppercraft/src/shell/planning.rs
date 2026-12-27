@@ -140,7 +140,7 @@ impl Shell {
     /// Whether planning mode turns `command` down: those that pick, change or place board objects.
     pub(super) fn plan_refuses(&self, command: &str) -> bool {
         const OBJECTS: [&str; 8] = ["edit.", "pcb.place.", "pcb.route.", "pcb.move.", "pcb.select.", "pcb.align.", "pcb.tools.", "pcb.designators."];
-        const FINE: [&str; 7] = ["edit.undo", "edit.redo", "edit.undo_history", "edit.properties", "edit.jump.jump_to_origin", "edit.jump.jump_to_location", "pcb.tools.cross_select_mode"];
+        const FINE: [&str; 6] = ["edit.undo", "edit.redo", "edit.undo_history", "edit.properties", "edit.jump.jump_to_origin", "edit.jump.jump_to_location"];
         self.plan_on() && OBJECTS.iter().any(|p| command.starts_with(p)) && !FINE.contains(&command)
     }
 

@@ -59,7 +59,7 @@ pub const SLACK: f64 = 1000.0;
 const ROUNDING: Coord = 10;
 
 /// How far a flattened arc may stray from the true one, in nanometres.
-const ARC_TOLERANCE: Coord = 400;
+pub const ARC_TOLERANCE: Coord = 400;
 
 /// Fallback limits, used for any rule kind a board has no rule of at all (so a board with only
 /// some rules, or none, is still checked for everything).

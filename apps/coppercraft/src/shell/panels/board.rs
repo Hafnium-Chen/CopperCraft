@@ -1,7 +1,7 @@
 //! The Object Class Explorer, and how layers look on the board.
 
 use crate::shell::dialog::{Part, Popup, Size, button, take_enter};
-use crate::shell::panel_parts::section;
+use crate::shell::panel_parts::{CONTROL, section};
 use crate::shell::Shell;
 use crate::view;
 use coppercraft_model::pcb;
@@ -132,7 +132,7 @@ impl Shell {
         let mut ops: Vec<(&'static str, Value)> = vec![];
         ui.horizontal(|ui| {
             section(ui, "Net Classes", Some(b.classes.len()), None);
-            let r = ui.add(egui::TextEdit::singleline(&mut self.pn.class_new).hint_text("New class name").desired_width(120.0));
+            let r = crate::shell::prop_rows::entry(ui, egui::vec2(130.0, CONTROL), &mut self.pn.class_new, "New class name", false);
             let enter = take_enter(ui, &r);
             if (ui.button("Add Class").clicked() || enter) && !self.pn.class_new.trim().is_empty() {
                 ops.push(("pcb.class.set", json!({"board": bi, "name": self.pn.class_new.trim()})));

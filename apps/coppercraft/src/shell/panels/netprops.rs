@@ -4,7 +4,7 @@
 use crate::shell::Shell;
 use crate::shell::prop_rows::{self as rows, Shown};
 use coppercraft_engine::commands::NetInfo;
-use egui::{RichText, TextEdit, Ui};
+use egui::Ui;
 use serde_json::json;
 
 /// The row being added: (is the net class, name, value).
@@ -18,7 +18,7 @@ impl Shell {
         let mut set: Option<(String, String)> = None;
         rows::section(ui, |ui| {
             rows::heading(ui, "Net");
-            rows::row(ui, "Net Name", "", |ui| ui.label(RichText::new(&info.net).size(14.0)));
+            rows::row(ui, "Net Name", "", |ui| ui.label(&info.net));
             if !matches!(adding, Some((true, ..))) && !info.values.iter().any(|v| v.name.eq_ignore_ascii_case("ClassName")) {
                 rows::row(ui, "Net Class", "", |ui| ui.weak("None"));
             }
@@ -39,7 +39,7 @@ impl Shell {
             if let Some((class, name, value)) = &mut adding {
                 let mut enter = false;
                 let mut field = |ui: &mut Ui, label: &str, text: &mut String| {
-                    let r = rows::row(ui, label, "", |ui| ui.add(TextEdit::singleline(text).desired_width(f32::INFINITY)));
+                    let r = rows::row(ui, label, "", |ui| rows::entry(ui, egui::vec2(ui.available_width(), 34.0), text, "", false));
                     // The first field takes the keyboard when the row opens.
                     if ui.data_mut(|d| d.remove_temp::<bool>(focus)).is_some() {
                         r.request_focus();

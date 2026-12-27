@@ -1,9 +1,9 @@
-//! The parts the side panels are made of, at the Projects panel's size: text 12, rows 20. A list
+//! The parts the side panels are made of, at the Projects panel's size: text 13, notes 12, rows 20. A list
 //! row is [`super::panel_rows::Row`]; the bigger header, boxes and folds of Properties are in
 //! [`super::prop_rows`].
 
 use super::eco::view::bold;
-use super::panel_rows::{ROW, TEXT, line_text};
+use super::panel_rows::{NOTE, ROW, TEXT, line_text};
 use super::{prop_rows, soon};
 use egui::{Align, Align2, Color32, CursorIcon, FontId, Id, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use solidcraft_theme::Tokens;
@@ -29,7 +29,7 @@ fn title(ui: &Ui, r: Rect, left: f32, text: &str, count: Option<usize>) -> f32 {
     let from = |x: f32| Rect::from_min_max(pos2(x, r.top()), pos2(r.right(), r.bottom()));
     let end = left + line_text(ui, from(left), Align::Min, text, bold(ui, TEXT), t.form_ink);
     match count {
-        Some(n) => end + 6.0 + line_text(ui, from(end + 6.0), Align::Min, &n.to_string(), FontId::proportional(TEXT), t.form_dim),
+        Some(n) => end + 6.0 + line_text(ui, from(end + 6.0), Align::Min, &n.to_string(), FontId::proportional(NOTE), t.form_dim),
         None => end,
     }
 }
@@ -98,7 +98,7 @@ pub fn rule(ui: &mut Ui) {
 
 /// Wrapped dim text, such as why a list is empty.
 pub fn dim(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(TEXT).color(Tokens::get().form_dim)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(NOTE).color(Tokens::get().form_dim)).wrap());
 }
 
 /// A dim label with its control beside it, or under it when the panel is too narrow for both. The
@@ -374,7 +374,7 @@ impl<S: Fn(usize) -> bool, C: Fn(usize, usize) -> String> Table<'_, S, C> {
 /// The box of a cell being typed in. Something when it is left: whether to keep the text.
 fn type_in(ui: &mut Ui, at: Rect, id: Id, e: &mut Editing, right: bool) -> Option<bool> {
     let end = e.fresh.then(|| egui::text::CCursor::new(e.text.chars().count()));
-    let edit = prop_rows::text_box(&mut e.text, "", true, false).font(FontId::proportional(TEXT)).margin(egui::Margin::symmetric(3, 0)).id(id).min_size(at.size()).desired_width(at.width() - 6.0).align(if right { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER });
+    let edit = prop_rows::text_box(ui, &mut e.text, "", true, false).font(FontId::proportional(TEXT)).margin(egui::Margin::symmetric(3, 0)).id(id).min_size(at.size()).desired_width(at.width() - 6.0).align(if right { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER });
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(at));
     let r = ui.add(edit.frame(egui::Frame::NONE.fill(Tokens::get().control_fill).inner_margin(egui::Margin::symmetric(3, 0)).stroke(Stroke::new(1.0, Tokens::get().accent))));
     if let Some(end) = end {
@@ -404,10 +404,10 @@ pub fn empty<R>(ui: &mut Ui, title: &str, text: &str, add: impl FnOnce(&mut Ui) 
         ui.spacing_mut().item_spacing.y = 8.0;
         ui.add_space(20.0);
         if !title.is_empty() {
-            let font = bold(ui, 13.0);
+            let font = bold(ui, TEXT);
             ui.add(egui::Label::new(RichText::new(title).font(font).color(t.form_ink)).wrap());
         }
-        ui.add(egui::Label::new(RichText::new(text).size(TEXT).color(t.form_dim)).wrap());
+        ui.add(egui::Label::new(RichText::new(text).size(NOTE).color(t.form_dim)).wrap());
         add(ui)
     })
     .inner

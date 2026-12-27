@@ -684,16 +684,6 @@ command = "sch.tools.net_color_override"
 context = "schematic"
 
 [[bind]]
-keys = "Ctrl+Shift+X"
-command = "sch.tools.cross_select_mode"
-context = "schematic"
-
-[[bind]]
-keys = "Ctrl+Shift+X"
-command = "pcb.tools.cross_select_mode"
-context = "pcb"
-
-[[bind]]
 keys = "Ctrl+Shift+D"
 command = "edit.align.align_to_grid"
 context = "schematic"

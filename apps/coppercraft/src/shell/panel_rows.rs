@@ -7,7 +7,9 @@ use egui::{Align, Color32, FontId, Id, Painter, Pos2, Rect, Response, Role, Sens
 use solidcraft_theme::Tokens;
 
 pub const ROW: f32 = 20.0;
-pub const TEXT: f32 = 12.0;
+/// Ordinary text in every side panel, and the dim words beside it: counts, units and notes.
+pub const TEXT: f32 = 13.0;
+pub const NOTE: f32 = TEXT - 1.0;
 const INDENT: f32 = 14.0;
 /// The space left of the first row's arrow, and what the arrow and the picture take.
 const LEFT: f32 = 4.0;
@@ -301,12 +303,12 @@ impl<'a> Row<'a> {
             let wide = ui.painter().layout_no_wrap(self.label.into(), font.clone(), t.form_ink).size().x;
             let from = (left + wide + star + 8.0).min(right - (right - left) / 4.0);
             let ink = if self.warn { warn_ink(t) } else if self.selected { t.form_ink } else { t.form_dim };
-            name -= line_text(ui, Rect::from_min_max(pos2(from, r.top()), pos2(right, r.bottom())), Align::Max, self.note, FontId::proportional(TEXT), ink) + 8.0;
+            name -= line_text(ui, Rect::from_min_max(pos2(from, r.top()), pos2(right, r.bottom())), Align::Max, self.note, FontId::proportional(NOTE), ink) + 8.0;
         }
         let end = left + line_text(ui, Rect::from_min_max(pos2(left, r.top()), pos2(name - star, r.bottom())), Align::Min, self.label, font, t.form_ink);
         let from = (left + VALUE).max(end + 8.0);
         if !self.value.is_empty() && name - from > 12.0 {
-            line_text(ui, Rect::from_min_max(pos2(from, r.top()), pos2(name, r.bottom())), Align::Min, self.value, FontId::proportional(TEXT), if self.selected { t.form_ink } else { t.form_dim });
+            line_text(ui, Rect::from_min_max(pos2(from, r.top()), pos2(name, r.bottom())), Align::Min, self.value, FontId::proportional(NOTE), if self.selected { t.form_ink } else { t.form_dim });
         }
         if self.dirty {
             line_text(ui, Rect::from_min_max(pos2(end + 3.0, r.top()), pos2(end + 12.0, r.bottom())), Align::Min, "*", FontId::proportional(TEXT), t.form_ink);
@@ -331,5 +333,5 @@ pub fn tool(ui: &mut Ui, what: Glyph, name: &str, tip: &str, enabled: bool) -> R
 pub fn heading(ui: &mut Ui, text: &str, depth: usize) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     let left = r.left() + if depth == 0 { 10.0 } else { Row::indent(depth) + PICTURE + 5.0 };
-    line_text(ui, Rect::from_min_max(pos2(left, r.top()), r.max), Align::Min, text, FontId::proportional(TEXT), Tokens::get().form_dim);
+    line_text(ui, Rect::from_min_max(pos2(left, r.top()), r.max), Align::Min, text, FontId::proportional(NOTE), Tokens::get().form_dim);
 }

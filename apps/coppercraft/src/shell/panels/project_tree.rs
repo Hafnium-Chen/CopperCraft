@@ -6,11 +6,12 @@ use super::PART_DOC;
 use super::project_find::Hit;
 use super::project_libs::{self, Lib, LibDo, Made};
 use super::project_nodes::{At, Facts, Folds, Group, Line, Node, What, flatten, fold_all, tree};
-use crate::shell::panel_rows::{Fold, Glyph, ROW, Row, TEXT, heading, tool};
+use crate::shell::panel_rows::{Fold, Glyph, ROW, Row, heading, tool};
+use crate::shell::prop_rows;
 use crate::shell::footprint_tools::{What as FpAsk, parts_text};
 use crate::shell::{DocKind, Shell, gerber_doc, outjob_doc, panel_fields, soon};
 use coppercraft_engine::commands::footprint;
-use egui::{Align2, FontId, Id, Key, Modifiers, Response, Stroke, Ui, vec2};
+use egui::{Id, Key, Modifiers, Response, Stroke, Ui, vec2};
 use serde_json::json;
 use solidcraft_theme::Tokens;
 use std::path::PathBuf;
@@ -313,22 +314,14 @@ fn toolbar(ui: &mut Ui, status: &str, can_save: bool, text: &mut String, todo: &
                 *todo = Some(Do::FoldAll);
             }
             ui.add_space(5.0);
-            search(ui, text, &t);
+            search(ui, text);
         });
     });
     ui.painter().hline(bar.response.rect.x_range(), bar.response.rect.bottom() - 0.5, Stroke::new(1.0, t.border));
 }
 
-fn search(ui: &mut Ui, text: &mut String, t: &Tokens) {
-    let look = &mut ui.visuals_mut().widgets;
-    for w in [&mut look.inactive, &mut look.hovered, &mut look.active, &mut look.open] {
-        w.corner_radius = egui::CornerRadius::ZERO;
-    }
-    let edit = egui::TextEdit::singleline(text).hint_text("Search").font(FontId::proportional(TEXT)).align(Align2::LEFT_CENTER).margin(vec2(6.0, 0.0)).min_size(vec2(0.0, ROW)).desired_width(f32::INFINITY);
-    let r = ui.add(edit).on_hover_text("Find files, parts and nets");
-    if !r.has_focus() {
-        ui.painter().rect_stroke(r.rect, 0.0, Stroke::new(1.0, t.control_border), egui::StrokeKind::Inside);
-    }
+fn search(ui: &mut Ui, text: &mut String) {
+    let r = prop_rows::entry(ui, vec2(ui.available_width(), 22.0), text, "Search", false).on_hover_text("Find files, parts and nets");
     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         text.clear();
     }
@@ -651,7 +644,7 @@ fn rename_row(ui: &mut Ui, depth: usize, was: &str, renaming: &mut Renaming, tod
     let r = ui
         .horizontal(|ui| {
             ui.add_space(Row::indent(depth));
-            ui.add(egui::TextEdit::singleline(text).font(FontId::proportional(TEXT)).align(Align2::LEFT_CENTER).margin(vec2(4.0, 0.0)).min_size(vec2(0.0, ROW)).desired_width(f32::INFINITY))
+            prop_rows::entry(ui, vec2(ui.available_width(), ROW), text, "", false)
         })
         .inner;
     // Read Enter before asking for focus again: the request would hide that it was lost.

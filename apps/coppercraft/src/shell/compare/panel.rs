@@ -4,7 +4,7 @@
 use super::rows::{self, Row};
 use super::object_box;
 use crate::shell::panel_parts::{self as parts, CONTROL};
-use crate::shell::panel_rows::TEXT;
+use crate::shell::panel_rows::NOTE;
 use crate::shell::prop_rows::dropdown_in;
 use crate::shell::storage::history::{today, when_in};
 use crate::shell::{DocKind, Fit, Shell};
@@ -308,7 +308,7 @@ impl Shell {
 }
 
 fn label(ui: &mut Ui, text: &str, width: f32) {
-    let text = egui::Label::new(RichText::new(text).size(TEXT).color(Tokens::get().form_dim)).selectable(false);
+    let text = egui::Label::new(RichText::new(text).size(NOTE).color(Tokens::get().form_dim)).selectable(false);
     if width > 0.0 {
         ui.allocate_ui_with_layout(vec2(width, CONTROL), Layout::left_to_right(Align::Center), |ui| {
             ui.set_width(width);
