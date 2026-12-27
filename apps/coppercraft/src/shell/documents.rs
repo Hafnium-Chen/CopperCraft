@@ -7,7 +7,7 @@ impl Shell {
     pub(super) fn new_project(&mut self) {
         let mut s = coppercraft_engine::session();
         let steps = json!([
-            {"command": "project.new", "params": {"name": "Untitled"}},
+            {"command": "project.new", "params": prefs::new_project("Untitled")},
             {"command": "sch.sheet.add", "params": prefs::new_sheet("Sheet1")},
             {"command": "pcb.board.add", "params": {"name": "PCB1"}},
         ]);

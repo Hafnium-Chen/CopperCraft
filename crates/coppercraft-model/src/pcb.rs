@@ -507,9 +507,24 @@ pub struct TextBox {
     pub justify: u8,
 }
 
+/// The bundled TrueType families, in the order lists show them: the four every version has, then
+/// by name. Their files are in `coppercraft_shapes::ttf`.
+pub const FONT_FAMILIES: [&str; 39] = [
+    "Inter", "JetBrains Mono", "Liberation Sans", "Liberation Serif", // drawn by every version
+    "Architects Daughter", "Audiowide", "Barlow", "Barlow Condensed", "Bebas Neue", "Black Ops One",
+    "Comic Neue", "Courier Prime", "EB Garamond", "Electrolize", "Exo 2", "Fira Code",
+    "Fira Sans", "IBM Plex Mono", "Michroma", "Montserrat", "Open Sans", "Oswald",
+    "Pacifico", "Permanent Marker", "Pixelify Sans", "Poppins", "Press Start 2P", "Rajdhani",
+    "Roboto", "Roboto Condensed", "Roboto Mono", "Roboto Slab", "Saira", "Saira Stencil One",
+    "Share Tech Mono", "Silkscreen", "Space Mono", "Stardos Stencil", "VT323",
+];
+
+/// How many of [`FONT_FAMILIES`], from the first, version 0.2.1 draws. It draws the others in Inter.
+pub(crate) const FIRST_FAMILIES: usize = 4;
+
 /// How a board text is drawn, as Altium's Text Properties: the single-line Stroke font, whose
 /// line width is the text's `stroke`, or a TrueType font, filled as outlines on the canvas, in
-/// Gerber, PDF and 3D. Families are the bundled ones (`coppercraft_shapes::ttf::FAMILIES`); an unknown
+/// Gerber, PDF and 3D. Families are the bundled ones ([`FONT_FAMILIES`]); an unknown
 /// name draws in the first.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

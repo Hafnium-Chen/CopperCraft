@@ -36,6 +36,9 @@ pub(super) struct Use {
     pub not_fitted: bool,
     pub no_bom: bool,
     pub no_board: bool,
+    /// For each sheet symbol above: whether it is marked Do not populate, and the variants in
+    /// the instance it has for this use of the sheet below it.
+    pub levels: Vec<(bool, Vec<Node>)>,
 }
 
 #[derive(Default)]
@@ -72,6 +75,13 @@ fn uuid(n: &Node) -> String {
     child_text(n, "uuid").unwrap_or("").to_string()
 }
 
+/// The variants of the sheet symbol `sheet` as it is used from the sheet at `parent`: the first
+/// path that names `parent`, as KiCad reads them.
+fn variants_at(sheet: &Node, parent: &str) -> Vec<Node> {
+    let projects: Vec<&Node> = sheet.find("instances").map(|i| i.find_all("project").collect()).unwrap_or_default();
+    projects.iter().flat_map(|p| p.find_all("path")).find(|p| p.arg(0) == Some(parent)).map(|p| p.find_all("variant").cloned().collect()).unwrap_or_default()
+}
+
 impl Tree {
     /// The sheets below each of `roots`, the top sheets of the project in `dir`.
     pub fn open(dir: &Path, roots: &[PathBuf], warnings: &mut Vec<String>, info: &mut Vec<String>) -> Result<Tree, String> {
@@ -80,7 +90,7 @@ impl Tree {
         for r in roots {
             let at = tree.add(dir, plain(r), &mut vec![], &mut ages, warnings)?;
             let path = format!("/{}", uuid(&tree.files[at].root));
-            tree.place(Use { file: at, path, above: vec![], names: vec![], not_fitted: false, no_bom: false, no_board: false })?;
+            tree.place(Use { file: at, path, above: vec![], names: vec![], not_fitted: false, no_bom: false, no_board: false, levels: vec![] })?;
         }
         for (age, n) in ages {
             let sheets = format!("{n} schematic sheet{}", if n == 1 { "" } else { "s" });
@@ -152,7 +162,11 @@ impl Tree {
             let mut names = here.names.clone();
             names.push(sheet_name(s).to_string());
             let said = |what: &str, v: &str| child_text(s, what) == Some(v);
-            below.push(Use { file, path: format!("{}/{id}", here.path), above, names, not_fitted: here.not_fitted || said("dnp", "yes"), no_bom: here.no_bom || said("in_bom", "no"), no_board: here.no_board || said("on_board", "no") });
+            let mut levels = here.levels.clone();
+            let base_dnp = said("dnp", "yes");
+            let path = format!("{}/{id}", here.path);
+            levels.push((base_dnp, variants_at(s, &here.path)));
+            below.push(Use { file, path, above, names, not_fitted: here.not_fitted || base_dnp, no_bom: here.no_bom || said("in_bom", "no"), no_board: here.no_board || said("on_board", "no"), levels });
         }
         self.uses.push(here);
         below.into_iter().try_for_each(|u| self.place(u))

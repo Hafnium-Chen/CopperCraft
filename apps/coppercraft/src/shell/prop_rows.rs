@@ -392,7 +392,8 @@ pub fn dropdown_in(ui: &mut Ui, size: egui::Vec2, now: &str, menu: impl FnOnce(&
     let width = size.x;
     egui::Popup::menu(&r).show(|ui| {
         ui.set_min_width(width);
-        menu(ui);
+        // A long list, like the fonts, scrolls.
+        egui::ScrollArea::vertical().max_height(360.0).show(ui, menu);
     });
 }
 

@@ -144,7 +144,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cc-project-open-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("{name}.json"));
-        std::fs::write(&path, json!([{"command": "project.new", "params": {"name": name}}, {"command": "sch.sheet.add", "params": {"name": "Main"}}]).to_string()).unwrap();
+        std::fs::write(&path, json!([{"command": "project.new", "params": crate::shell::prefs::new_project(name)}, {"command": "sch.sheet.add", "params": {"name": "Main"}}]).to_string()).unwrap();
         path
     }
 

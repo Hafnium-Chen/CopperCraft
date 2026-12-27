@@ -138,6 +138,17 @@ fn round_trips_through_files_beside_the_project() {
 }
 
 #[test]
+fn project_font_round_trips() {
+    let dir = scratch("font");
+    let mut p = sample();
+    p.font = pcb::TextFont::TrueType { family: "Roboto".into(), bold: true, italic: false };
+    let header = save(&p, &dir).unwrap();
+    assert_eq!(open(&header).unwrap(), p);
+    assert!(std::fs::read_to_string(&header).unwrap().contains(r#""font":{"kind":"true_type","family":"Roboto","bold":true}"#));
+    assert!(!render(&sample(), &Previous::default(), &[], &scratch("nofont"), false).unwrap().header.contains("\"font\""));
+}
+
+#[test]
 fn lines_are_one_per_object_and_canonical() {
     let r = render(&sample(), &Previous::default(), &[], &scratch("render"), false).unwrap();
     let pcb = String::from_utf8(r.files["Main.ccpcb"].clone()).unwrap();
@@ -373,7 +384,7 @@ fn newer_files_are_refused_plainly() {
     std::fs::write(dir.join("x.ccprj"), "{\"format\":\"ccprj 9\",\"name\":\"x\",\"next_id\":1}\n").unwrap();
     let err = open(&dir.join("x.ccprj")).unwrap_err().to_string();
     assert!(err.contains("newer"), "{err}");
-    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 3\"}\n").unwrap();
+    std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 4\"}\n").unwrap();
     let err = open(&dir.join("s.ccsch")).unwrap_err().to_string();
     assert!(err.contains("newer") && err.contains("update CopperCraft"), "{err}");
     std::fs::write(dir.join("s.ccsch"), "{\"format\":\"ccsch 0\"}\n").unwrap();
@@ -443,10 +454,19 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         &|c| c.symbol.pins[0].no_connect = true,
         &|c| c.symbol.pins[0].own_name = Some("PA0".into()),
     ];
+    let pin = sch::Pin {
+        number: "1".into(), name: "A".into(), at: pt(0, 0), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false,
+        part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+    };
+    let part = sch::Component {
+        designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { pins: vec![pin], ..Default::default() }, lib_ref: "RES".into(),
+        description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
+    };
     for (k, edit) in edits.iter().enumerate() {
         let mut s = sheet.clone();
-        let c = s.items.iter_mut().find_map(|i| match &mut i.kind { sch::Kind::Component(c) if !c.symbol.pins.is_empty() => Some(c), _ => None }).unwrap();
-        edit(c);
+        let mut c = part.clone();
+        edit(&mut c);
+        s.items.push(sch::Item { id: Id(902), origin: None, style: Default::default(), kind: sch::Kind::Component(c) }.into());
         let text = sheet_text(&s).unwrap();
         assert_eq!((tag(&text), sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap()), ("ccsch 3".into(), text), "part {k}");
     }
@@ -528,6 +548,26 @@ fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
     assert_eq!(lines.len(), 2);
     assert!(lines.iter().filter(|l| l.contains("\"font\"")).count() == 1, "stroke text writes no font: {lines:?}");
     assert!(lines.iter().any(|l| l.contains("true_type") && l.contains("JetBrains Mono") && !l.contains("bold")), "{lines:?}");
+}
+
+#[test]
+fn a_font_the_last_release_lacks_raises_the_format_number() {
+    let first = |s: &str| s.lines().next().unwrap().to_string();
+    let tt = |family: &str| pcb::TextFont::TrueType { family: family.into(), bold: false, italic: false };
+    let mut p = sample();
+    let (sheet, board) = (first(&sheet_text(&p.sheets[0]).unwrap()), first(&board_text(&p.boards[0]).unwrap()));
+    for (family, newest) in [("Inter", false), ("Comic Sans MS", false), ("Roboto", true), ("orbitron", false), ("VT323", true)] {
+        p.sheets[0].system_font.face = tt(family);
+        p.boards[0].options = Some(pcb::BoardOptions { text_font: tt(family), ..Default::default() });
+        let (s, b) = (sheet_text(&p.sheets[0]).unwrap(), board_text(&p.boards[0]).unwrap());
+        assert_eq!((first(&s).contains(SHEET_FORMAT), first(&b).contains(BOARD_FORMAT)), (newest, newest), "{family}");
+        assert_eq!((parse_sheet(&s, "").unwrap(), parse_board(&b, "").unwrap()), ((*p.sheets[0]).clone(), (*p.boards[0]).clone()));
+    }
+    // Words that look like the setting are only words.
+    p.sheets[0].system_font = Default::default();
+    p.sheets[0].name = "\"family\":\"Roboto\"".into();
+    assert!(!first(&sheet_text(&p.sheets[0]).unwrap()).contains(SHEET_FORMAT));
+    assert!(!sheet.contains(SHEET_FORMAT) && !board.contains(BOARD_FORMAT));
 }
 
 #[test]

@@ -15,7 +15,7 @@ use crate::{pcb, sch};
 /// types of a parameter set's parameters.
 ///
 /// `ccsch 3`: from KiCad, the names of a part in each channel of a repeated sheet, "unconnected"
-/// pins, and the library name of a pin set to another function. Without them the nets change.
+/// pins, and the library name of a pin set to another function. Without them the nets change. Also the fonts of [`for_fonts`].
 pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
     let newest = |c: &sch::Component| !c.attrs.channels.is_empty() || c.symbol.pins.iter().any(|p| p.no_connect || p.own_name.is_some());
     if s.items.iter().any(|i| matches!(&i.kind, sch::Kind::Component(c) if newest(c))) {
@@ -35,7 +35,7 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 ///
 /// `ccpcb 3`: a polygon's smallest piece of copper, and dead copper taken out of one without a net.
 ///
-/// `ccpcb 4`: tracks with settings of their own in the Altium file.
+/// `ccpcb 4`: tracks with settings of their own in the Altium file, and the fonts of [`for_fonts`].
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
     if !b.own_settings.is_empty() {
         return BOARD_FORMAT;
@@ -62,3 +62,20 @@ pub(super) fn of_board(b: &pcb::Board) -> &'static str {
         || b.components.iter().any(|c| c.footprint.items.iter().any(item) || c.footprint.bodies.iter().any(body));
     if newer { "ccpcb 2" } else { "ccpcb 1" }
 }
+
+/// The finished `doc`, with the number `newest` when a text in it is in a font 0.2.1 lacks: that
+/// version would draw it in Inter, on the board too. A text field saying the same has its quotes
+/// escaped, so it does not count.
+pub(super) fn for_fonts(mut doc: String, newest: &str) -> String {
+    let newer = &pcb::FONT_FAMILIES[pcb::FIRST_FAMILIES..];
+    let used = doc.match_indices(FAMILY).any(|(i, _)| {
+        let rest = &doc[i + FAMILY.len()..];
+        newer.iter().any(|f| rest.get(..f.len()).is_some_and(|s| s.eq_ignore_ascii_case(f)) && rest[f.len()..].starts_with('"'))
+    });
+    if used && let Some(rest) = doc.strip_prefix("{\"format\":\"") && let Some(end) = rest.find('"') {
+        doc = format!("{{\"format\":\"{newest}{}", &rest[end..]);
+    }
+    doc
+}
+
+const FAMILY: &str = "\"family\":\"";

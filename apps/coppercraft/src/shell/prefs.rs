@@ -20,6 +20,7 @@ use super::Shell;
 use coppercraft_keymap::{Binding, Context, Keymap, Stroke, When};
 use coppercraft_model::frame;
 use coppercraft_model::geom::Coord;
+use coppercraft_model::pcb::TextFont;
 use egui::{Color32, RichText};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -49,6 +50,8 @@ pub struct Prefs {
     pub sheet_size: &'static str,
     pub sheet_portrait: bool,
     pub sheet_template: String,
+    /// The font new projects start with.
+    pub font: TextFont,
     /// Where fabrication outputs go: relative to the project folder, or an absolute path.
     pub output_dir: String,
     /// Board layer colours changed from the defaults, by layer name ("Top Layer"), as 0xRRGGBB.
@@ -106,6 +109,7 @@ impl Default for Prefs {
             sheet_size: "A4",
             sheet_portrait: false,
             sheet_template: frame::NEW.into(),
+            font: TextFont::Stroke,
             output_dir: OUTPUTS.into(),
             layer_colors: BTreeMap::new(),
             export_folders: BTreeMap::new(),
@@ -202,6 +206,16 @@ pub fn sheet_grid() -> Coord {
 pub fn new_sheet(name: &str) -> serde_json::Value {
     let p = get();
     json!({"name": name, "size": p.sheet_size, "orientation": if p.sheet_portrait { "portrait" } else { "landscape" }, "template": p.sheet_template})
+}
+
+/// The `project.new` params for a new project named `name`, with the default font when set.
+pub fn new_project(name: &str) -> serde_json::Value {
+    let p = get();
+    let mut v = json!({"name": name});
+    if !p.font.is_default() && let Some(o) = v.as_object_mut() {
+        o.extend(super::font_pick::params(&p.font, ""));
+    }
+    v
 }
 
 /// Remember the Page Setup.
@@ -407,6 +421,7 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         sheet_portrait: v["sheet_orientation"].as_str() == Some("portrait"),
         // The old key was saved with every other preference, so "Standard" there is as a rule only the default of the time.
         sheet_template: v["new_sheet_template"].as_str().or_else(|| v["sheet_template"].as_str().filter(|t| *t != "Standard")).map_or(d.sheet_template, str::to_string),
+        font: serde_json::from_value(v["default_font"].clone()).unwrap_or(d.font),
         output_dir: text("output_dir", d.output_dir),
         layer_colors: v["layer_colors"].as_object().map(|m| m.iter().filter_map(|(k, c)| Some((k.clone(), u32::from_str_radix(c.as_str()?.trim_start_matches('#'), 16).ok()?))).collect()).unwrap_or_default(),
         export_folders: v["export_folders"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default(),
@@ -454,6 +469,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "sheet_size": p.sheet_size,
         "sheet_orientation": if p.sheet_portrait { "portrait" } else { "landscape" },
         "new_sheet_template": p.sheet_template,
+        "default_font": serde_json::to_value(&p.font).unwrap_or_default(),
         "output_dir": p.output_dir,
         "layer_colors": colors,
         "export_folders": folders,
@@ -788,6 +804,14 @@ impl Shell {
                     ui.end_row();
                     ui.label("");
                     ui.label(RichText::new("Built in: Standard, Compact and Border. A project's templates/*.ccsheet files are listed too; a sheet whose template the project lacks gets Standard.").color(t.form_dim).small());
+                    ui.end_row();
+                    ui.label("Default Font");
+                    ui.vertical(|ui| {
+                        if let Some(f) = super::font_pick::picker_as(ui, "prefs-font", &p.font, "Default") {
+                            p.font = f;
+                        }
+                        ui.label(RichText::new("New projects start with this font. Change an open project's in Project Options.").color(t.form_dim).small());
+                    });
                     ui.end_row();
                 });
             }
@@ -1204,6 +1228,7 @@ mod tests {
             sheet_size: "B",
             sheet_portrait: true,
             sheet_template: "Compact".into(),
+            font: TextFont::TrueType { family: "Inter".into(), bold: true, italic: true },
             output_dir: "/tmp/fab".into(),
             layer_colors: BTreeMap::from([("Top Layer".to_string(), 0x12AB34), ("Mid-Layer 1".to_string(), 0xFFFFFF)]),
             export_folders: BTreeMap::from([("kicad /tmp/board.ccprj".to_string(), "/tmp/kicad".to_string())]),
