@@ -174,7 +174,7 @@ pub(super) fn lines(s: &Slide, plan: Option<&Plan>, push: bool) -> Vec<(Line, i6
     let own = s.run.map_or_else(|| vec![((plan.ends[0], plan.ends[1]), s.width)], |r| r.lines(s.b, Some(plan), push));
     let width = |j: usize| s.corners.iter().flatten().find(|c| c.arc == j).map_or(s.width, |c| c.width);
     let arcs = plan.bent.iter().map(|(j, arc)| (*arc, width(*j))).chain(plan.curves.iter().copied()).flat_map(|(arc, w)| chords(&arc, w, push));
-    left.chain(arcs).chain(plan.add.iter().map(|l| (*l, s.width))).chain(own).collect()
+    left.chain(arcs).chain(plan.add.iter().map(|l| (*l, s.width))).chain(plan.straight.iter().copied()).chain(own).collect()
 }
 
 pub(super) fn track(s: &Slide, j: usize) -> Option<(Line, i64)> {

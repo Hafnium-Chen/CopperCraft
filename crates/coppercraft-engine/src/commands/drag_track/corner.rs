@@ -211,7 +211,7 @@ impl Slide<'_> {
                 let [mut mine, stays] = c.halves();
                 let middle = c.ends(&stays)[0];
                 mine.centre = mine.centre + off;
-                plan.add.push((middle, c.ends(&mine)[1]));
+                plan.straight.push(((middle, c.ends(&mine)[1]), c.width));
                 plan.bent.push((c.arc, mine));
                 plan.curves.push((stays, c.width));
                 plan.ends[k] = p + off;

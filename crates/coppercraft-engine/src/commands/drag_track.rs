@@ -82,12 +82,14 @@ struct Plan {
     /// Arcs that change, and new ones with their widths.
     bent: Vec<(usize, Arc)>,
     curves: Vec<(Arc, i64)>,
+    /// The straight pieces inside split half turns, as wide as their arcs.
+    straight: Vec<(Line, i64)>,
 }
 
 impl Plan {
     /// Whatever would meet at `from` meets at `to`.
     fn rejoin(&mut self, from: Point, to: Point) {
-        for p in self.moved.iter_mut().map(|m| &mut m.2).chain(self.add.iter_mut().flat_map(|l| [&mut l.0, &mut l.1])) {
+        for p in self.moved.iter_mut().map(|m| &mut m.2).chain(self.add.iter_mut().chain(self.straight.iter_mut().map(|s| &mut s.0)).flat_map(|l| [&mut l.0, &mut l.1])) {
             if *p == from { *p = to }
         }
     }
@@ -577,7 +579,9 @@ pub(super) fn drag_tracks(s: &mut Session, board: usize, what: Dragging, lands: 
         }
         curves.extend(plan.curves.into_iter().map(|c| (kind, c)));
         gone.extend(plan.gone.iter().map(|&j| items[j].id));
-        new.extend(plan.add.into_iter().filter(|l| l.0 != l.1).map(|l| (kind, l)));
+        let (net, layer, width) = kind;
+        let add = plan.add.into_iter().map(|l| (l, width)).chain(plan.straight);
+        new.extend(add.filter(|(l, _)| l.0 != l.1).map(|(l, width)| ((net, layer, width), l)));
     }
     items.retain(|i| !gone.contains(&i.id));
     let added = new.len() + cuts.len();
