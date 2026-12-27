@@ -1,5 +1,5 @@
 //! A KiCad drawing sheet (`.kicad_wks`) read as a sheet template: its lines, rectangles and texts,
-//! placed for the first sheet's paper.
+//! placed for one size of paper.
 
 use crate::import::num;
 use crate::sexpr::Node;
@@ -16,6 +16,8 @@ struct Sheet {
     bottom: Coord,
     line_width: Coord,
     text_size: Coord,
+    /// The title block: what is placed once, from the bottom right corner only.
+    block: Rect,
     objects: Vec<Object>,
     notes: Vec<String>,
     next: u64,
@@ -47,9 +49,18 @@ impl Sheet {
     fn inside(&self, q: (Coord, Coord)) -> bool {
         q.0 >= 0 && q.0 <= self.w() && q.1 >= 0 && q.1 <= self.h()
     }
+    /// The one margin our template has for all four sides.
+    fn margin(&self) -> Coord {
+        self.right.max(self.bottom)
+    }
     /// A local point in the template's coordinates, from the drawing border's bottom right.
     fn point(&self, q: (Coord, Coord)) -> Point {
-        pt(q.0 - self.w(), q.1)
+        pt(q.0 - self.w() + self.margin() - self.right, q.1 + self.bottom - self.margin())
+    }
+    fn block_add(&mut self, r: &Repeat, points: &[(&str, Point)]) {
+        if r.count == 1 && points.iter().all(|p| p.0 == "rbcorner") {
+            points.iter().for_each(|p| self.block.add(p.1));
+        }
     }
     fn id(&mut self) -> Id {
         self.next += 1;
@@ -66,6 +77,7 @@ impl Sheet {
                 break;
             }
             let (pa, pb) = (self.point(qa), self.point(qb));
+            self.block_add(&r, &[(a.2, pa), (b.2, pb)]);
             let id = self.id();
             self.objects.push(Object::Line { id, a: pa, b: pb });
         }
@@ -81,6 +93,7 @@ impl Sheet {
                 break;
             }
             let bounds = Rect::new(self.point(qa), self.point(qb));
+            self.block_add(&r, &[(a.2, bounds.min), (b.2, bounds.max)]);
             let id = self.id();
             self.objects.push(Object::Rect { id, min: bounds.min, max: bounds.max, shade: false });
         }
@@ -105,13 +118,14 @@ impl Sheet {
             }
             let label = if i > 0 && r.label != 0 { step_label(text, r.label.saturating_mul(i as i64)) } else { text.to_string() };
             let at = self.point(q);
+            self.block_add(&r, &[(pos.2, at)]);
             let id = self.id();
             self.objects.push(Object::Text { id, at, text: variables(&label), size, justify, style, fit });
         }
     }
 }
 
-fn raw<'a>(n: &'a Node, head: &str) -> Option<(Coord, Coord, &'a str)> {
+fn raw<'a>(n: &'a Node, head: &'a str) -> Option<(Coord, Coord, &'a str)> {
     let p = n.find(head)?;
     Some((mm(num(p, 0)), mm(num(p, 1)), p.arg(2).unwrap_or("rbcorner")))
 }
@@ -127,7 +141,7 @@ fn repeat(n: &Node) -> Repeat {
         count,
         x: n.find("incrx").map_or(0, |r| mm(num(r, 0))),
         y: n.find("incry").map_or(0, |r| mm(num(r, 0))),
-        label: n.find("incrlabel").map_or(0, |r| num(r, 0).round() as i64),
+        label: n.find("incrlabel").map_or(1, |r| num(r, 0).round() as i64),
     }
 }
 
@@ -215,13 +229,8 @@ fn digit_run(text: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// Read the drawing sheet `root` as a template named `name`, placed for the first sheet's paper.
-pub(super) fn read(root: &Node, name: &str) -> (Template, Vec<String>) {
-    read_on(root, name, pt(mm(297.0), mm(210.0)))
-}
-
 /// Read the drawing sheet `root` as a template named `name`, placed for `paper`.
-pub(super) fn read_on(root: &Node, name: &str, paper: Point) -> (Template, Vec<String>) {
+pub(super) fn read(root: &Node, name: &str, paper: Point) -> (Template, Vec<String>) {
     let setup = root.find("setup");
     let setting = |head: &str, default: f64| setup.and_then(|s| s.find(head)).map_or(default, |n| num(n, 0));
     let text_size = setup.and_then(|s| s.find("textsize")).map_or(1.5, |n| if n.arg(1).is_some() { num(n, 1) } else { num(n, 0) });
@@ -233,6 +242,7 @@ pub(super) fn read_on(root: &Node, name: &str, paper: Point) -> (Template, Vec<S
         bottom: mm(setting("bottom_margin", 10.0)),
         line_width: mm(setting("linewidth", 0.15)),
         text_size: mm(if text_size > 0.0 { text_size } else { 1.5 }),
+        block: Rect::EMPTY,
         objects: vec![],
         notes: vec![],
         next: 0,
@@ -258,13 +268,14 @@ pub(super) fn read_on(root: &Node, name: &str, paper: Point) -> (Template, Vec<S
             format!("{skipped} pictures and polygons in the drawing sheet are left out")
         });
     }
-    let Sheet { right, bottom, line_width, objects, notes, .. } = sheet;
+    let margin = sheet.margin();
+    let Sheet { line_width, block, objects, notes, .. } = sheet;
     let template = Template {
         coppercraft_logo: false,
-        block_bounds: None,
+        block_bounds: Some(block),
         name: name.into(),
         description: String::new(),
-        margin: right.max(bottom),
+        margin,
         strip: 0,
         zone: 0,
         frame_width: 0,
@@ -282,6 +293,27 @@ pub(super) fn read_on(root: &Node, name: &str, paper: Point) -> (Template, Vec<S
 mod tests {
     use super::*;
 
+    fn read(root: &Node, name: &str) -> (Template, Vec<String>) {
+        super::read(root, name, pt(mm(297.0), mm(210.0)))
+    }
+
+    /// Our template has one margin, KiCad's sheet four: the objects stay where they are on the paper.
+    #[test]
+    fn uneven_margins_do_not_move_the_drawing() {
+        let root = crate::sexpr::parse("(kicad_wks (setup (left_margin 20) (right_margin 5) (top_margin 10) (bottom_margin 8)) (line (start 0 0 rbcorner) (end 0 0 ltcorner)))").unwrap();
+        let (t, _) = read(&root, "Uneven");
+        let Object::Line { a, b, .. } = t.objects[0] else { panic!("{:?}", t.objects) };
+        let paper = |p: Point| pt(mm(297.0) - t.margin + p.x, t.margin + p.y);
+        assert_eq!((paper(a), paper(b)), (pt(mm(292.0), mm(8.0)), pt(mm(20.0), mm(200.0))));
+    }
+
+    /// The page's border and zone letters are not the title block, or checks would find every part on it.
+    #[test]
+    fn only_what_hangs_on_the_bottom_right_corner_is_the_title_block() {
+        let root = crate::sexpr::parse(r#"(kicad_wks (rect (start 0 0 ltcorner) (end 0 0)) (tbtext "1" (pos 25 1) (repeat 3) (incrx 50)) (line (start 90 20) (end 2 20)) (tbtext "x" (pos 80 4)))"#).unwrap();
+        assert_eq!(read(&root, "Block").0.block(), Rect::new(pt(mm(-90.0), mm(4.0)), pt(mm(-2.0), mm(20.0))));
+    }
+
     #[test]
     fn an_invented_drawing_sheet_becomes_a_template() {
         let root = crate::sexpr::parse(
@@ -291,7 +323,7 @@ mod tests {
                 (rect (name "") (start 20 20 ltcorner) (end 80 60 ltcorner) (linewidth 0.2))
                 (line (name "") (start 5 5 ltcorner) (end 50 5 ltcorner) (linewidth 0.15))
                 (tbtext "${TITLE}" (name "") (pos 10 10 rbcorner) (font (size 1.3 1.3)) (justify left))
-                (tbtext "A" (name "") (pos 10 10 lbcorner) (font (size 1.3 1.3)) (justify left) (repeat 3) (incrx 50) (incrlabel 1))
+                (tbtext "A" (name "") (pos 10 10 lbcorner) (font (size 1.3 1.3)) (justify left) (repeat 3) (incrx 50))
             )"#,
         )
         .unwrap();

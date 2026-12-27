@@ -23,6 +23,7 @@ mod unused;
 mod zone;
 
 use crate::sexpr::{Doc, Node};
+use coppercraft_model::geom::Point;
 use coppercraft_model::{Origin, Project};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -138,8 +139,8 @@ fn top_sheets(dir: &Path, name: &str, settings: &Value) -> Vec<(PathBuf, String)
     out
 }
 
-/// Read the project's own drawing sheet, if it names one in the project folder, as a template every
-/// imported sheet uses.
+/// Read the project's own drawing sheet, if it names one by a path from its folder, as the template every
+/// imported sheet uses: one for each size of paper, as its objects are placed for that size.
 fn drawing_sheet(dir: &Path, settings: &Value, out: &mut Imported) {
     let raw = settings["schematic"]["page_layout_descr_file"].as_str().unwrap_or("").trim();
     if raw.is_empty() {
@@ -147,9 +148,8 @@ fn drawing_sheet(dir: &Path, settings: &Value, out: &mut Imported) {
     }
     let rest = raw.strip_prefix("${KIPRJMOD}").map(|r| r.trim_start_matches(['/', '\\'])).unwrap_or(raw);
     let absolute = rest.starts_with('/') || rest.starts_with('\\') || rest.len() > 1 && rest.as_bytes()[1] == b':' && rest.as_bytes()[0].is_ascii_alphabetic();
-    let parent = rest.split(['/', '\\']).any(|part| part == "..");
-    if rest.is_empty() || raw.starts_with("kicad-embed://") || absolute || parent {
-        out.warnings.push(format!("the drawing sheet {raw} is not in the project folder, so the sheets keep CopperCraft's own"));
+    if rest.is_empty() || raw.starts_with("kicad-embed://") || absolute {
+        out.warnings.push(format!("the drawing sheet {raw} is not a file beside the project, so the sheets keep CopperCraft's own"));
         return;
     }
     let path = dir.join(rest.replace('\\', "/"));
@@ -177,16 +177,21 @@ fn drawing_sheet(dir: &Path, settings: &Value, out: &mut Imported) {
     };
     let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let name = if stem.is_empty() { "Drawing Sheet".into() } else { stem };
-    let size = out.project.sheets.first().map(|s| s.size).filter(|p| p.x > 0 && p.y > 0);
-    let (template, notes) = match size {
-        Some(size) => drawing_sheet::read_on(&root, &name, size),
-        None => drawing_sheet::read(&root, &name),
-    };
-    let name = template.name.clone();
-    out.project.templates.push(template);
-    out.warnings.extend(notes);
+    let mut sizes: Vec<(Point, String)> = vec![];
     for sheet in out.project.sheets.iter_mut() {
+        let size = sheet.size;
+        if let Some((_, name)) = sizes.iter().find(|(s, _)| *s == size) {
+            sheet.template = name.clone();
+            continue;
+        }
+        let name = if sizes.is_empty() { name.clone() } else { format!("{name} {}", sizes.len() + 1) };
+        let (template, notes) = drawing_sheet::read(&root, &name, size);
+        if sizes.is_empty() {
+            out.warnings.extend(notes);
+        }
+        out.project.templates.push(template);
         sheet.template = name.clone();
+        sizes.push((size, name));
     }
 }
 
