@@ -28,6 +28,8 @@ const fn foot(over_originals: bool) -> &'static str {
 const FOOT_MISSING: &str = "Close this to carry on. Your design is all here: only taking in changes from Altium, and writing yours into its files, need them.";
 /// The rows of one side that are shown; the rest are counted.
 const SHOWN: usize = 8;
+/// The rows of objects that may have moved in Altium that are shown; the rest are counted.
+const MOVED: usize = 12;
 
 /// The files that are not as they were imported.
 struct News {
@@ -54,6 +56,8 @@ pub struct State {
     found: Option<Value>,
     /// The message is on the screen.
     open: bool,
+    /// The question about objects that may have moved in Altium is open.
+    moved: bool,
 }
 
 impl State {
@@ -119,6 +123,8 @@ struct Words {
     /// Something was changed here since the import, or may have been.
     mine: bool,
     can_keep: bool,
+    /// The objects made here that may be ones Altium's files have in another place.
+    asks: usize,
 }
 
 fn words(v: &Value, before: bool, dirty: bool) -> Words {
@@ -146,6 +152,7 @@ fn words(v: &Value, before: bool, dirty: bool) -> Words {
     let (theirs, both, here) = (list(&v["theirs"]), list(&v["both"]), v["here"].as_array().map(|_| list(&v["here"])));
     let mine = here.as_ref().is_none_or(|h| !h.is_empty());
     let can_keep = v["can_keep"] == true;
+    let asks = v["asks"].as_array().map_or(0, Vec::len);
     let unsaved = if dirty && mine { " You also have changes here that are not saved." } else { "" };
     let when = if before { "after this design was imported" } else { "while you had it open" };
     let rows = match here {
@@ -162,7 +169,7 @@ fn words(v: &Value, before: bool, dirty: bool) -> Words {
             [("In Altium", short(theirs)), ("Here", short(here)), ("Changed in both", both)]
         }
     };
-    Words { title, text: format!("{it} saved outside CopperCraft {when}.{unsaved}"), rows, mine, can_keep }
+    Words { title, text: format!("{it} saved outside CopperCraft {when}.{unsaved}"), rows, mine, can_keep, asks }
 }
 
 fn row(ui: &mut Ui, name: &str, text: &str) {
@@ -180,6 +187,10 @@ enum Do {
     Compare,
     /// Load Altium's version, keeping the changes here or not.
     Load(Option<bool>),
+    /// Ask whether the objects made here moved in Altium.
+    Ask,
+    /// Load keeping the changes here, with Altium's version coming from the last export or not.
+    Moved(bool),
 }
 
 impl Shell {
@@ -214,7 +225,11 @@ impl Shell {
         }
         self.altium.open = self.altium.ask.is_some() && clear && (self.altium.open || free);
         if self.altium.open {
-            self.altium_message(ctx);
+            if self.altium.moved {
+                self.altium_moved(ctx);
+            } else {
+                self.altium_message(ctx);
+            }
         }
     }
 
@@ -235,7 +250,7 @@ impl Shell {
         (a.changed, a.before) = (news.changed, news.first);
         // The first look finds what a message that is already there tells.
         if !news.first {
-            (a.ask, a.look) = (None, None);
+            (a.ask, a.look, a.moved) = (None, None, false);
         }
         a.due = !names.is_empty() && !news.first;
         if !names.is_empty() {
@@ -249,7 +264,10 @@ impl Shell {
         match got {
             // The design was edited meanwhile: what is listed as changed here is out of date.
             Ok(_) if self.altium.edits != self.session.edits => self.altium.due = true,
-            Ok(v) if v["state"] == "changed" || v["state"] == "missing" => self.altium.ask = Some(v),
+            Ok(v) if v["state"] == "changed" || v["state"] == "missing" => {
+                self.altium.ask = Some(v);
+                self.altium.moved = false;
+            }
             Ok(v) => {
                 if let Some(why) = v["why"].as_str() {
                     self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", why.into()).source = "Changes In Altium".into();
@@ -276,6 +294,7 @@ impl Shell {
         self.engine_job("project.find_altium", json!({"source": source}), |shell, got| match got {
             Some(v) => {
                 shell.altium.ask = None;
+                shell.altium.moved = false;
                 shell.altium.found = Some(v).filter(|v| v["state"] == "changed");
             }
             None => {
@@ -300,6 +319,7 @@ impl Shell {
             self.altium_find();
         } else if shown.close {
             self.altium.ask = None;
+            self.altium.moved = false;
         }
     }
 
@@ -307,6 +327,7 @@ impl Shell {
     pub(super) fn altium_ask(&mut self) {
         let mut copy = self.session.clone();
         self.altium.edits = copy.edits;
+        self.altium.moved = false;
         self.run_job("Reading the Altium files", true, move |_| copy.run("project.altium_changes", json!({})).map_err(|e| e.to_string()), |shell, got| shell.altium_looked(got.and_then(|v| v)));
     }
 
@@ -333,8 +354,8 @@ impl Shell {
                 if !w.mine {
                     act = main_button(ui, "Load", true).clicked().then_some(Do::Load(None)).or(act.take());
                 } else {
-                    if w.can_keep && main_button(ui, "Load And Keep My Changes", true).clicked() {
-                        act = Some(Do::Load(Some(true)));
+                    if (w.can_keep || w.asks > 0) && main_button(ui, "Load And Keep My Changes", true).clicked() {
+                        act = Some(if w.asks > 0 { Do::Ask } else { Do::Load(Some(true)) });
                     }
                     if button(ui, "Load Altium's, Drop Mine").clicked() {
                         act = Some(Do::Load(Some(false)));
@@ -350,13 +371,19 @@ impl Shell {
         if act.is_none() && !close {
             return;
         }
+        if matches!(&act, Some(Do::Ask)) {
+            self.altium.moved = true;
+            return;
+        }
         self.altium.ask = None;
+        self.altium.moved = false;
         match act {
-            None => {}
+            None | Some(Do::Ask) => {}
             Some(Do::Load(keep)) => {
                 let params = keep.map_or_else(|| json!({}), |k| json!({"keep": k}));
                 self.engine_start("project.reload_altium", params);
             }
+            Some(Do::Moved(from_export)) => self.engine_start("project.reload_altium", json!({"keep": true, "from_export": from_export})),
             Some(Do::Compare) => {
                 let label = format!("{} in Altium", self.altium.changed.iter().map(|f| file_name(f)).collect::<Vec<_>>().join(", "));
                 let (project, store) = (self.session.project.clone(), self.session.altium_originals.clone());
@@ -365,6 +392,70 @@ impl Shell {
                     Err(e) => drop(shell.messages.note(msgs::Sev::Error, msgs::Kind::General, "", e)),
                 });
             }
+        }
+    }
+
+    /// Whether objects made here are in another place in Altium's files, and where to load them.
+    fn altium_moved(&mut self, ctx: &Context) {
+        let Some(v) = &self.altium.ask else { return };
+        let rows: Vec<(String, String, String)> = v["asks"].as_array().into_iter().flatten().map(|a| {
+            let text = |k: &str| a[k].as_str().unwrap_or_default().to_string();
+            (text("object"), text("here"), text("there"))
+        }).collect();
+        let body = if rows.len() == 1 {
+            "This 1 object was made here and is in a different place in Altium's files.".to_string()
+        } else {
+            format!("These {} objects were made here and are in a different place in Altium's files.", rows.len())
+        };
+        let (mut act, mut close) = (None, false);
+        let shown = Popup { id: "altium_moved", title: "Load Changes From Altium", subtitle: "Keeping the changes made here", size: Size::Note { width: 820, foot: foot(OVER_ORIGINALS) } }.show_modal(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.add(Label::new("Was your last export copied over the Altium files before they were changed there?").wrap());
+                ui.add_space(6.0);
+                ui.add(Label::new(&body).wrap());
+                ui.add_space(6.0);
+                egui::Grid::new("altium_moved_rows").num_columns(3).striped(true).spacing(vec2(16.0, 4.0)).show(ui, |ui| {
+                    ui.strong("Object");
+                    ui.strong("Here");
+                    ui.strong("In Altium");
+                    ui.end_row();
+                    for (object, here, there) in rows.iter().take(MOVED) {
+                        ui.label(object);
+                        ui.label(here);
+                        ui.label(there);
+                        ui.end_row();
+                    }
+                });
+                if rows.len() > MOVED {
+                    ui.label(format!("and {} more", rows.len() - MOVED));
+                }
+            }
+            Part::Buttons => {
+                if main_button(ui, "Yes, They Moved", true).clicked() {
+                    act = Some(Do::Moved(true));
+                }
+                if button(ui, "No, Keep Both").clicked() {
+                    act = Some(Do::Moved(false));
+                }
+                if button(ui, "Cancel").clicked() {
+                    close = true;
+                }
+            }
+            Part::Status => drop(ui.label("Undo takes the whole load back.")),
+        });
+        close |= shown.close;
+        if shown.enter && act.is_none() && !close {
+            act = Some(Do::Moved(true));
+        }
+        if act.is_none() && !close {
+            return;
+        }
+        if let Some(Do::Moved(from_export)) = act {
+            self.altium.ask = None;
+            self.altium.moved = false;
+            self.engine_start("project.reload_altium", json!({"keep": true, "from_export": from_export}));
+        } else if close {
+            self.altium.moved = false;
         }
     }
 }

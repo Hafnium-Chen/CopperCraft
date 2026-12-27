@@ -15,6 +15,7 @@ use coppercraft_altium_import::{ISLANDS_REV, board_read_otherwise, sheet_read_ot
 use coppercraft_connect::channels::LINK;
 use coppercraft_model::altium_link::base_name;
 use coppercraft_model::file::{read_board, read_sheet, write_board, write_sheet};
+use coppercraft_model::geom::{Point, to_mm};
 use coppercraft_model::impedance::BASIS;
 use coppercraft_model::pcb::{self, Board, NetId};
 use coppercraft_model::rules::Rule;
@@ -26,6 +27,18 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+/// An object made here that may be one Altium's files have in another place.
+pub struct Ask {
+    /// Its id here.
+    pub id: Id,
+    /// What it is in words.
+    pub object: String,
+    /// Where it is here, as text.
+    pub here: String,
+    /// Where the like of it is in Altium's files, as text; empty when not known.
+    pub there: String,
+}
+
 /// The three designs, one object having one id in all of them.
 pub struct Sides {
     pub base: Project,
@@ -35,7 +48,7 @@ pub struct Sides {
     /// changed it: what differs from this was changed here.
     pub quiet: Project,
     /// Objects made here that may be ones Altium's files have in another place.
-    pub asks: Vec<Id>,
+    pub asks: Vec<Ask>,
     /// What to call a document whose name another has too.
     called: HashMap<Id, String>,
     /// The documents that are in another folder now.
@@ -427,6 +440,77 @@ fn unread_classes(ours: &mut Project, base: &Project) {
     }
 }
 
+/// Where an object is in `p`.
+fn position(p: &Project, id: Id) -> Option<Point> {
+    for b in &p.boards {
+        if let Some(i) = b.items.iter().chain(&b.shelved).find(|i| i.id == id) {
+            return match &i.kind {
+                pcb::Kind::Track { a, .. } | pcb::Kind::Fill { a, .. } => Some(*a),
+                pcb::Kind::Arc { arc, .. } => Some(arc.centre),
+                pcb::Kind::Via(v) => Some(v.at),
+                pcb::Kind::Pad(p) => Some(p.at),
+                pcb::Kind::Region { polygon, .. } => polygon.outline.first().copied(),
+                pcb::Kind::Text(t) => Some(t.at),
+                pcb::Kind::Pour(p) => p.outline.first().copied(),
+                pcb::Kind::Dimension(d) => Some(d.anchor()),
+            };
+        }
+    }
+    for s in &p.sheets {
+        if let Some(i) = s.items.iter().find(|i| i.id == id) {
+            return match &i.kind {
+                sch::Kind::Component(c) => Some(c.placement.at),
+                sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.first().copied(),
+                sch::Kind::BusEntry { a, .. } | sch::Kind::CompileMask { a, .. } => Some(*a),
+                sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => Some(*at),
+                sch::Kind::NetLabel(l) => Some(l.at),
+                sch::Kind::PowerPort(p) => Some(p.at),
+                sch::Kind::Port(p) => Some(p.at),
+                sch::Kind::SheetSymbol(s) => Some(s.at),
+                sch::Kind::HarnessConnector(c) => Some(c.at),
+                sch::Kind::Text(t) => Some(t.at),
+                sch::Kind::Shape(sh) => Some(sh.bbox().min),
+                sch::Kind::TextFrame(f) => Some(f.a),
+                sch::Kind::ParameterSet(p) => Some(p.at),
+                sch::Kind::Blanket(b) => b.points.first().copied(),
+                sch::Kind::Image(m) => Some(m.a),
+            };
+        }
+    }
+    None
+}
+
+fn place_text(p: Point) -> String {
+    let mm = |v: i64| {
+        let s = format!("{:.4}", to_mm(v));
+        let s = s.trim_end_matches('0');
+        if s.ends_with('.') { format!("{s}0") } else { s.to_string() }
+    };
+    format!("({}, {}) mm", mm(p.x), mm(p.y))
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// What an object of `p` is in words: "Via on GND".
+fn object_words(p: &Project, id: Id) -> String {
+    for b in &p.boards {
+        if let Some(i) = b.items.iter().chain(&b.shelved).find(|i| i.id == id) {
+            let kind = capital(coppercraft_vcs::pcb_object(&i.kind));
+            let net = match &i.kind { pcb::Kind::Pour(p) => p.net.or(i.net), _ => i.net };
+            return net.and_then(|n| b.net_name(n)).map_or(kind, |n| format!("{kind} on {n}"));
+        }
+    }
+    for s in &p.sheets {
+        if let Some(i) = s.items.iter().find(|i| i.id == id) {
+            return format!("{} on {}", capital(&coppercraft_vcs::sch_object(&i.kind).replace('_', " ")), s.name);
+        }
+    }
+    String::new()
+}
+
 /// Give the three designs one set of ids, ours, and theirs' records. `base` and `theirs` are
 /// imports made now; the error says why they cannot be compared with `ours`. For `exports` and
 /// `from_export` see [`start_from`].
@@ -486,12 +570,18 @@ pub fn line_up(ours: &Project, mut base: Project, mut theirs: Project, exports: 
     }
     let mut ids = same_ids(&ours, &base, true);
     renumber(&mut base, &mut ids, &mut next);
-    let (mut ids, asks) = start_from(&exports, from_export, &ours, &mut base, &theirs, |base| same_ids(base, &theirs, false), &mut next);
+    let (mut ids, raw_asks) = start_from(&exports, from_export, &ours, &mut base, &theirs, |base| same_ids(base, &theirs, false), &mut next);
     give_heights(&mut ours, &base);
     give_boxes(&mut ours, &base);
     give_islands(&mut ours, &base, &islands);
     unread_classes(&mut ours, &base);
     altium_twins::find(&ours, &base, &theirs, &mut ids);
+    let asks: Vec<Ask> = raw_asks.into_iter().map(|(here, there)| Ask {
+        id: here,
+        object: object_words(&ours, here),
+        here: position(&ours, here).map_or_else(String::new, place_text),
+        there: position(&theirs, there).map_or_else(String::new, place_text),
+    }).collect();
     renumber(&mut theirs, &mut ids, &mut next);
     let origins = Origins::of(&theirs);
     origins.give(&mut base);
@@ -699,7 +789,7 @@ pub fn together(s: &Sides, here: &[Change], there: &[Change]) -> Result<Both, St
         }
     }
     if !s.asks.is_empty() {
-        let what: BTreeSet<String> = s.asks.iter().map(twin).collect();
+        let what: BTreeSet<String> = s.asks.iter().map(|a| twin(&a.id)).collect();
         clashes.push(format!("{} made here went to Altium's files with an export and may have been moved there: {}", if s.asks.len() == 1 { "one object" } else { "objects" }, what.into_iter().collect::<Vec<_>>().join(", ")));
     }
     p.altium.clone_from(&t.altium);
