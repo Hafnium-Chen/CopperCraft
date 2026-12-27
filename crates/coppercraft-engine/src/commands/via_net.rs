@@ -32,13 +32,14 @@ pub fn touching_nets(b: &pcb::Board, at: Point, diameter: Coord) -> Vec<pcb::Net
             pcb::Kind::Via(v) => at.distance(v.at) < r + v.diameter as f64 / 2.0,
             pcb::Kind::Pad(p) => {
                 let gone = removed.pad(id, comp, &p.name);
-                copper.pad(p, Place::FREE).filter(|on| copper.has_pad(p, on, gone)).any(|on| {
+                let hit = copper.pad(p, Place::FREE).filter(|on| copper.has_pad(p, on, gone)).any(|on| {
                     let Some(outline) = pad_outline(p.at, p.angle, on.shape, on.size, Corners::Inside(6)) else { return false };
                     match outline {
                         PadOutline::Line(a, b, width) => distance_to_segment(at, a, b) < width as f64 / 2.0 + r,
                         PadOutline::Ring(ring) => touches_ring(at, &ring, r),
                     }
-                })
+                });
+                return hit.then_some(p.net.or(net)).flatten();
             }
             pcb::Kind::Fill { layer, a, b, angle } => layer.is_copper() && touches_ring(at, &fill_ring(*a, *b, *angle), r),
             pcb::Kind::Region { layer, polygon, .. } => layer.is_copper() && polygon.contains(at),
