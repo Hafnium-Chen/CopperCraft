@@ -58,6 +58,10 @@ impl Left {
     /// This session goes on from another that knew `known` of what the `.ccprj` at `header` lists.
     pub fn knew(&mut self, header: &Path, known: BTreeSet<Entry>) {
         self.know(header, &[]);
+        let dir = dir_of(header);
+        for e in &known {
+            self.note(&dir, e.id, &e.rel);
+        }
         self.known = Some(known);
     }
 

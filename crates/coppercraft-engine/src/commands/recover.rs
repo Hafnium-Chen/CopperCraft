@@ -70,6 +70,11 @@ cmd!(PROJECT_RECOVER, "project.recover", "Recover Autosave", "Get back unsaved w
             crate::autosave::remove_abandoned(s, &dir);
         }
         let mut out = json!({"recovered": if whole { project } else { dir }, "parts": parts});
+        let mut newer = s.changed_on_disk();
+        newer.sort();
+        if !newer.is_empty() {
+            out["newer"] = json!(newer);
+        }
         if let Some(older) = older {
             out["recovery"] = json!(older);
         }
