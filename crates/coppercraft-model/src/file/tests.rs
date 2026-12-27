@@ -436,6 +436,20 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
     s.items.push(sch::Item { id: Id(901), origin: None, style: Default::default(), kind: sch::Kind::ParameterSet(sch::ParameterSet { at: pt(0, 0), angle: 0.0, name: String::new(), params: vec![], hidden: vec![], types: [("A".to_string(), sch::ParamType::Integer)].into() }) }.into());
     let text = sheet_text(&s).unwrap();
     assert_eq!((tag(&text), sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap()), ("ccsch 2".into(), text));
+
+    // 0.2.1 reads `ccsch 2`, and drops these from a part.
+    let edits: [&dyn Fn(&mut sch::Component); 3] = [
+        &|c| drop(c.attrs.channels.insert("12/40".into(), sch::ChannelPart { designator: "R7".into(), part: 1 })),
+        &|c| c.symbol.pins[0].no_connect = true,
+        &|c| c.symbol.pins[0].own_name = Some("PA0".into()),
+    ];
+    for (k, edit) in edits.iter().enumerate() {
+        let mut s = sheet.clone();
+        let c = s.items.iter_mut().find_map(|i| match &mut i.kind { sch::Kind::Component(c) if !c.symbol.pins.is_empty() => Some(c), _ => None }).unwrap();
+        edit(c);
+        let text = sheet_text(&s).unwrap();
+        assert_eq!((tag(&text), sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap()), ("ccsch 3".into(), text), "part {k}");
+    }
 }
 
 #[test]
@@ -949,4 +963,109 @@ fn what_is_known_is_found_for_a_project_named_without_a_folder() {
     let mut left = Left::default();
     left.know(Path::new("none-here.ccprj"), &[]);
     assert!(left.known(Path::new("")).is_some() && left.known(Path::new(".")).is_some());
+}
+
+/// A saved project, opened in `dir` with its list known, and the files it has.
+fn saved_project(dir: &Path) -> (Project, PathBuf, BTreeMap<String, Vec<u8>>) {
+    let mut p = sample();
+    let header = save(&p, dir).unwrap();
+    p.left = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap().left;
+    let files = tree(dir);
+    (p, header, files)
+}
+
+/// The `.ccprj`, sheet and board names in `files`.
+fn document_names(files: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+    files.keys().filter(|k| [PROJECT_EXT, SHEET_EXT, BOARD_EXT].iter().any(|e| has_ext(Path::new(k.as_str()), *e))).cloned().collect()
+}
+
+#[test]
+fn a_missing_list_keeps_our_document_names() {
+    let dir = scratch("gone-list");
+    let (mut p, header, files) = saved_project(&dir);
+    std::fs::remove_file(&header).unwrap();
+    p.left = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap().left;
+    let after = tree(&dir);
+    assert_eq!(document_names(&after), document_names(&files));
+    assert_eq!(open(&header).unwrap(), p);
+}
+
+#[test]
+fn an_unreadable_list_keeps_our_document_names() {
+    let dir = scratch("bad-list");
+    let (mut p, header, files) = saved_project(&dir);
+    let text = std::fs::read_to_string(&header).unwrap();
+    std::fs::write(&header, format!("<<<<<<< HEAD\n{text}=======\n>>>>>>> other\n")).unwrap();
+    p.left = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap().left;
+    let after = tree(&dir);
+    assert_eq!(document_names(&after), document_names(&files));
+    assert_eq!(open(&header).unwrap(), p);
+    assert!(!std::fs::read_to_string(&header).unwrap().contains("<<<<<<<"));
+}
+
+#[test]
+fn removing_a_sheet_after_a_missing_list_leaves_other_files() {
+    let dir = scratch("gone-list-remove");
+    let (mut p, header, _) = saved_project(&dir);
+    std::fs::write(dir.join("notes.txt"), "mine\n").unwrap();
+    std::fs::remove_file(&header).unwrap();
+    p.left = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap().left;
+    let removed = doc_names(&p, Some(&header)).sheets[0].clone();
+    let before = tree(&dir);
+    p.sheets.remove(0);
+    std::fs::remove_file(&header).unwrap();
+    p.left = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap().left;
+    let after = tree(&dir);
+    let header_name = header.file_name().unwrap().to_string_lossy().into_owned();
+    for (name, bytes) in &before {
+        if name != &header_name {
+            assert_eq!(after.get(name), Some(bytes), "{name}");
+        }
+    }
+    assert!(!std::fs::read_to_string(&header).unwrap().contains(&format!("\"{removed}\"")));
+    assert_eq!(open(&header).unwrap(), p);
+}
+
+#[test]
+fn a_kept_document_without_its_file_stays_listed_with_a_warning() {
+    let dir = scratch("kept-missing");
+    let (p, header, _) = saved_project(&dir);
+    let text = std::fs::read_to_string(&header).unwrap();
+    let ghost = "Ghost.ccsch";
+    std::fs::write(&header, format!("{text}{{\"sheet\":{{\"id\":5000,\"path\":\"{ghost}\"}}}}\n")).unwrap();
+    let saved = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap();
+    assert!(saved.warnings.iter().any(|w| w.contains(ghost) && w.contains("is missing") && w.contains(".ccprj") && w.contains("put it back")), "{:?}", saved.warnings);
+    assert!(std::fs::read_to_string(&header).unwrap().contains(&format!("\"path\":\"{ghost}\"")));
+    assert!(!dir.join(ghost).exists());
+}
+
+#[test]
+fn a_missing_sheet_file_is_ours_when_the_autosave_knows_nothing() {
+    let dir = scratch("recovered-missing-sheet");
+    let (mut p, header, files) = saved_project(&dir);
+    let sheet = doc_names(&p, Some(&header)).sheets[0].clone();
+    std::fs::remove_file(dir.join(&sheet)).unwrap();
+    let (known, _) = guess_known(&p, &header, &dir.join("autosave.ccprj"));
+    p.left.knew(&header, known);
+    let saved = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap();
+    assert!(saved.warnings.is_empty(), "{:?}", saved.warnings);
+    assert_eq!(document_names(&tree(&dir)), document_names(&files));
+    assert_eq!(std::fs::read_to_string(&header).unwrap().lines().filter(|l| l.contains(&format!("\"path\":\"{sheet}\""))).count(), 1);
+    assert_eq!(open(&header).unwrap(), p);
+}
+
+#[test]
+fn a_save_to_a_new_folder_avoids_a_file_of_its_name() {
+    let mut p = Project::new("Demo");
+    let id = p.new_id();
+    p.sheets.push(sch::Sheet { id, name: "Main".into(), ..Default::default() }.into());
+    let from = scratch("new-folder-from");
+    let header = save(&p, &from).unwrap();
+    p.left = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap().left;
+    let dir = scratch("new-folder-to");
+    std::fs::write(dir.join("Main.ccsch"), "someone else's").unwrap();
+    let header = save(&p, &dir).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("Main.ccsch")).unwrap(), "someone else's");
+    assert_eq!(doc_names(&p, Some(&header)).sheets, [format!("Main-{}.ccsch", id.0)]);
+    assert_eq!(open(&header).unwrap(), p);
 }

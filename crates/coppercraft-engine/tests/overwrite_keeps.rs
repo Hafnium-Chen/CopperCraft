@@ -304,6 +304,27 @@ fn a_change_to_the_project_itself_is_told() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A project file that has been deleted or renamed does not hide a document somebody else changed.
+#[test]
+fn a_missing_project_file_does_not_hide_a_changed_document() {
+    for rename in [false, true] {
+        let dir = temp("gone-list-changed");
+        let (mut a, mut b, file) = two(&dir);
+        part(&mut b, 0, "R1");
+        run(&mut b, "project.save", json!({}));
+        let theirs = std::fs::read(dir.join("Main.ccsch")).unwrap();
+        let moved = dir.join("moved.ccprj");
+        if rename { std::fs::rename(&file, &moved).unwrap(); } else { std::fs::remove_file(&file).unwrap(); }
+        let e = a.run("project.save", json!({})).unwrap_err().to_string();
+        assert!(e.contains("Main.ccsch") && e.contains("changed on disk since"), "{rename}: {e}");
+        assert_eq!(std::fs::read(dir.join("Main.ccsch")).unwrap(), theirs, "{rename}");
+        run(&mut a, "project.save", json!({"overwrite": true}));
+        assert!(file.is_file(), "{rename}");
+        assert_eq!(sheets(&open(&file)), [of("Main", &[])], "{rename}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// `Power.ccsch` and `power.ccsch` are one file on macOS and Windows.
 #[test]
 fn a_name_that_differs_in_case_from_an_unreadable_sheet_is_taken() {

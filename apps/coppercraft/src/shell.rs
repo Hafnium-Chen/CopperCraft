@@ -642,7 +642,10 @@ impl Shell {
         if self.plan_command(command) || self.tool_command(command) || self.view_cmd(command) || self.v3_command(command) {
             return;
         }
-        let board = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index).unwrap_or(0);
+        let board = self.board_index().or_else(|| {
+            let doc = self.docs.get(self.active)?;
+            self.dr_is(self.active).then(|| self.check_reports.get(doc.index.checked_sub(drc_doc::DRC_DOC)?).map(|r| r.board)).flatten()
+        }).unwrap_or(0);
         match command {
             // An Output Job tab undoes its own file's changes, not the design's.
             "edit.undo" | "edit.redo" if self.oj_is(self.active) => return self.oj_undo(command == "edit.redo"),
@@ -670,7 +673,7 @@ impl Shell {
             "app.new.schematic" => return self.add_document(DocKind::Schematic),
             "app.new.pcb" => return self.add_document(DocKind::Pcb),
             "app.home" => return self.home_show(),
-            "help.release_notes" => return self.whats_new_show(false),
+            "help.release_notes" => return self.whats_new_show(),
             "help.set_up" => return self.set_up_show(),
             "help.report_bug" => return self.report_show(report::Kind::Bug),
             "help.request_feature" => return self.report_show(report::Kind::Feature),
@@ -1206,6 +1209,20 @@ mod sheet_cache_tests {
         // Values typed for the old project's parts are not kept for the new one's.
         assert!(shell.param_manager.is_none());
         assert!(!shell.rules_ed.open);
+    }
+
+    #[test]
+    fn rules_from_a_drc_report_tab_open_the_reported_board() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.session.run("pcb.board.add", json!({"name": "Second"})).unwrap();
+        shell.session.run("pcb.outline.rect", json!({"board": 1, "a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
+        shell.rebuild_docs();
+        let drc = shell.session.run("pcb.drc", json!({"board": 1})).unwrap();
+        let report = shell.drc_report(1, &drc);
+        shell.add_check_report(report);
+        assert!(shell.dr_is(shell.active) && shell.board_index().is_none(), "the report tab is in front");
+        shell.dispatch("pcb.rules");
+        assert!(shell.rules_ed.open, "Design > Rules opens on the board the report is about");
     }
 
     #[test]

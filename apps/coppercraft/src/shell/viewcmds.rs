@@ -277,6 +277,11 @@ impl Shell {
                     self.guard(After::Open(path));
                 }
             }
+            "app.import.kicad_project" => {
+                if let Some(path) = crate::shell::dialog::FileDialog::new().set_title("KiCad project, board or top sheet to import").add_filter("KiCad project", &super::project_open::KICAD).pick_file() {
+                    self.guard(After::Open(path));
+                }
+            }
             "app.export.kicad" => {
                 if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for the KiCad project").pick_folder() {
                     self.engine_start("export.kicad", json!({"dir": dir}));

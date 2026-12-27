@@ -59,7 +59,7 @@ pub const BOARD_EXT: &str = "ccpcb";
 pub const PROJECT_FORMAT: &str = "ccprj 1";
 /// The newest formats of a sheet and a board. A file has the lowest number that keeps all it
 /// holds: see [`format`].
-pub const SHEET_FORMAT: &str = "ccsch 2";
+pub const SHEET_FORMAT: &str = "ccsch 3";
 pub const BOARD_FORMAT: &str = "ccpcb 4";
 
 #[derive(Debug, thiserror::Error)]
@@ -431,10 +431,15 @@ struct Previous {
     next_id: u64,
     /// The documents the project being saved never had: see [`Previous::set_apart`].
     kept: Vec<Entry>,
+    /// The file was missing or unreadable, so [`Previous::set_apart`] takes `known` for its list.
+    absent: bool,
 }
 
 fn read_previous(header: &Path) -> Previous {
-    std::fs::read(header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default()
+    match std::fs::read(header) {
+        Ok(b) => previous(&String::from_utf8_lossy(&b)),
+        Err(_) => Previous { absent: true, ..Default::default() },
+    }
 }
 
 /// What the `.ccprj` at `header` lists, as a save of `project` over it takes it.
@@ -447,7 +452,10 @@ fn listed_in(project: &Project, header: &Path) -> Previous {
 fn previous(header: &str) -> Previous {
     let mut out = Previous::default();
     let parsed: Result<(ProjectHeader, Vec<ProjectLine>), Error> = parse_doc(header, PROJECT_FORMAT, "");
-    let Ok((head, lines)) = parsed else { return out };
+    let Ok((head, lines)) = parsed else {
+        out.absent = true;
+        return out;
+    };
     out.next_id = head.next_id;
     for l in lines {
         match l {
@@ -1034,8 +1042,12 @@ fn write_project(project: &Project, path: &Path, over: Over, library: Library) -
     let dir = dir_of(&header);
     let mut prev = read_previous(&header);
     let (own, keep_names) = (matches!(over, Over::Own(_)), !matches!(over, Over::Other));
+    let mut warnings = if own {
+        prev.set_apart(&project.left, &dir)
+    } else {
+        vec![]
+    };
     if own {
-        prev.set_apart(&project.left, &dir);
         prev.recall(project, &dir);
     }
     let fresh = Previous::default();
@@ -1068,10 +1080,11 @@ fn write_project(project: &Project, path: &Path, over: Over, library: Library) -
     // An old name can still be a file just written, on a disk that ignores case or how
     // Unicode spells a letter: compare the files themselves, not their names.
     let written: BTreeSet<PathBuf> = rendered.files.keys().filter_map(|k| dir.join(relative(k).ok()?).canonicalize().ok()).collect();
-    let (left, mut warnings) = match over {
+    let (left, more) = match over {
         Over::Own(trash) => removed::settle(project, &header, &prev, &written, trash),
         _ => Default::default(),
     };
+    warnings.extend(more);
     if own {
         let pictures: Vec<&String> = gone.iter().copied().filter(|p| p.starts_with("images/")).collect();
         let shown = removed::still_shown(&dir, &prev, &pictures);

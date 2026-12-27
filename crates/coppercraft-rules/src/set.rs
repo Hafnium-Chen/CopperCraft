@@ -202,6 +202,7 @@ impl RuleSet {
                 entries: Some(4),
                 angle: Some(90.0),
                 air_gap: Some(mil(10)),
+                ..Default::default()
             })),
         );
         let testpoint = || {
@@ -279,6 +280,7 @@ impl RuleSet {
                 vertical_gap: Some(mil(10)),
                 check_mode: Some("FullCheck".into()),
                 show_distances: Some(false),
+                ..Default::default()
             })),
         );
         add(

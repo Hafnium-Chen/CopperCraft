@@ -6,7 +6,8 @@
 //! frame's measures, then one line per title block object (`line`, `rect`, `text`, `logo`),
 //! sorted by id. Object coordinates are nanometres from the bottom right corner of the drawing
 //! border, so they are zero or negative in x and zero or positive in y.
-//! The optional header `block_bounds` reserves space without drawing an outline.
+//! The optional header `block_bounds` says where the title block is, in place of the lines and
+//! rectangles; it draws nothing.
 //! With the optional header `column` the title block is instead a band down the whole right edge of
 //! the paper, filled by `row` objects that stack and wrap ([`Column`], [`Row`]).
 //!
@@ -303,7 +304,10 @@ impl Template {
 
     /// The title block's extent, relative to the border's bottom right corner.
     pub fn block(&self) -> Rect {
-        let mut r = self.block_bounds.unwrap_or(Rect::EMPTY);
+        if let Some(bounds) = self.block_bounds {
+            return bounds;
+        }
+        let mut r = Rect::EMPTY;
         for o in &self.objects {
             match o {
                 Object::Line { a, b, .. } => {
