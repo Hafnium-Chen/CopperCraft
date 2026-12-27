@@ -559,6 +559,39 @@ fn silk_cuts_say_what_opened_the_mask_and_where() {
 }
 
 #[test]
+fn via_protection_gets_its_own_tool_and_attribute() {
+    let via = |x: f64, protection: Option<ViaProtection>| {
+        item(Kind::Via(Via { at: pt(mm(x), mm(5.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: ViaMask { protection, ..Default::default() } }))
+    };
+    let mut b = board();
+    b.items = vec![via(8.0, None), via(10.0, Some(ViaProtection::VII))].into_iter().map(Into::into).collect();
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    let drl = &f["demo-PTH.drl"];
+    assert!(drl.contains("T1C0.3\n") && drl.contains("; #@! TA.AperFunction,Plated,PTH,ViaDrill,VII\nT2C0.3\n; #@! TD.AperFunction\n"), "{drl}");
+    assert_eq!(drl.matches("AperFunction").count(), 2, "{drl}");
+    // The comment lines are skipped and both holes read back.
+    let back = crate::read::read_text("demo-PTH.drl", drl);
+    let mut holes: Vec<(Coord, Coord)> = back
+        .objs
+        .iter()
+        .filter_map(|o| match &o.geom {
+            crate::read::Geom::Disc { at, d } if *d == mm(0.3) => Some((at.x, at.y)),
+            _ => None,
+        })
+        .collect();
+    holes.sort();
+    assert_eq!(holes, [(mm(8.0), mm(5.0)), (mm(10.0), mm(5.0))]);
+    assert_eq!(back.skipped, 0);
+
+    b.items = vec![via(8.0, Some(ViaProtection::VIb)).into()];
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(f["demo-PTH.drl"].contains("ViaDrill,VI\n"), "the format has no VIa or VIb");
+
+    let f: HashMap<_, _> = render(&board(), &Options::default()).into_iter().collect();
+    assert!(f.iter().filter(|(n, _)| n.ends_with(".drl")).all(|(_, t)| !t.contains("AperFunction")));
+}
+
+#[test]
 fn silk_inside_a_hole_of_a_mask_opening_is_kept() {
     let mut b = board();
     let square = |r: f64| vec![pt(mm(10.0 - r), mm(10.0 - r)), pt(mm(10.0 + r), mm(10.0 - r)), pt(mm(10.0 + r), mm(10.0 + r)), pt(mm(10.0 - r), mm(10.0 + r))];
