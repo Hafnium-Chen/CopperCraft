@@ -589,6 +589,10 @@ impl Shell {
             return self.search_open();
         }
         self.note_recent(command);
+        // Another command ends Align's wait for its reference point; zooming and changing layer do not.
+        if command != "app.cancel" && !command.starts_with("view.") {
+            self.align_reference_cancel();
+        }
         self.opts.pick_list = None;
         self.messages.source = self.label_of(command).unwrap_or_else(|| keys::humanize(command));
         self.messages.doc = self.docs.get(self.active).map(|d| d.name.clone()).unwrap_or_default();

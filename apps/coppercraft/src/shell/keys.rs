@@ -573,6 +573,8 @@ impl Shell {
             "edit.align.align_right" => { self.engine_start("edit.align", align("right")); }
             "edit.align.align_top" => { self.engine_start("edit.align", align("top")); }
             "edit.align.align_bottom" => { self.engine_start("edit.align", align("bottom")); }
+            "edit.align.align_horizontal_centers" if self.kind() == DocKind::Pcb => self.align_reference_start(super::tools::Ref::AlignH),
+            "edit.align.align_vertical_centers" if self.kind() == DocKind::Pcb => self.align_reference_start(super::tools::Ref::AlignV),
             "edit.align.align_horizontal_centers" => { self.engine_start("edit.align", align("hcenter")); }
             "edit.align.align_vertical_centers" => { self.engine_start("edit.align", align("vcenter")); }
             "edit.align.distribute_horizontally" => { self.engine_start("edit.align", align("distribute_h")); }
