@@ -88,7 +88,7 @@ fn matches<'a>(tools: &'a [Entry], recent: &[String], query: &str) -> Vec<&'a En
 }
 
 /// `text` with the parts the typed words find in the accent colour.
-fn marked(text: &str, query: &str, font: FontId, ink: Color32) -> LayoutJob {
+fn marked(text: &str, query: &str, font: &FontId, ink: Color32) -> LayoutJob {
     let lower = text.to_ascii_lowercase();
     let mut hit = vec![false; text.len()];
     for w in query.to_lowercase().split_whitespace() {
@@ -145,12 +145,12 @@ fn row(ui: &mut Ui, e: &Entry, query: &str, chosen: bool) -> egui::Response {
     }
     // The menu the tool is in, only for what was searched for.
     if !query.is_empty() {
-        let galley = ui.painter().layout_job(marked(&e.path, query, FontId::proportional(t.font_small), t.form_dim));
+        let galley = ui.painter().layout_job(marked(&e.path, query, &FontId::proportional(t.font_small), t.form_dim));
         let at = Align2::RIGHT_CENTER.anchor_size(pos2(right, r.center().y), galley.size());
         right = at.left() - 8.0;
         ui.painter().galley(at.min, galley, t.form_dim);
     }
-    let galley = ui.painter().layout_job(marked(&e.title, query, font, t.form_ink));
+    let galley = ui.painter().layout_job(marked(&e.title, query, &font, t.form_ink));
     let room = Rect::from_min_max(pos2(r.left() + 28.0, r.top()), pos2(right, r.bottom()));
     ui.painter().with_clip_rect(room).galley(pos2(room.left(), r.center().y - galley.size().y / 2.0), galley, t.form_ink);
     resp

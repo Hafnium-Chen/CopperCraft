@@ -51,7 +51,7 @@ impl Previous {
         let warnings = self
             .kept
             .iter()
-            .filter(|e| !there(*e))
+            .filter(|e| !there(e))
             .map(|e| format!("{} is missing: put it back, or take its line out of the .ccprj file", dir.join(&e.rel).display()))
             .collect();
         // The first of two with one id, as `previous` has it.

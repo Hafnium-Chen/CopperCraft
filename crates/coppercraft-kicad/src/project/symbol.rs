@@ -98,7 +98,7 @@ fn power_look(symbol: &Symbol, hot: Point, net: &str) -> (f64, PowerStyle) {
 
 /// The shapes of a text box in a symbol: its box when it has a line or a fill, and its text in
 /// one shape for each wrapped line.
-fn text_box(n: &Node, text: String) -> Vec<(Shape, Style)> {
+fn text_box(n: &Node, text: &str) -> Vec<(Shape, Style)> {
     let s = style(n);
     let (at, size) = (p2(n, "at"), p2(n, "size"));
     let angle = n.find("at").map_or(0.0, |a| num(a, 2));
@@ -110,7 +110,7 @@ fn text_box(n: &Node, text: String) -> Vec<(Shape, Style)> {
     let raw = text_size(s.height);
     let height = if raw > 0 { raw } else { TEXT_H };
     let width = (hi.x - lo.x - left - right).max(0);
-    let lines = wrap_text(&text, height, width);
+    let lines = wrap_text(text, height, width);
     let stroke = n.find("stroke");
     let fill_on = filled(n);
     let stroke_width = stroke_of(n);
@@ -190,7 +190,7 @@ impl Sx<'_> {
                     }
                     Some("text_box") if u == 0 || u == unit => {
                         let text = self.resolve(c.arg(0).unwrap_or(""), who);
-                        for (shape, look) in text_box(c, text) {
+                        for (shape, look) in text_box(c, &text) {
                             out.styles.resize(out.shapes.len(), Style::default());
                             out.shapes.push(shape);
                             out.styles.push(look);

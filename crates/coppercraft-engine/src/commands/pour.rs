@@ -119,7 +119,7 @@ fn summaries(b: &pcb::Board, ids: &[Id]) -> Vec<Value> {
 }
 
 /// `out` with the `pours` just filled, and in `warnings` why any of them came out empty.
-fn with_warnings(mut out: Value, pours: Vec<Value>) -> Value {
+fn with_warnings(mut out: Value, pours: &[Value]) -> Value {
     let warnings: Vec<Value> = pours.iter().filter_map(|p| p.get("warning").cloned()).collect();
     if !warnings.is_empty() {
         out["warnings"] = json!(warnings);
@@ -275,7 +275,7 @@ cmd!(PCB_POUR_REPOUR, "pcb.pour.repour", "Repour", "Recompute the fill of pour `
             }
         };
         let pours = summaries(b, &ids);
-        Ok(with_warnings(json!({}), pours))
+        Ok(with_warnings(json!({}), &pours))
     });
 
 cmd!(PCB_POUR_SET, "pcb.pour.set", "Pour Properties", "Change pour `id`, or several with `ids` (all but `points`): its `name`, `net`, `layer`, outline `points`, `order` (lower pours first), `remove_islands` or `settings` (saved with the pour), and refill it. In the app the fill waits for a repour, and `stale_pours` names the pour. A new `order` never refills anything: `stale_pours` lists the pours it put out of date, for pcb.pour.repour.", edits: true,

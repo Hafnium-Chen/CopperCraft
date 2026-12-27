@@ -68,7 +68,7 @@ impl Cx<'_> {
             };
             let lines = coppercraft_model::sch::wrap_by(&text, (x1 - x0).max(1), |l| stroke_font::width(l, s.height));
             let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-            out = self.lines(&lines, &s, (pt(x, y).rotated(angle), angle), None, frame, layer, uuid);
+            out = self.lines(&lines, &s, (pt(x, y).rotated(angle), angle), None, (frame, layer), uuid);
         }
         if yes(n, "border") {
             let width = line_width(n);
@@ -165,37 +165,38 @@ impl Cx<'_> {
                 }
             }
         }
-        for b in 1..yb.len() - 1 {
-            if !(b == 1 && header) && !rows_sep {
+        for (b, &y) in yb.iter().enumerate().take(yb.len() - 1).skip(1) {
+            let heading = b == 1 && header;
+            if !heading && !rows_sep {
                 continue;
             }
-            let width = if b == 1 && header { border_width } else { sep_width };
+            let width = if heading { border_width } else { sep_width };
             let mut run: Option<usize> = None;
             for c in 0..xb.len() - 1 {
                 let covered = covers.iter().any(|v| v.r0 < b && b < v.r1 && v.c0 <= c && c < v.c1);
                 if !covered {
                     run.get_or_insert(c);
                 } else if let Some(start) = run.take() {
-                    out.push(track((xb[start], yb[b]), (xb[c], yb[b]), width));
+                    out.push(track((xb[start], y), (xb[c], y), width));
                 }
             }
             if let Some(start) = run {
-                out.push(track((xb[start], yb[b]), (xb[xb.len() - 1], yb[b]), width));
+                out.push(track((xb[start], y), (xb[xb.len() - 1], y), width));
             }
         }
         if cols_sep {
-            for b in 1..xb.len() - 1 {
+            for (b, &x) in xb.iter().enumerate().take(xb.len() - 1).skip(1) {
                 let mut run: Option<usize> = None;
                 for r in 0..yb.len() - 1 {
                     let covered = covers.iter().any(|v| v.c0 < b && b < v.c1 && v.r0 <= r && r < v.r1);
                     if !covered {
                         run.get_or_insert(r);
                     } else if let Some(start) = run.take() {
-                        out.push(track((xb[b], yb[start]), (xb[b], yb[r]), sep_width));
+                        out.push(track((x, yb[start]), (x, yb[r]), sep_width));
                     }
                 }
                 if let Some(start) = run {
-                    out.push(track((xb[b], yb[start]), (xb[b], yb[yb.len() - 1]), sep_width));
+                    out.push(track((x, yb[start]), (x, yb[yb.len() - 1]), sep_width));
                 }
             }
         }

@@ -1032,7 +1032,7 @@ impl Shell {
                     hint = (if first.is_none() { "Click one corner of the picture" } else { "Click the opposite corner" }).into();
                 }
                 Tool::BreakWire => {
-                    hint = break_wire::hint().into();
+                    hint = break_wire::hint();
                 }
                 Tool::SheetFrom { path, .. } => {
                     hint = format!("Click where the top left corner of the sheet symbol for {path} goes");

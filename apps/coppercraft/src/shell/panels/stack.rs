@@ -44,7 +44,7 @@ fn typed_len(t: String, mm: bool) -> String {
     if t.parse::<f64>().is_ok() { format!("{t}{}", if mm { "mm" } else { "mil" }) } else { t.to_string() }
 }
 
-fn typed_oz(t: String) -> String {
+fn typed_oz(t: &str) -> String {
     let t = t.trim();
     if t.parse::<f64>().is_ok() { format!("{t}oz") } else { t.to_string() }
 }
@@ -121,7 +121,7 @@ fn outer_field(ui: &mut Ui, rtl: bool, b: &pcb::Board, bi: usize, ops: &mut Ops)
     let outer = b.stack.layers.iter().find(|l| is_copper(l)).map_or(35_000, |l| l.thickness);
     let shown = oz_number(outer);
     if let Some(t) = length_field(ui, rtl, "Outer copper", ("stack", bi, "outer"), 74.0, &shown, "oz") {
-        ops.push(("pcb.stackup", json!({"board": bi, "copper": typed_oz(t)})));
+        ops.push(("pcb.stackup", json!({"board": bi, "copper": typed_oz(&t)})));
     }
 }
 
@@ -129,7 +129,7 @@ fn inner_field(ui: &mut Ui, rtl: bool, b: &pcb::Board, bi: usize, ops: &mut Ops)
     let inner = b.stack.layers.iter().filter(|l| is_copper(l)).nth(1).map_or(35_000, |l| l.thickness);
     let shown = oz_number(inner);
     if let Some(t) = length_field(ui, rtl, "Inner", ("stack", bi, "inner"), 74.0, &shown, "oz") {
-        ops.push(("pcb.stackup", json!({"board": bi, "inner_copper": typed_oz(t)})));
+        ops.push(("pcb.stackup", json!({"board": bi, "inner_copper": typed_oz(&t)})));
     }
 }
 
@@ -237,7 +237,7 @@ fn stack_row(ui: &mut Ui, b: &pcb::Board, bi: usize, i: usize, num: &str, color:
     let shown = if copper { oz_number(l.thickness) } else { len_number(l.thickness, mm) };
     let unit = if copper { "oz" } else if mm { "mm" } else { "mil" };
     if let Some(text) = prop_rows::field(ui, ("stack", bi, i, "thickness"), 84.0, Shown { value: &shown, hint: "", unit }) {
-        ops.push(set("thickness", (if copper { typed_oz(text) } else { typed_len(text, mm) }).into()));
+        ops.push(set("thickness", (if copper { typed_oz(&text) } else { typed_len(text, mm) }).into()));
     }
     if l.kind == StackKind::Dielectric {
         let shown = l.dielectric_constant.map(|d| format!("{d:.2}")).unwrap_or_default();

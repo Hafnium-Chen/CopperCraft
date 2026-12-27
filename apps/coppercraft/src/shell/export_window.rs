@@ -156,7 +156,7 @@ fn folder_ending(name: &str, ending: &str) -> Option<String> {
 }
 
 fn bottom(name: &str) -> &str {
-    name.rsplit(|c| c == '/' || c == '\\').next().unwrap_or(name)
+    name.rsplit(['/', '\\']).next().unwrap_or(name)
 }
 
 fn stem(name: &str) -> &str {

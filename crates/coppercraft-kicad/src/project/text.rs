@@ -167,12 +167,12 @@ impl Cx<'_> {
         // On the board, where the text's own directions are plain.
         let anchor = frame.place.apply(frame.local(point));
         let shown = special.map(|s| self.part_vars.get(if s == ".Comment" { "VALUE" } else { "REFERENCE" }).cloned().unwrap_or_default());
-        self.lines(&text.split('\n').collect::<Vec<_>>(), &s, (anchor, angle), shown.as_deref(), frame, layer, uuid)
+        self.lines(&text.split('\n').collect::<Vec<_>>(), &s, (anchor, angle), shown.as_deref(), (frame, layer), uuid)
     }
 
     /// Lines of text set as `s` says about a point on the board, at an angle there. `shown` is what
     /// a field says, for its width.
-    pub(super) fn lines(&mut self, lines: &[&str], s: &Style, (anchor, angle): (Point, f64), shown: Option<&str>, frame: &Frame, layer: Layer, uuid: &str) -> Vec<Item> {
+    pub(super) fn lines(&mut self, lines: &[&str], s: &Style, (anchor, angle): (Point, f64), shown: Option<&str>, (frame, layer): (&Frame, Layer), uuid: &str) -> Vec<Item> {
         let pitch = (s.height as f64 * LINE_PITCH).round() as i64;
         let below = pitch * (lines.len() as i64 - 1);
         let Point { x: indent, y: raised } = inset(s.height, s.stroke, s.up);

@@ -493,7 +493,7 @@ impl Shell {
                     ("Shelve", "pcb.tools.polygon_pours.shelve_selected", "Put the selected pours on the shelf until you unshelve them"),
                     ("Polygon Manager...", "pcb.tools.polygon_pours.polygon_manager", "Tools > Polygon Pours > Polygon Manager: every pour in its order"),
                 ];
-                let shortcuts: Vec<Option<String>> = entries.iter().map(|(_, command, _)| self.keys.shortcut(*command, coppercraft_keymap::Context::Pcb)).collect();
+                let shortcuts: Vec<Option<String>> = entries.iter().map(|(_, command, _)| self.keys.shortcut(command, coppercraft_keymap::Context::Pcb)).collect();
                 resp.context_menu(|ui| {
                     for (i, ((label, command, tip), shortcut)) in entries.iter().zip(&shortcuts).enumerate() {
                         if matches!(i, 2 | 3) {

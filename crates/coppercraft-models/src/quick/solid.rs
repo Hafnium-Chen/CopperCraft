@@ -93,7 +93,7 @@ impl Shape<'_, '_> {
         })
     }
 
-    fn weighted(&self, ids: &[u32], weights: Option<Vec<f64>>) -> Option<Vec<[f64; 4]>> {
+    fn weighted(&self, ids: &[u32], weights: Option<&[f64]>) -> Option<Vec<[f64; 4]>> {
         if weights.as_ref().is_some_and(|w| w.len() != ids.len() || w.iter().any(|w| *w <= 0.0)) {
             return None;
         }
@@ -115,7 +115,7 @@ impl Shape<'_, '_> {
             Some(w) => Some(w.first()?.nums()?),
             None => None,
         };
-        Some(Curve::Spline(Spline { knots, points: self.weighted(&ids, weights)? }))
+        Some(Curve::Spline(Spline { knots, points: self.weighted(&ids, weights.as_deref())? }))
     }
 
     fn net(&self, e: &Entity) -> Option<Surface> {
@@ -137,7 +137,7 @@ impl Shape<'_, '_> {
             Some(w) => Some(w.first()?.list()?.iter().map(Arg::nums).collect::<Option<Vec<_>>>()?.concat()),
             None => None,
         };
-        Some(Surface::Spline(Net::new(knots, self.weighted(&rows.concat(), weights)?)))
+        Some(Surface::Spline(Net::new(knots, self.weighted(&rows.concat(), weights.as_deref())?)))
     }
 
     fn surface(&self, id: u32) -> Option<Surface> {

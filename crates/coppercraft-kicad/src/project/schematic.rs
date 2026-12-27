@@ -643,8 +643,8 @@ fn unit_off(p: &Placed, unit: &Unit, u: &Use, name: &str) -> bool {
     off
 }
 
-/// What KiCad does not fit, and its own variants.
-fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Value, out: &mut Imported) {
+/// The names of the variants, from the project, its parts and its sheet symbols.
+fn variant_names(tree: &Tree, placed: &[Vec<Placed>], settings: &Value) -> BTreeSet<String> {
     let mut names: BTreeSet<String> = BTreeSet::new();
     for v in settings["schematic"]["variants"].as_array().into_iter().flatten() {
         if let Some(name) = v["name"].as_str().or(v.as_str()).filter(|n| !n.is_empty()) {
@@ -661,7 +661,37 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
             names.extend(nodes.iter().filter_map(|v| child_text(v, "name").filter(|n| !n.is_empty()).map(String::from)));
         }
     }
-    let mut changes: BTreeMap<String, Changes> = names.into_iter().map(|name| (name, Changes::default())).collect();
+    names
+}
+
+/// Note what variants change on sheet symbols that they cannot here.
+fn sheet_changes(tree: &Tree, notes: &mut Notes, seen: &mut BTreeSet<(String, String)>) {
+    for u in &tree.uses {
+        let who = u.names.last().map_or("", String::as_str);
+        for (_, nodes) in &u.levels {
+            for v in nodes {
+                if child_text(v, "name").is_none_or(|n| n.is_empty()) {
+                    continue;
+                }
+                for f in v.find_all("field") {
+                    let field = child_text(f, "name").unwrap_or("");
+                    if !field.is_empty() {
+                        told(notes, seen, &format!("a variant changes the {field} of a sheet, which it cannot here"), who);
+                    }
+                }
+                for (word, text) in CANNOT {
+                    if v.find(word).is_some() {
+                        told(notes, seen, &text.replace("a part", "a sheet"), who);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What KiCad does not fit, and its own variants.
+fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Value, out: &mut Imported) {
+    let mut changes: BTreeMap<String, Changes> = variant_names(tree, placed, settings).into_iter().map(|name| (name, Changes::default())).collect();
     let fields: HashMap<(usize, Id), Vars> = out.project.sheets.iter().enumerate().flat_map(|(file, sheet)| {
         sheet.items.iter().filter_map(move |item| {
             let Kind::Component(c) = &item.kind else { return None };
@@ -720,27 +750,7 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
             }
         }
     }
-    for u in &tree.uses {
-        let who = u.names.last().map_or("", String::as_str);
-        for (_, nodes) in &u.levels {
-            for v in nodes {
-                if child_text(v, "name").is_none_or(|n| n.is_empty()) {
-                    continue;
-                }
-                for f in v.find_all("field") {
-                    let field = child_text(f, "name").unwrap_or("");
-                    if !field.is_empty() {
-                        told(&mut notes, &mut seen, &format!("a variant changes the {field} of a sheet, which it cannot here"), who);
-                    }
-                }
-                for (word, text) in CANNOT {
-                    if v.find(word).is_some() {
-                        told(&mut notes, &mut seen, &text.replace("a part", "a sheet"), who);
-                    }
-                }
-            }
-        }
-    }
+    sheet_changes(tree, &mut notes, &mut seen);
     let repeated: BTreeSet<String> = occurrences.iter().filter(|(_, n)| **n > 1).map(|((d, _), _)| d.clone()).collect();
     for d in repeated {
         told(&mut notes, &mut seen, "parts have the same designator; give each its own (Tools > Annotation)", &d);

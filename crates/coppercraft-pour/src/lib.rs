@@ -787,7 +787,9 @@ fn fill_of(book: &Book, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Ve
     let same = |c: &Cu| net.is_some() && c.net == net;
     let clear = |c: &Cu| gaps.to(c) as f64;
     let islands = s.remove_islands && p.remove_islands && net.is_some();
-    let (mut own, mut cuts, mut reliefs): (Vec<Contour>, Vec<(&Cu, f64)>, Vec<(&Cu, Connect)>) = (vec![], vec![], vec![]);
+    let mut own: Vec<Contour> = vec![];
+    let mut cuts: Vec<(&Cu, f64)> = vec![];
+    let mut reliefs: Vec<(&Cu, Connect)> = vec![];
     for c in cu.iter().filter(|c| c.layer == layer && !c.drilled && c.item.is_none_or(|i| !later(i)) && near.holds(&c.geo)) {
         let connect = if same(c) { connection_for(book, c, s, &p.settings) } else { Connect::Direct };
         match c.role {
