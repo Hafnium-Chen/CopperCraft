@@ -1254,7 +1254,8 @@ mod tests {
         let rect = rig.own[0].rect.expect("the window");
         let own = rig.shell.window_of(rig.board);
         let mut bar = None;
-        let input = egui::RawInput { viewport_id: own, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, rect.size())), ..Default::default() };
+        let mut input = egui::RawInput { viewport_id: own, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, rect.size())), ..Default::default() };
+        input.viewports.insert(own, egui::ViewportInfo::default());
         let mut out = rig.ctx.run_ui(input, |ui| bar = ui.ctx().memory(|m| m.area_rect(Id::unique(("active_bar", "pcb")))));
         out.textures_delta.clear();
         let bar = bar.expect("the tool bar");
