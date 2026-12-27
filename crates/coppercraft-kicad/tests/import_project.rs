@@ -203,7 +203,7 @@ fn the_corpus_plots_as_kicad_plots_it() {
         eprintln!("SKIPPED: needs kicad-cli and COPPERCRAFT_KICAD_CORPUS");
         return;
     };
-    let (mut compared, mut upgraded, mut failed) = (0, 0, vec![]);
+    let (mut compared, mut upgraded, mut skipped, mut failed) = (0, 0, 0, vec![]);
     for b in &boards {
         let dir = temp_dir("corpus");
         let copy = dir.join(b.file_name().unwrap());
@@ -213,7 +213,14 @@ fn the_corpus_plots_as_kicad_plots_it() {
         }
         let b = &copy;
         let mut start = std::time::Instant::now();
-        let r = import_project(b).unwrap_or_else(|e| {
+        let read = import_project(b);
+        // A file of a few bytes for a board that is not drawn yet.
+        if read.as_ref().is_err_and(|e| e.contains("has no copper layers")) {
+            skipped += 1;
+            std::fs::remove_dir_all(&dir).ok();
+            continue;
+        }
+        let r = read.unwrap_or_else(|e| {
             assert!(e.contains("KiCad 7 or older"), "{e}");
             upgraded += 1;
             let o = run(&cli, &["pcb", "upgrade", b.to_str().unwrap()]);
@@ -244,7 +251,7 @@ fn the_corpus_plots_as_kicad_plots_it() {
         }
         if std::env::var_os("COPPERCRAFT_KEEP").is_some() { println!("kept {}", dir.display()) } else { std::fs::remove_dir_all(&dir).ok(); }
     }
-    println!("boards compared {compared}, {upgraded} of them brought up to date by KiCad first");
+    println!("boards compared {compared}, {upgraded} of them brought up to date by KiCad first; {skipped} without copper layers skipped");
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
