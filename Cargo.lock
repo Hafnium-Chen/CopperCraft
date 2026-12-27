@@ -1077,6 +1077,7 @@ dependencies = [
  "cad-values",
  "coppercraft-3d",
  "coppercraft-model",
+ "earcutr",
  "sha2 0.10.9",
  "solidcraft-kernel",
 ]
