@@ -136,6 +136,7 @@ This is alpha software. Check the fab files before you order a board.
 
 ## Help build it
 
+- **Design a board.** Pick a [starter project](../../issues?q=is%3Aopen+label%3Astarter-project), and report every bug you meet. No code needed.
 - **Try a finished board** when the alpha opens, and tell us what broke.
 - **Tell us what you need** in an [issue](../../issues/new/choose).
 - **Write some Rust.** Pick a [`help-wanted`](../../issues?q=is%3Aopen+label%3Ahelp-wanted) issue and claim it.

@@ -20,6 +20,10 @@ Use the [issue forms](../../issues/new/choose).
 - **Do not post private designs.** Issues here are public. Describe the problem, or make a small file that shows it.
 - **Security problems** go in a private report: see [SECURITY.md](SECURITY.md).
 
+## Design a board, no code needed
+
+Pick an issue tagged `starter-project`, design your own version of that board in CopperCraft, and report every bug and annoyance you meet. More than one person can take the same board, so you do not have to claim it. The best ones go on the app's Home page with your name on them.
+
 ## What the tags mean
 
 Every open issue has one status tag:

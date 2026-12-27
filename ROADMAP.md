@@ -8,7 +8,7 @@ What each release is about, in order. There are no dates: a release goes out whe
 | **0.2.3** | Save back into KiCad files, changing only what you edited, and export any project to KiCad. | [Milestone](https://github.com/Impedance-Works/CopperCraft/milestones) `0.2.3 KiCad export` |
 | **0.2.x** | Small releases with fixes and the gaps people hit first. | `0.2.x` |
 | **0.3** | Better routing by hand, live differential pairs, speed on big boards, signal and safety checks, exact new Altium files, and CopperCraft's own look. | `0.3` |
-| **0.4** | More parts, help from AI agents, and review comments on schematics and boards. | `0.4` |
+| **0.4** | More parts, help from AI agents, review comments on schematics and boards, and Gerbil, a last check of your Gerbers and stencil. | `0.4` |
 | **Later** | Good ideas without a release: simulation, designs with several boards. | `Later` |
 
 The bigger goals are [epics](https://github.com/Impedance-Works/CopperCraft/issues?q=is%3Aopen+label%3Aepic): each lists the smaller issues that make it up.
