@@ -280,3 +280,68 @@ fn pours_without_a_net_take_copper_from_each_other() {
         assert!(old.iter().all(|id| has(&s, *id)));
     }
 }
+
+/// An old way that goes under by vias at (9, 10) and (21, 10); the first is just outside a pour of its net
+/// that keeps clear of vias.
+fn by_way_of_vias(s: &mut Session) -> [u64; 2] {
+    s.project.boards[0].outline.clear();
+    let ids = [track(s, 0, &[p(5.0, 10.0), p(9.0, 10.0)])[0], track(s, 0, &[p(21.0, 10.0), p(25.0, 10.0)])[0]];
+    for (from, to) in [("9mm", "21mm"), ("21mm", "9mm")] {
+        s.run("pcb.place.via", json!({"board": 0, "at": [from, "10mm"], "net": "N", "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        if from == "9mm" {
+            s.run("pcb.place.line", json!({"board": 0, "layer": "bottom", "points": [[from, "10mm"], [to, "10mm"]], "width": "0.25mm", "net": "N"})).unwrap();
+        }
+    }
+    ids
+}
+
+/// A pour on the top layer with the settings `set`, at `order`.
+fn pour_with(s: &mut Session, net: Option<u32>, order: u32, [a, z]: [[f64; 2]; 2], set: coppercraft_model::pcb::PourSettings) {
+    let id = s.project.new_id();
+    let net = net.map(coppercraft_model::pcb::NetId);
+    let pour = coppercraft_model::pcb::Pour { name: format!("P{order}"), layer: coppercraft_model::pcb::Layer::Copper(0), outline: corners(a, z).map(|c| p(c[0], c[1])).to_vec(), net, order, remove_islands: true, settings: set, fill: Default::default(), poured: 0 };
+    s.project.boards[0].items.push(coppercraft_model::pcb::Item { id, origin: None, net, kind: Kind::Pour(pour) }.into());
+}
+
+/// Routes round the vias and checks that net `net` stays in as many pieces, with the old way kept.
+fn vias_stay(s: &mut Session, net: u32, old: [u64; 2]) {
+    s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+    let was = pieces_of(s, net);
+    let r = way(s, &["5mm", "20mm", "25mm", "20mm", "25mm", "10mm"]);
+    assert_eq!(pieces_of(s, net), was, "refill {}: {r}", s.refill_pours);
+    assert_eq!((&r["replaced"], &r["kept_nets"]), (&json!([]), &json!(["N"])), "refill {}: {r}", s.refill_pours);
+    assert!(old.iter().all(|id| has(s, *id)));
+}
+
+/// The net's pour keeps clear of the old via, and net G runs through that gap.
+#[test]
+fn a_via_its_own_pour_keeps_clear_of_stays() {
+    use coppercraft_model::pcb::{PourConnect, PourSettings};
+    for refill in [true, false] {
+        let mut s = two_nets(&[[5.0, 10.0], [25.0, 10.0], [13.5, 10.0]], &[[10.0, 12.0], [10.0, 8.0]]);
+        let old = by_way_of_vias(&mut s);
+        let direct = PourSettings { pads: Some(PourConnect::Direct), ..Default::default() };
+        pour_with(&mut s, Some(0), 0, [[9.05, 6.0], [15.0, 14.0]], PourSettings { vias: Some(PourConnect::None), clearance: Some(1_000_000), ..direct });
+        pour_with(&mut s, Some(1), 1, [[9.05, 7.0], [12.0, 14.5]], direct);
+        s.refill_pours = refill;
+        vias_stay(&mut s, 1, old);
+    }
+}
+
+/// The gap round the via holds a pour without a net together. In two, both halves are too small to
+/// stay; one more without a net then fills the room of the upper one, and cuts another pour of the net.
+#[test]
+fn a_via_that_holds_a_later_pour_of_its_net_together_stays() {
+    use coppercraft_model::pcb::{PourConnect, PourSettings};
+    for refill in [true, false] {
+        let mut s = two_nets(&[[5.0, 10.0], [25.0, 10.0], [11.5, 10.0], [14.2, 11.7], [14.2, 15.5]], &[]);
+        let old = by_way_of_vias(&mut s);
+        let direct = PourSettings { pads: Some(PourConnect::Direct), ..Default::default() };
+        pour_with(&mut s, Some(0), 0, [[9.05, 9.0], [12.0, 11.0]], PourSettings { vias: Some(PourConnect::None), clearance: Some(1_000_000), ..direct });
+        pour_with(&mut s, None, 1, [[9.05, 5.0], [10.2, 15.0]], PourSettings { min_island: Some(6_000_000_000_000), ..direct });
+        pour_with(&mut s, None, 2, [[6.0, 12.4], [16.5, 14.0]], PourSettings { min_island: Some(12_000_000_000_000), ..direct });
+        pour_with(&mut s, Some(0), 3, [[13.0, 11.4], [15.5, 16.0]], direct);
+        s.refill_pours = refill;
+        vias_stay(&mut s, 0, old);
+    }
+}

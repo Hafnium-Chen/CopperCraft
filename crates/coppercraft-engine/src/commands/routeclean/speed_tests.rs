@@ -255,7 +255,7 @@ fn nets_with_out_of_date_pours_stay_connected() {
     }
 }
 
-/// A plain track between two pads and a new way well round it, with pours of the net, of two others
+/// A plain track between two pads, on some boards by way of two vias, and a new way well round it, with pours of the net, of two others
 /// and of none over it in any order. Once all is filled again, no net is in more pieces than with
 /// the old track still there.
 #[test]
@@ -270,7 +270,7 @@ fn no_net_loses_copper_that_the_old_way_kept_free() {
         [0, 1, 2].map(|n| world.pad_pieces(pcb::NetId(n), &HashSet::new()))
     };
     let (mut replaced, mut kept, mut needed, mut worse) = (0, 0, 0, vec![]);
-    for seed in 1..=500 {
+    for seed in 1..=600 {
         let (b, old, new) = crossed(&plain, seed);
         s.project.boards[0] = b.clone().into();
         let done = auto::replaced(&mut s, 0, &new).unwrap();
@@ -304,13 +304,35 @@ fn crossed(plain: &pcb::Board, seed: u64) -> (pcb::Board, Vec<Id>, Vec<Id>) {
     let line = |id: u64, a: Point, b: Point| item(id, NET, Kind::Track { layer: top, a, b, width: 250_000 }).into();
     let pad = |id: u64, net: pcb::NetId, at: Point| item(id, net, Kind::Pad(pcb::Pad { size: pt(400_000, 400_000), layer: top, net: Some(net), ..Dice(1).pad(at) })).into();
     let (a, z, bend) = (at(0, 12), at(40, 12), at(8 + r.below(24), 6 + r.below(13)));
-    b.items.extend([pad(1, NET, a), pad(2, NET, z), line(10, a, bend), line(11, bend, z)]);
+    b.items.extend([pad(1, NET, a), pad(2, NET, z)]);
+    let mut old = vec![Id(10), Id(11)];
+    if r.one_in(2) {
+        // Just beside the grid the pours' edges are on, so often just outside one of the net.
+        let off = pt(50_000, 0);
+        let (p, q) = (bend - off, at(8 + r.below(24), 6 + r.below(13)) + off);
+        let via = |id: u64, at: Point| item(id, NET, Kind::Via(pcb::Via { at, diameter: 600_000, hole: 300_000, from: top, to: Layer::Copper(3), mask: Default::default() })).into();
+        let under = item(12, NET, Kind::Track { layer: Layer::Copper(3), a: p, b: q, width: 250_000 }).into();
+        b.items.extend([line(10, a, p), line(11, q, z), under, via(13, p), via(14, q)]);
+        old.extend([Id(12), Id(13), Id(14)]);
+        if r.one_in(2) {
+            // One of the net that keeps clear of the via, and one of another net through that gap.
+            let settings = pcb::PourSettings { pads: Some(pcb::PourConnect::Direct), vias: Some(pcb::PourConnect::None), clearance: Some(1_000_000), ..Default::default() };
+            for (id, net, settings) in [(90, NET, settings), (91, pcb::NetId(1), pcb::PourSettings { pads: settings.pads, ..Default::default() })] {
+                let (a, z) = (bend - pt(0, 2 + r.below(4) as Coord) * 500_000, bend + pt(6 + r.below(6) as Coord, 5 + r.below(5) as Coord) * 500_000);
+                b.items.push(item(id, net, Kind::Pour(pcb::Pour { name: format!("P{id}"), layer: top, outline: vec![a, pt(z.x, a.y), z, pt(a.x, z.y)], net: Some(net), order: id as u32 - 90, remove_islands: true, settings, fill: Shared::default(), poured: 0 })).into());
+            }
+            let by = |x: Coord, y: Coord| bend + pt(x, y) * 500_000;
+            b.items.extend([pad(92, NET, by(8, 0)), pad(93, pcb::NetId(1), by(2, 4)), pad(94, pcb::NetId(1), by(2, -4))]);
+        }
+    } else {
+        b.items.extend([line(10, a, bend), line(11, bend, z)]);
+    }
     for k in 0..2 + r.below(4) {
         let net = [Some(1), Some(1), Some(2), Some(2), Some(0), None][r.below(6) as usize].map(pcb::NetId);
         let (x, y) = (3 + r.below(22), 1 + r.below(12));
         let (w, h) = (4 + r.below(34 - x), 3 + r.below(23 - y));
         let outline = vec![at(x, y), at(x + w, y), at(x + w, y + h), at(x, y + h)];
-        let settings = pcb::PourSettings { pads: r.one_in(2).then_some(pcb::PourConnect::Direct), ..Default::default() };
+        let settings = pcb::PourSettings { pads: r.one_in(2).then_some(pcb::PourConnect::Direct), vias: r.one_in(2).then_some(pcb::PourConnect::None), clearance: r.one_in(3).then_some(1_000_000), ..Default::default() };
         let pour = pcb::Pour { name: format!("P{k}"), layer: top, outline, net, order: r.below(4) as u32, remove_islands: !r.one_in(4), settings, fill: Shared::default(), poured: 0 };
         b.items.push(pcb::Item { net, ..item(100 + k, NET, Kind::Pour(pour)) }.into());
         for n in 0..1 + r.below(3) {
@@ -323,7 +345,7 @@ fn crossed(plain: &pcb::Board, seed: u64) -> (pcb::Board, Vec<Id>, Vec<Id>) {
     // Round the outside, above or below, or straight through at some other height.
     let y = [0, 26, 2 + r.below(22)][r.below(3) as usize];
     b.items.extend([line(1000, a, at(0, y)), line(1001, at(0, y), at(40, y)), line(1002, at(40, y), z)]);
-    (b, vec![Id(10), Id(11)], vec![Id(1000), Id(1001), Id(1002)])
+    (b, old, vec![Id(1000), Id(1001), Id(1002)])
 }
 
 /// Two pours of the net on `b`, for `nets_with_out_of_date_pours_stay_connected`. The new route

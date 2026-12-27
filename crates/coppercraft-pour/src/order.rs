@@ -241,15 +241,17 @@ pub fn rivals(board: &Board, net: NetId, gone: &[Shared<Item>], new: &[Shared<It
     let own = |a: &Area| a.net == Some(net);
     let (s, book) = (Settings::from_board(board), Book::of(board));
     let tol = s.tolerance.max(100);
-    let copper = |items: &[Shared<Item>]| flat::flatten(&Board { items: items.to_vec(), components: vec![], ..board.clone() }, tol);
-    let (gone, new) = (copper(gone), copper(new));
+    let alone = |items: &[Shared<Item>]| Board { items: items.to_vec(), components: vec![], ..board.clone() };
+    let (gone, new) = (alone(gone), alone(new));
+    let (gone_book, new_book) = (Book::of(&gone), Book::of(&new));
+    let (gone, new) = (flat::flatten(&gone, tol), flat::flatten(&new, tol));
     let on: BTreeSet<usize> = all.iter().filter(|(_, a)| own(a)).map(|(_, a)| a.layer).chain(gone.iter().map(|c| c.layer)).collect();
     all.retain(|(_, a)| on.contains(&a.layer));
     if all.iter().all(|(_, a)| own(a)) {
         return vec![];
     }
     let gap = all.iter().map(|(_, a)| book.gaps(a.item, &s).reach()).fold(s.clearance, Coord::max) + 2 * tol + 1000;
-    let near = |cu: &[Cu], a: &Area| cu.iter().filter(|c| c.layer == a.layer).any(|c| {
+    let near = |cu: &[Cu], a: &Area, counts: &dyn Fn(&Cu) -> bool| cu.iter().filter(|c| c.layer == a.layer && counts(c)).any(|c| {
         let mut around = vec![];
         c.geo.grown_near(gap as f64, tol as f64, &a.bounds, &mut around);
         geo::union(&around).iter().any(|g| geo::overlaps(g, &a.shape))
@@ -274,18 +276,22 @@ pub fn rivals(board: &Board, net: NetId, gone: &[Shared<Item>], new: &[Shared<It
         }
         group.sort_unstable_by_key(|((rank, _), _)| *rank);
         let last = group.iter().rposition(|((_, a), _)| own(a)).unwrap_or(0);
-        // A pour of the net may lose an island without a track of it, and get one with it.
-        let by = |cu: &[Cu]| group.iter().map(|((_, a), _)| (!own(a) || a.pour.remove_islands) && near(cu, a)).collect::<Vec<_>>();
-        let (freed, cut) = (by(&gone), by(&new));
         let group: Vec<(Area, Shapes)> = group.into_iter().map(|((_, a), wide)| (a, wide)).collect();
-        let others_lose = freed.contains(&true) && {
-            let start = group.iter().zip(&freed).map(|((a, _), f)| Change { more: *f && !own(a), less: *f && own(a) }).collect();
-            spread(&group, gap, start).iter().zip(&group).any(|(less, (a, _))| *less && a.net.is_some() && !own(a))
-        };
-        let shift = (freed.contains(&true) || cut.contains(&true)) && {
-            let start = group.iter().zip(freed.iter().zip(&cut)).map(|((a, _), (f, n))| if own(a) { Change { more: *n, less: *f } } else { Change { more: *f, less: *n } }).collect();
-            spread(&group, gap, start).iter().zip(&group).any(|(less, (a, _))| *less && own(a))
-        };
+        // What each pour can gain where copper of `cu` goes, and lose. One of another net fills its room.
+        // One of the net may lose an island, and fills the gap it kept round a via it does not join
+        // or joins by spokes. It joins all tracks and arcs of its net directly, so has no gap there.
+        let went = |book: &Book, cu: &[Cu]| group.iter().map(|(a, _)| if own(a) {
+            let set = &a.pour.settings;
+            let apart = |c: &Cu| c.role == Role::Via && connection_for(book, c, &s.with_pour(set), set) != Connect::Direct;
+            Change { more: near(cu, a, &apart), less: a.pour.remove_islands && near(cu, a, &|_| true) }
+        } else {
+            Change { more: near(cu, a, &|_| true), less: false }
+        }).collect::<Vec<_>>();
+        let (freed, cut) = (went(&gone_book, &gone), went(&new_book, &new));
+        let others_lose = spread(&group, gap, freed.clone()).iter().zip(&group).any(|(less, (a, _))| *less && a.net.is_some() && !own(a));
+        // New copper does the opposite.
+        let both = freed.iter().zip(&cut).map(|(f, n)| Change { more: f.more || n.less, less: f.less || n.more }).collect();
+        let shift = spread(&group, gap, both).iter().zip(&group).any(|(less, (a, _))| *less && own(a));
         let ids = |v: &[(Area, Shapes)], mine: bool| v.iter().filter(|(a, _)| own(a) == mine).map(|(a, _)| a.id).collect();
         out.push(Rivals { own: ids(&group, true), others: ids(&group[..last], false), shift, others_lose });
     }
