@@ -602,7 +602,7 @@ fn resolve_vars(fields: &Vars, vars: &Vars, text: &str, notes: &mut Notes, who: 
 }
 
 /// What a variant changes that our overrides cannot hold.
-const CANNOT: [(&str, &str); 4] = [
+pub(super) const CANNOT: [(&str, &str); 4] = [
     ("in_bom", "a variant changes whether a part is in the bill of materials, which it cannot here"),
     ("on_board", "a variant changes whether a part is on the board, which it cannot here"),
     ("in_pos_files", "a variant changes whether a part is in the position files, which it cannot here"),
@@ -739,6 +739,10 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
         }
     }
     let refs = |list: &BTreeSet<String>| list.iter().cloned().map(PartRef::Legacy).collect::<Vec<_>>();
+    let known: BTreeSet<&str> = occurrences.keys().map(|(d, _)| d.as_str()).collect();
+    let board_only: BTreeSet<String> = out.project.variants.iter().find(|v| v.name == VARIANT)
+        .map(|v| v.not_fitted.iter().map(|r| r.was().to_string()).filter(|d| !known.contains(d.as_str())).collect())
+        .unwrap_or_default();
     if !off.is_empty() {
         match out.project.variants.iter_mut().find(|v| v.name == VARIANT) {
             Some(v) => {
@@ -752,7 +756,7 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
         }
     }
     for (name, Changes { off: fit, values }) in changes {
-        let gone: BTreeSet<String> = fit.into_iter().filter(|(d, off)| *off && !d.is_empty()).map(|(d, _)| d).collect();
+        let mut gone: BTreeSet<String> = fit.into_iter().filter(|(d, off)| *off && !d.is_empty()).map(|(d, _)| d).collect();
         let overrides: Vec<(PartRef, Param)> = values.into_iter().map(|((d, _), p)| (PartRef::Legacy(d), p)).collect();
         match out.project.variants.iter_mut().find(|v| v.name == name) {
             Some(v) => {
@@ -761,6 +765,7 @@ fn variants(tree: &Tree, placed: &[Vec<Placed>], texts: &[Texts], settings: &Val
                 v.overrides.extend(overrides);
             }
             None => {
+                gone.extend(board_only.iter().cloned());
                 let active = name == VARIANT;
                 out.project.variants.push(StoredVariant { name, not_fitted: refs(&gone), overrides, active });
             }

@@ -306,6 +306,14 @@ mod tests {
         dir
     }
 
+    fn footprint(d: &str, attrs: &str, variants: &str) -> String {
+        format!("(footprint \"L:R\" (layer \"F.Cu\") (uuid \"f{d}\") (at 10 10) (property \"Reference\" \"{d}\" (at 0 0) (layer \"F.SilkS\") (uuid \"r{d}\")) (attr {attrs}) {variants} (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (uuid \"p{d}\")))")
+    }
+
+    fn board_of(footprints: &str) -> String {
+        format!("(kicad_pcb (version 20260206) (generator \"pcbnew\") (general (thickness 1.6)) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal) (25 \"Edge.Cuts\" user)) (gr_rect (start 0 0) (end 30 20) (stroke (width 0.1) (type solid)) (fill no) (layer \"Edge.Cuts\") (uuid \"e\")) {footprints})")
+    }
+
     #[test]
     fn kicad_variants_dnp_and_bom_follow_the_schematic() {
         let root = "00000000-0000-4000-8000-000000000001";
@@ -419,6 +427,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let warnings: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
         assert!(warnings.iter().any(|w| w.contains("parts marked Do not populate share a designator with another part") && w.contains("R50")), "{warnings:?}");
+    }
+
+    #[test]
+    fn footprint_variants_leave_out_parts() {
+        let board = board_of(&[
+            footprint("H1", "smd", ""),
+            footprint("H2", "smd", &var("V", Some(true), &[])),
+            footprint("R6", "smd dnp", ""),
+            footprint("R7", "smd dnp", "(variant (name \"V\") (dnp no) (in_bom no))"),
+        ].concat());
+        let dir = scratch("footprint-v", &[("Demo.kicad_pcb", &board), ("Demo.kicad_pro", "{}")]);
+        let mut s = crate::session();
+        let r = s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pcb")})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let v = s.project.variants.iter().find(|v| v.name == "V").unwrap();
+        let off: Vec<&str> = v.not_fitted.iter().map(|r| r.was()).collect();
+        assert_eq!(off, ["H2", "R6"]);
+        let warnings: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+        assert!(warnings.iter().any(|w| w.contains("R7") && w.contains("bill of materials")), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_board_only_do_not_populate_part_is_left_out_of_an_unknown_variant() {
+        let root = "00000000-0000-4000-8000-000000000016";
+        let rp = format!("/{root}");
+        let top = page(root, &part("p1", "R", 1, 10.0, 10.0, false, true, "1k", &instances(&inst(&rp, "R1", 1, ""))));
+        let board = board_of(&footprint("H9", "smd dnp", ""));
+        let dir = scratch("board-only", &[("Demo.kicad_sch", &top), ("Demo.kicad_pcb", &board), ("Demo.kicad_pro", r#"{"schematic": {"variants": [{"name": "W"}]}}"#)]);
+        let mut s = crate::session();
+        s.run("project.import_kicad", json!({"path": dir.join("Demo.kicad_pro")})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let w = s.project.variants.iter().find(|v| v.name == "W").unwrap();
+        assert_eq!(w.not_fitted.iter().map(|r| r.was()).collect::<Vec<_>>(), ["H9"]);
     }
 
     #[test]
