@@ -165,7 +165,7 @@ impl View {
                 }
                 hit
             };
-            go |= item(ui, link, "Cross Probe", "Go to it on the board or the sheet");
+            go |= item(ui, link, "Show in Editor", "Go to it on the board or the sheet");
             if item(ui, true, "Copy", "") {
                 let off = utc_offset();
                 let mut line = [m.level(), &m.doc, &m.from(), &m.text, &clock(m.secs, off), &date(m.secs, off), &m.no.to_string()].join("\t");

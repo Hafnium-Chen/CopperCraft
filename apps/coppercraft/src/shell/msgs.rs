@@ -56,9 +56,9 @@ pub struct Msg {
     pub detail: String,
     /// Seconds since the epoch.
     pub secs: u64,
-    /// Board index and place to cross probe to.
+    /// Board index and place to show.
     pub at: Option<(usize, Point)>,
-    /// Sheet index and place to cross probe to on the schematic (ERC rows).
+    /// Sheet index and place to show on the schematic (ERC rows).
     pub sch: Option<(coppercraft_model::Id, Point)>,
     /// The ERC kind a No ERC marker at `sch` would waive and what the marker would sit on,
     /// when the row is at a pin or an edge.

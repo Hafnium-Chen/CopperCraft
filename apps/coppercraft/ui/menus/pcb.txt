@@ -435,8 +435,6 @@ Tools
   Reannotate
     Re-Annotate...                              pcb.tools.reannotate.re_annotate
     Back Annotate...                            pcb.tools.reannotate.back_annotate
-  Cross Probe                                   pcb.tools.cross_probe
-  Cross Select Mode                             pcb.tools.cross_select_mode
   Net Length Report                             pcb.tools.net_length_report
   Equalize Net Lengths                          pcb.tools.equalize_net_lengths
   Via Stitching/Shielding

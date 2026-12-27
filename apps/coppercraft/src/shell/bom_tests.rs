@@ -105,7 +105,7 @@ fn the_tab_shows_every_line_with_what_is_wrong_and_the_way_to_put_it_right() {
     let texts = painted(&ctx, SMALL, |ui| {
         s.bom_canvas(ui);
     });
-    whole(&texts, &["Show Not Fitted", "Export...", "Status", "INVENTED-ALT", "Not Fitted", "None", "BOM Checks", "Value does not match the part number", "Part is not on the board", "The buyer would order that part.", "Choose Part...", "Go To R3", "5 lines     4 fitted     1 not fitted", "1 error, 2 warnings"]);
+    whole(&texts, &["Show Not Fitted", "Export...", "Status", "INVENTED-ALT", "Not Fitted", "None", "BOM Checks", "Value does not match the part number", "Part is not on the board", "The buyer would order that part.", "Choose Part...", "Go To R3", "5 lines     4 fitted     1 not fitted", "1 line with errors, 2 lines with warnings"]);
     let sizes: std::collections::BTreeSet<u32> = texts.iter().filter(|t| t.0 != "Soon" && !t.0.is_empty()).map(|t| t.3).collect();
     assert!(sizes.len() <= 2, "{sizes:?}");
     // A check shows the lines that fail it; the search looks in every column.
@@ -126,6 +126,43 @@ fn the_tab_shows_every_line_with_what_is_wrong_and_the_way_to_put_it_right() {
     // The variant at the top is the project's.
     s.variant_picked(VariantPick::Named(None));
     assert_eq!(shown(&mut s), ["C1", "C2", "R1", "R2", "R3"]);
+}
+
+#[test]
+fn narrow_the_table_keeps_headings_and_not_fitted_whole_and_cuts_descriptions() {
+    let ctx = egui::Context::default();
+    let mut s = shell(&ctx);
+    s.bom_open();
+    let texts = painted(&ctx, egui::vec2(640.0, 800.0), |ui| {
+        s.bom_canvas(ui);
+    });
+    for whole in ["Not Fitted", "Supplier PN", "Description"] {
+        assert!(texts.iter().any(|t| t.0 == whole), "no `{whole}` on one line in {:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>());
+    }
+    let said: Vec<&String> = texts.iter().map(|t| &t.0).filter(|t| t.starts_with("Resistor") || t.starts_with("Capacitor")).collect();
+    assert_eq!(said.len(), 5, "{said:?}");
+    assert!(said.iter().all(|c| c.ends_with('\u{2026}') && !c.contains('\n')), "{said:?}");
+}
+
+#[test]
+fn the_status_line_counts_lines_and_parts_on_no_line_apart() {
+    let mut s = shell(&egui::Context::default());
+    let all = |s: &mut Shell| super::bom_doc::wrong(&read(&mut s.session, json!({"include_not_fitted": true})).unwrap());
+    assert_eq!(all(&mut s), "1 line with errors, 2 lines with warnings");
+    s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["3000mil", "1000mil"], "designator": "R9"})).unwrap();
+    assert!(all(&mut s).ends_with(", 1 part not on the board"), "{}", all(&mut s));
+}
+
+#[test]
+fn properties_shows_the_selected_line_while_the_bom_is_in_front() {
+    let ctx = egui::Context::default();
+    let mut s = shell(&ctx);
+    s.bom_open();
+    let mut panel = |s: &mut Shell| painted(&ctx, egui::vec2(320.0, 800.0), |ui| s.properties(ui)).into_iter().map(|t| t.0).collect::<Vec<_>>().join("|");
+    assert!(panel(&mut s).contains("Click a line"), "{}", panel(&mut s));
+    s.bom.line = Some("R3".into());
+    let said = panel(&mut s);
+    assert!(said.contains("R3") && said.contains("RC0603FR-0710KL") && !said.contains("Click a line"), "{said}");
 }
 
 #[test]
@@ -246,6 +283,18 @@ fn the_columns_window_hides_no_box_or_button() {
         frame.textures_delta.clear();
         all.clear();
         frame.shapes.iter().for_each(|s| rects(&s.shape, &mut all));
+    }
+    // The arrow buttons stand level with the words beside them.
+    let texts = super::bom_tests::painted(&ctx, egui::vec2(700.0, 500.0), |ui| super::bom_doc::columns(ui, &mut cols, &mut by, &[]));
+    let mut frame = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 500.0))), ..Default::default() }, |ui| super::bom_doc::columns(ui, &mut cols, &mut by, &[]));
+    frame.textures_delta.clear();
+    let mut shown = vec![];
+    frame.shapes.iter().for_each(|s| rects(&s.shape, &mut shown));
+    let words: Vec<f32> = texts.iter().filter(|t| t.0 == "Group By").map(|t| t.1.center().y).collect();
+    let arrows: Vec<_> = shown.iter().filter(|r| (r.rect.width() - 26.0).abs() < 2.0).collect();
+    assert_eq!((words.len(), arrows.len()), (cols.len(), 2 * cols.len()));
+    for a in arrows {
+        assert!(words.iter().any(|y| (a.rect.center().y - y).abs() < 2.0), "{:?} beside {words:?}", a.rect);
     }
     // A tick box and three buttons on each row.
     assert!(all.len() >= 4 * cols.len(), "{}", all.len());

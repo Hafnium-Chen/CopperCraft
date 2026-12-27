@@ -609,6 +609,7 @@ impl Shell {
         if let Some(raw) = raw {
             let ctrl = self.read_modifiers(resp);
             if resp.double_clicked() {
+                self.cross.centre |= self.tool == Tool::Select && self.st.tool.is_none();
                 self.tool_click(raw, Click::Double, tol);
             } else if resp.clicked() {
                 self.tool_click(raw, if ctrl && self.tool == Tool::Select { Click::Ctrl } else { Click::Left }, tol);
@@ -989,6 +990,12 @@ impl Shell {
                 view::text_mark(p, xf, r, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130));
             }
             view::sheet_glow(p, xf, &self.sheet_cache, sh, &ids, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130), 2.5);
+            // The part a text picked alone belongs to.
+            let whole: Vec<u64> = self.cross.whole.iter().filter_map(|q| match *q {
+                Sel::Sheet { sheet: k, id } if k == s => Some(id),
+                _ => None,
+            }).collect();
+            view::sheet_glow(p, xf, &self.sheet_cache, sh, &whole, faint, 2.5);
             for q in view::label_marks(sh, s, self.cross.netlist.as_ref().map(|(_, n)| n), &ids) {
                 view::label_mark(p, xf, q);
             }
@@ -1001,6 +1008,7 @@ impl Shell {
             let stroke = Stroke::new(1.5, view::SELECTED);
             let grips = self.poly_shown();
             view::board_selected(p, xf, index, project, selection.iter().filter(|s| Some(**s) != grips), stroke, 40);
+            view::board_selected(p, xf, index, project, &self.cross.whole, stroke, 15);
             if let Some(b) = project.boards.get(index).filter(|_| !selection.is_empty()) {
                 self.blocked.say_again(p, xf, b, &self.layers);
             }
