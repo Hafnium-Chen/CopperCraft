@@ -155,8 +155,7 @@ cmd!(PCB_IMPEDANCE_SUGGEST, "pcb.impedance.suggest", "Suggest Impedance Profiles
                 "name": imp::fresh_name(&b.impedance, &base),
             }));
         }
-        let suggestions = out.clone();
-        Ok(json!({"profiles": out, "suggestions": suggestions}))
+        Ok(json!({"suggestions": out}))
     });
 
 #[cfg(test)]
