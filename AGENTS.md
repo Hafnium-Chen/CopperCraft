@@ -62,7 +62,7 @@ Design files are text: one header line, then one canonical JSON line per object 
 A footprint or symbol drawn from memory is unverified. Parts carry their datasheet and verification status, and unverified parts are flagged in checks and the BOM. Do not mark a part verified unless it was checked against the manufacturer datasheet named in the part. [Verifying parts](docs/verifying-parts.md) says how.
 
 ### 7. The wording, layout and artwork are our own
-Write our own words for menus, panels, messages and help, and draw our own icons. Never copy text, icons or artwork from another PCB program. Other programs appear as file formats we read and write, and as keyboard presets. Unbuilt features stay visible with a **Soon** badge (`apps/coppercraft/src/shell/soon.rs` lists the built ones).
+Write our own words for menus, panels, messages and help, and draw our own icons. Never copy text, icons or artwork from another PCB program. Other programs appear as file formats we read and write, and as keyboard presets. Release builds hide unbuilt features; dev and beta builds show them with a **Soon** badge (`apps/coppercraft/src/shell/soon.rs` lists the built ones).
 
 ## Where things live
 

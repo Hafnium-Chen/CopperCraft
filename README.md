@@ -19,8 +19,8 @@
 </p>
 
 > [!NOTE]
-> **The source code is here.** You can [build it](#build-it) on Windows, Mac and Linux today. Installers for the open alpha are coming soon.
-> Watch this repository to hear about them: **Watch > Custom > Releases**.
+> **The open alpha is coming soon.** There are no downloads here yet, but the source code is here and you can [build it](#build-it).
+> Watch this repository to hear about the first release: **Watch > Custom > Releases**.
 
 ## Built for big boards
 
@@ -47,21 +47,24 @@ Kasli controls the electronics in quantum physics labs. It has 788 parts and 29,
 
 Exports go to a new folder, so your originals stay as they were.
 
+## Known limits
+
+This is alpha software. Check the fab files before you order a board.
+
+- KiCad projects do not open yet. That is coming soon. KiCad libraries work today.
+- Some edits to imported projects are not exported yet. [See which](https://coppercraft.app/import/?from=github#limits).
+- Dragging is slow on boards with 800 parts or more.
+- A full rule check took over three minutes on AFC v4, which has 1,716 parts and 48,934 tracks.
+- STEP export uses simple bodies for parts.
+- Features that are not built yet have a Soon badge in the app.
+
 ## Build it
 
 You need [Rust](https://rustup.rs) 1.95 or later, and git. The first build takes a while.
 
-**Mac.** Install the Xcode command line tools first: `xcode-select --install`.
-
-**Linux** (Debian and Ubuntu). Install the libraries first:
-
-```sh
-sudo apt-get install build-essential cmake pkg-config libdbus-1-dev libfontconfig1-dev libudev-dev libx11-dev libxkbcommon-dev poppler-utils
-```
-
-**Windows.** Install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++" first.
-
-Then, on all three:
+- **Mac:** first run `xcode-select --install`.
+- **Windows:** first install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop development with C++".
+- **Debian and Ubuntu:** first run `sudo apt-get install build-essential cmake pkg-config libdbus-1-dev libfontconfig1-dev libudev-dev libx11-dev libxkbcommon-dev poppler-utils`.
 
 ```sh
 git clone https://github.com/Impedance-Works/CopperCraft
@@ -69,100 +72,27 @@ cd CopperCraft
 cargo run --release -p coppercraft
 ```
 
-Open an example from the Home page, or follow [Getting started](docs/getting-started.md) from an empty project to fab files. `NO_INSTALL=1 scripts/bundle-macos.sh` makes a Mac app in `target/`.
-
 ## Scripts and agents
 
-Every command that changes a design can also run from a script. You can check a board and make its fab files without opening a window:
-
-```sh
-cargo build --release -p coppercraft-cli
-
-# Build the LED board example from a script
-./target/release/coppercraft-cli run examples/led-board/design.json --save led/LED.ccprj
-
-# Check it against the design rules
-./target/release/coppercraft-cli do pcb.drc --open led/LED.ccprj
-
-# Make the fab files
-./target/release/coppercraft-cli do outjob.run '{"dir": "Project Outputs"}' --open led/LED.ccprj
-```
-
-`coppercraft-cli commands --json` lists every command with an example. `coppercraft-cli mcp` is an MCP server, so an agent can use the same commands. To add it to Claude Code:
-
-```sh
-claude mcp add coppercraft -s project -- /path/to/coppercraft-cli mcp
-```
+Every command that changes a design can also run from a script. You can check a board and make its fab files without opening a window.
 
 If you use Claude Code, the Agents panel can work on the open design with you. By default it asks before it changes anything, and one undo takes back everything it did for a request. Your design data goes to your Claude Code provider when you use it. You do not need it to use CopperCraft.
 
-## Files
-
-| File | What it holds | Similar file in Altium |
-|---|---|---|
-| `.ccprj` | Project: documents, variants, parameters | `.PrjPcb` |
-| `.ccsch` | Schematic sheet | `.SchDoc` |
-| `.ccpcb` | Board | `.PcbDoc` |
-| `.cclib` | Library: parts with their symbols and footprints | None |
-| `.ccoutjob` | Output job | `.OutJob` |
-| `.ccrules` | Design rules | `.RUL` |
-
-Schematics and boards have a header line, then one line of JSON per object, sorted by a stable id. Moving a part changes one line.
-
-A library is one text file in git, and you find parts by searching, for example by manufacturer part number.
-
 ## Help build it
 
-- **Try a finished board**, and tell us what broke.
+- **Try a finished board** when the alpha opens, and tell us what broke.
 - **Tell us what you need** in an [issue](../../issues/new/choose).
-- **Read the code.** Code contributions open once the contributor agreement is ready.
+- **Write some Rust** once the contributor agreement is ready.
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) first. [AGENTS.md](AGENTS.md) has the rules the code follows, and [benchmarks](docs/benchmarks.md) covers speed on large designs. A way to donate is coming soon. The [roadmap](https://coppercraft.app/roadmap/?from=github) shows what comes next and how we will fund it.
-
-<details>
-<summary>What each crate does</summary>
-
-| Crate | Purpose |
-|---|---|
-| `apps/coppercraft` | Desktop app |
-| `apps/coppercraft-cli` | Command line |
-| `coppercraft-engine` | The session: every change is an undoable command |
-| `coppercraft-model` | Design model and native files |
-| `coppercraft-geom` | Integer nanometre geometry |
-| `coppercraft-connect` | Schematic connectivity and netlists |
-| `coppercraft-parts` | Libraries and the starter parts |
-| `coppercraft-rules` | Design rules and scope queries |
-| `coppercraft-drc` | Design rule check |
-| `coppercraft-route` | Interactive routing |
-| `coppercraft-pour` | Copper pours |
-| `coppercraft-render` | PNG and PDF drawings without a window |
-| `coppercraft-3d` | 3D board view |
-| `coppercraft-models` | STEP models for parts |
-| `coppercraft-shapes` | Board objects as exact copper shapes, board text and fonts: what the Gerbers, DRC, pours and views share |
-| `coppercraft-gerber` | Gerber X2 and Excellon drill |
-| `coppercraft-outjob` | Output jobs, BOM, pick-and-place |
-| `coppercraft-altium` | Altium file reading and writing |
-| `coppercraft-altium-import` | Altium designs into the native model |
-| `coppercraft-kicad` | KiCad project export |
-| `coppercraft-vcs` | Git revisions and object-level diffs |
-| `coppercraft-mcp` | MCP server for agents |
-| `coppercraft-agent` | The Agents panel's connection to the installed agent, and what it may do |
-| `coppercraft-keymap` | Shortcut chords |
-| `coppercraft-update` | Update channels, and updates for the packaged Mac and Windows apps |
-
-</details>
+Read [CONTRIBUTING.md](CONTRIBUTING.md) first. A way to donate is coming soon. The [roadmap](https://coppercraft.app/roadmap/?from=github) shows what comes next and how we will fund it.
 
 ## Licence
 
-CopperCraft is free and open source under the [GNU General Public License, version 3 or later](LICENSE). You can use it for any work, paid work included. The boards you design with it are yours: [COPYRIGHT](COPYRIGHT) says so. If you pass on a changed version of CopperCraft, you must share its source under the same licence, and [give it your own name](TRADEMARKS.md).
-
-The software and fonts it is built with keep their own licences. `scripts/third_party.py` collects them for an installer.
+CopperCraft is released under the [GNU General Public License](LICENSE), version 3 or later. You can use it for any work, paid work included. The boards you design with it are yours, and so are the files it writes for them. If you pass on a changed version of CopperCraft, you must share its source under the same licence.
 
 ## Credits
 
 CopperCraft is inspired by [SolidCraft](https://github.com/tangency-labs/solidcraft), an open-source 3D CAD app in Rust, and builds on its code for the interface, the 3D view, STEP files and the tools that agents use. Thank you to the people who make it. CopperCraft is a separate project. It is not affiliated with or endorsed by SolidCraft.
-
-The keys of the KiCad keyboard preset come from the source code of [KiCad](https://www.kicad.org), which is under the GNU General Public License, version 3 or later. Thank you to the KiCad developers.
 
 <details>
 <summary>Boards in the pictures</summary>

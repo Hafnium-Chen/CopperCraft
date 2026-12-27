@@ -6,6 +6,7 @@ members = ["crates/*", "apps/*", "bench"]
 version = "0.2.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
+repository = "https://github.com/Impedance-Works/CopperCraft"
 publish = false
 rust-version = "1.95"
 

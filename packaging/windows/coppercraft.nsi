@@ -9,6 +9,7 @@ Name "${NAME}"
 Icon "${ICON}"
 UninstallIcon "${ICON}"
 OutFile "${OUTPUT}"
+BrandingText "Free software: GPL-3.0-or-later"
 InstallDir "$LOCALAPPDATA\Programs\CopperCraft"
 RequestExecutionLevel user
 

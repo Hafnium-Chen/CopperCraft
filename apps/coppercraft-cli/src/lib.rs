@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const HELP: &str = "coppercraft-cli <command>
+const HELP: &str = concat!("coppercraft-cli <command>
 
   run <script.json> [--open <project>] [--save <project>] [--overwrite] [--strict] [--timing]
         run a command script (a JSON array of {command, params}). After `N steps ok` comes one
@@ -43,7 +43,10 @@ const HELP: &str = "coppercraft-cli <command>
 A <project> is a .ccprj (its .ccsch/.ccpcb documents sit beside it); --save also takes a
 folder. --open also reads a lone .ccsch/.ccpcb. --save and convert replace an existing
 project that was not the one opened only with --overwrite.
-";
+
+CopperCraft is free software under ", env!("CARGO_PKG_LICENSE"), ", without any warranty.
+Source code: ", env!("CARGO_PKG_REPOSITORY"), "
+");
 
 /// Whether this process was started as `coppercraft-cli` (a link to the app, or a copy of it).
 pub fn called() -> bool {

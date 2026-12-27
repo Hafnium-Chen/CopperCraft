@@ -120,7 +120,7 @@ def fonts(folders):
         for font in sorted(p for p in folder.rglob("*") if p.suffix.lower() in FONT):
             if {"tests", "examples", "benches"} & set(font.relative_to(folder).parts):
                 continue
-            beside = [font.with_name(FONT_LICENCE[font.name])] if font.name in FONT_LICENCE else sorted(font.parent.glob(font.stem.rsplit("-", 1)[0] + "*.txt"))
+            beside = [font.with_name(FONT_LICENCE[font.name])] if font.name in FONT_LICENCE else sorted(font.parent.glob(font.stem.rsplit("-", 1)[0] + "-*.txt"))
             if not beside or not beside[0].is_file():
                 raise SystemExit(f"{font.name} has no licence beside it")
             for text in map(read, beside):
@@ -154,8 +154,9 @@ def main(folder, *targets):
         raise SystemExit("cargo named no dependencies")
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    for name in "LICENSE", "COPYRIGHT":
-        (folder / f"{name}.txt").write_bytes((ROOT / name).read_bytes())
+    # GitHub does not recognise the GPL when a file beside LICENSE is called COPYRIGHT, so ours is NOTICE.
+    for name, ours in ("LICENSE", "LICENSE"), ("COPYRIGHT", "NOTICE"):
+        (folder / f"{name}.txt").write_bytes((ROOT / ours).read_bytes())
     (folder / "THIRD-PARTY.txt").write_text(notices(packages, extras(packages, targets)), encoding="utf-8")
     print(f"licences of {len(packages)} crates written to {folder}")
 
