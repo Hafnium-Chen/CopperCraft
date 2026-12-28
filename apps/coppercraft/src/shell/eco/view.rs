@@ -319,7 +319,7 @@ fn buttons(e: &Eco, ui: &mut Ui, act: &mut Act) {
     act.execute = main_button(ui, &execute, e.can_execute()).clicked();
     act.validate = ui.add_enabled_ui(e.can_validate(), |ui| button(ui, "Validate Changes")).inner.on_hover_text("Try the ticked changes on a copy of the design and mark each one that can be made").clicked();
     act.report = ui.add_enabled_ui(!e.list.rows.is_empty(), |ui| button(ui, "Report Changes...")).inner.on_hover_text("Write this list to a CSV or text file").clicked();
-    act.history = button(ui, "View All Review Changes").on_hover_text("Every change order made in this project, in History").clicked();
+    act.history = button(ui, "View All Change Orders").on_hover_text("Every change order made in this project, in History").clicked();
 }
 
 fn status(e: &Eco, ui: &mut Ui) {

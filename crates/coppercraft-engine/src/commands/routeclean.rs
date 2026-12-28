@@ -717,15 +717,15 @@ fn gloss(s: &mut Session, name: &str, v: Value, scope: u8) -> Result<Value> {
     Ok(json!({"merged": merged, "removed": removed}))
 }
 
-cmd!(GLOSS_SELECTED, "pcb.route.glossing.gloss_selected", "Smooth Tracks Selected", "Tidy the selected tracks (or `items`): tracks that continue or overlap each other in a straight line on one layer and width, with nothing else joined where they meet, become one track, and zero-length tracks go. Nothing moves, so clearances do not change. Routing, dragging and deleting do this by themselves to the tracks they change. Returns how many were `merged` and the `removed` ids.", edits: true,
+cmd!(GLOSS_SELECTED, "pcb.route.glossing.gloss_selected", "Smooth Selected Tracks", "Tidy the selected tracks (or `items`): tracks that continue or overlap each other in a straight line on one layer and width, with nothing else joined where they meet, become one track, and zero-length tracks go. Nothing moves, so clearances do not change. Routing, dragging and deleting do this by themselves to the tracks they change. Returns how many were `merged` and the `removed` ids.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| gloss(s, "pcb.route.glossing.gloss_selected", v, 0));
 
-cmd!(GLOSS_NET, "pcb.route.glossing.gloss_net", "Smooth Tracks Net", "Smooth every track of `net` as Smooth Tracks Selected does: straight runs split into pieces become one track, and zero-length tracks go.", edits: true,
+cmd!(GLOSS_NET, "pcb.route.glossing.gloss_net", "Smooth Net", "Smooth every track of `net` as Smooth Selected Tracks does: straight runs split into pieces become one track, and zero-length tracks go.", edits: true,
     example: json!({"board": 0, "net": "GND"}),
     run: |s, v| gloss(s, "pcb.route.glossing.gloss_net", v, 1));
 
-cmd!(GLOSS_ALL, "pcb.route.glossing.gloss_all", "Smooth Tracks All", "Smooth every net on the board as Smooth Tracks Selected does: straight runs split into pieces become one track, and zero-length tracks go.", edits: true,
+cmd!(GLOSS_ALL, "pcb.route.glossing.gloss_all", "Smooth All Tracks", "Smooth every net on the board as Smooth Selected Tracks does: straight runs split into pieces become one track, and zero-length tracks go.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| gloss(s, "pcb.route.glossing.gloss_all", v, 2));
 

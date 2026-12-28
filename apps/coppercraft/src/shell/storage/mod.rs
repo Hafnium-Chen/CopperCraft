@@ -92,7 +92,7 @@ impl Shell {
         self.pn.marks.git_changed();
     }
 
-    /// Every change order, for View All Review Changes.
+    /// Every change order, for View All Change Orders.
     pub(super) fn store_show_orders(&mut self) {
         (self.store.chip, self.store.picked) = (Kind::Order, None);
         self.store.find.clear();

@@ -499,9 +499,9 @@ Route
     Component                                   pcb.route.unroute.component
     Room                                        pcb.route.unroute.room
   Smooth Tracks
-    Smooth Tracks Selected                      pcb.route.glossing.gloss_selected
-    Smooth Tracks Net                           pcb.route.glossing.gloss_net
-    Smooth Tracks All                           pcb.route.glossing.gloss_all
+    Smooth Selected Tracks                      pcb.route.glossing.gloss_selected
+    Smooth Net                                  pcb.route.glossing.gloss_net
+    Smooth All Tracks                           pcb.route.glossing.gloss_all
   Retrace Selected                              pcb.route.retrace_selected
   Slice Tracks                                  pcb.route.slice_tracks
   Remove Loops                                  pcb.route.remove_loops

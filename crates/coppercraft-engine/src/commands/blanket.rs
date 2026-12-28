@@ -221,7 +221,7 @@ fn plan(project: &Project, netlist: &coppercraft_connect::Netlist, si: usize, id
     }
 }
 
-/// Take off the pairs and class memberships the last Review Changes brought from the schematic, so only the
+/// Take off the pairs and class memberships the last update brought from the schematic, so only the
 /// board's own are left.
 pub(super) fn drop_schematic_constraints(board: &mut pcb::Board) {
     let previous = std::mem::take(&mut board.schematic_constraints);
@@ -233,7 +233,7 @@ pub(super) fn drop_schematic_constraints(board: &mut pcb::Board) {
     }
 }
 
-/// Refresh schematic-owned pair definitions and class memberships on every Review Changes.
+/// Refresh schematic-owned pair definitions and class memberships on every update.
 pub(super) fn update_schematic_constraints(
     board: &mut pcb::Board,
     netlist: &coppercraft_connect::Netlist,

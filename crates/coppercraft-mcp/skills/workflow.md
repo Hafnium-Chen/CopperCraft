@@ -787,7 +787,7 @@ A project imported by an older version keeps the pin's own name: import it again
     Project > Version Control > Release, or New release in the History panel.
     Every `pcb.update_from_schematic` and `sch.update_from_pcb` that changes something is kept as a change order:
     `project.change_orders {}` lists them newest first (date, who, direction, how many changes, `undone` when it was
-    taken back) and `{"number": 4}` gives every change of Review Changes 4. They are saved in `<project>.cceco` beside the
+    taken back) and `{"number": 4}` gives every change of Change Order 4. They are saved in `<project>.cceco` beside the
     project, one line each, so commit that file too (`vcs.commit` does). In the app: the Change orders chip in History.
     `project.save_as {"path": "copy/Copy.ccprj"}` saves the project to a new place with its own files only (sheets,
     boards, 3D models, .cclib libraries and their models, Export Set and rules files, sheet templates) and starts a fresh repository
