@@ -100,7 +100,7 @@ impl Shell {
         self.bom.forget();
         self.align.pours.forget();
         self.page.forget();
-        outjob_doc::forget();
+        self.oj.forget();
         self.st.hierarchy_parents.clear();
         self.st.menu = None;
         self.st.selected_entry = None;

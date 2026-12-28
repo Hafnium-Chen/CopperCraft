@@ -286,7 +286,7 @@ impl Shell {
         let all = [
             (self.board_open.busy(ctx), OPENING),
             (self.job_running(), "a background task"),
-            (super::outjob_doc::checking(), "the output job check"),
+            (self.oj.checking(), "the output job check"),
             (self.sheet_marks.busy(), "the sheet marks"),
             (self.blocked.busy(), "the marks of the poured copper"),
             (self.project_options.as_ref().is_some_and(|o| o.busy()), "Project Options"),

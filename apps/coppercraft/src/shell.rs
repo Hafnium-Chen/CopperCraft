@@ -403,6 +403,7 @@ pub struct Shell {
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
     bom: bom_doc::State,
+    oj: outjob_doc::State,
     /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
     st: sch_tools::State,
     ssnap: sch_snap::State,
@@ -541,6 +542,7 @@ impl Shell {
             clean: None,
             pn: Default::default(),
             bom: Default::default(),
+            oj: Default::default(),
             st: Default::default(),
             ssnap: Default::default(),
             bar: Default::default(),
