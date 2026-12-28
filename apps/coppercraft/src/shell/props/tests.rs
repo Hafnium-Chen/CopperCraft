@@ -314,6 +314,10 @@ fn no_tab_open_shows_no_fields_and_edit_delete_leaves_the_project() {
     s.dispatch("edit.delete");
     assert_eq!(serde_json::to_string(&s.session.project).unwrap(), before);
     assert_eq!(s.session.selection.len(), 1, "the hidden sheet keeps its selection");
+    assert!(s.messages.last().is_some_and(|m| m.contains("No document is open")));
+    for project in ["template.outjob.pcbway", "design.make_part", "sch.design.update_pcb", "sch.tools.erc", "pcb.drc.run"] {
+        assert!(!crate::shell::document_command(project), "{project} needs no open tab");
+    }
 }
 
 #[test]

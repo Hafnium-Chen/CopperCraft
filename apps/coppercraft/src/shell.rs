@@ -602,7 +602,7 @@ impl Shell {
         }
         // Without a tab open the hidden document must not change: project commands still run.
         if !self.doc_open() && document_command(command) {
-            return;
+            return self.messages.push("No document is open; open one from the Projects panel".into());
         }
         self.note_recent(command);
         // Another command ends Align's wait for its reference point; zooming and changing layer do not.
@@ -941,9 +941,10 @@ mod active_bar_tests {
     }
 }
 
-/// Commands that act on the open sheet or board rather than the project as a whole.
+/// Commands that edit the open sheet or board by hand. Checks, Update PCB, output files and the
+/// rest of the project's commands need no open tab.
 fn document_command(command: &str) -> bool {
-    !matches!(command, "sch.tools.erc" | "design.check") && ["edit.", "sch.", "pcb.", "design.", "part.", "template."].iter().any(|p| command.starts_with(p))
+    ["edit.", "sch.place.", "pcb.place.", "pcb.route."].iter().any(|p| command.starts_with(p))
 }
 
 /// What a board's drawing was made from: anything that changes when the drawing does.
