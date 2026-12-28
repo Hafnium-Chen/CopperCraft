@@ -82,11 +82,6 @@ fn texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> TextureHandle {
     ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), opts)
 }
 
-/// The 128 px logo and the white name, for the Home page.
-pub fn home_textures(ctx: &egui::Context) -> [TextureHandle; 2] {
-    [texture(ctx, "home-logo", LOGO), texture(ctx, "home-name", NAME)]
-}
-
 /// The window size of an automated run, the same on every machine so shots and `ui:x,y` clicks
 /// line up.
 const HEADLESS: Vec2 = vec2(1600.0, 1000.0);

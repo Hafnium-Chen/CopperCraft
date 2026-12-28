@@ -1,17 +1,34 @@
-//! The Home page: a document tab shown at start when no project was given. A grid of sections:
-//! Start (new, open, Altium import) and the last ten projects with when they were opened, What's
-//! new in this version (shell/whats_new.rs), picture cards for the bundled examples
-//! (assets/home, made by scripts/home-images.sh) and Learn (the guide and the first shortcuts).
-//! Recent projects live in the app data folder (recent.txt, one `unix seconds<TAB>path` per line). Dev runs
-//! (`COPPERCRAFT_SHOT`) start in the editor unless `COPPERCRAFT_HOME=1`, and no automated run touches Recent.
+//! The Home page: a document tab shown at start when no project was given. Somebody new gets the
+//! shelf (shelf.rs): the ways to begin and finished boards to open. Once there are projects it is
+//! the wall (wall.rs): a picture of each (pictures.rs), pinned ones first, with a search box.
+//! Both end in What's new (shell/whats_new.rs), Learn and the first shortcuts.
+//! Recent projects live in the app data folder (recent.txt, one `unix seconds<TAB>path` per line,
+//! and pinned.txt, one path per line). Dev runs (`COPPERCRAFT_SHOT`) start in the editor unless
+//! `COPPERCRAFT_HOME=1`. No automated run touches the person's own files: it has Recent only in
+//! the folder `COPPERCRAFT_HOME_DATA` names.
 
+mod pictures;
+mod shelf;
+mod wall;
+
+use super::eco::view::bold_font;
 use super::{Shell, new_project};
-use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Vec2, pos2, vec2};
+use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2, WidgetInfo, pos2, vec2};
+use egui::Role;
+use solidcraft_theme::Tokens;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const RECENT_MAX: usize = 10;
 pub(super) const COPPER: Color32 = Color32::from_rgb(0xE8, 0x8D, 0x55);
+
+/// The examples shown large: a list, so boards downloaded from their makers can join it (#854).
+const FEATURED: [usize; 3] = [3, 5, 4];
+
+/// The examples not in [`FEATURED`].
+fn other_examples() -> impl Iterator<Item = usize> {
+    (0..EXAMPLES.len()).filter(|i| !FEATURED.contains(i))
+}
 
 /// A bundled example: its picture (made by scripts/home-images.sh) and the command script it
 /// opens, which is also a file under examples/.
@@ -27,7 +44,7 @@ pub(super) struct Example {
 
 macro_rules! example {
     ($name:expr, $about:expr, $path:expr, $pic:expr) => {
-        Example { name: $name, about: $about, path: $path, source: include_str!(concat!("../../../../", $path)), picture: include_bytes!(concat!("../../assets/home/", $pic, ".png")) }
+        Example { name: $name, about: $about, path: $path, source: include_str!(concat!("../../../../../", $path)), picture: include_bytes!(concat!("../../../assets/home/", $pic, ".png")) }
     };
 }
 
@@ -51,13 +68,18 @@ const SHORTCUTS: [(&[&str], &str); 5] = [
 pub struct State {
     /// The Home tab is the one shown.
     pub active: bool,
+    /// Where Recent, the pins and the pictures are kept; none in a test or an unwatched run.
+    dir: Option<PathBuf>,
     recent: Vec<PathBuf>,
+    pinned: Vec<PathBuf>,
     /// The app was used before this start, as it was before this start wrote anything.
     pub(super) used: bool,
     /// When each recent project was last opened, in unix seconds.
     opened: HashMap<PathBuf, u64>,
-    art: Option<[TextureHandle; 2]>,
-    pictures: Vec<Option<TextureHandle>>,
+    search: String,
+    pictures: pictures::Pictures,
+    /// The pictures of the bundled examples.
+    examples: Vec<Option<TextureHandle>>,
     /// What's new lists every release instead of the running one.
     pub(super) all_notes: bool,
     pub(super) error: Option<String>,
@@ -69,8 +91,26 @@ pub struct State {
 
 impl State {
     pub fn new(show: bool) -> Self {
-        let (recent, opened) = load_recent();
-        Self { active: show, used: !recent.is_empty() || has_settings(eframe::storage_dir("Coppercraft").as_deref()), recent, opened, art: None, pictures: vec![], all_notes: false, error: None, kept: None, resuming: false }
+        Self::at(data_dir(), show)
+    }
+
+    fn at(dir: Option<PathBuf>, show: bool) -> Self {
+        let lines = |name: &str| dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(name)).ok()).unwrap_or_default();
+        let pinned: Vec<PathBuf> = lines("pinned.txt").lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
+        let (mut recent, mut opened) = (vec![], HashMap::new());
+        for line in lines("recent.txt").lines() {
+            if let Some((secs, path)) = line.split_once('\t')
+                && let Ok(secs) = secs.parse()
+            {
+                opened.insert(PathBuf::from(path), secs);
+                recent.push(PathBuf::from(path));
+            }
+        }
+        let used = !recent.is_empty() || has_settings(dir.as_deref());
+        let pictures = pictures::Pictures::new(dir.as_deref());
+        let mut state = Self { active: show, dir, recent, pinned, used, opened, search: String::new(), pictures, examples: vec![], all_notes: false, error: None, kept: None, resuming: false };
+        state.trim();
+        state
     }
 
     /// Keep note of the project that is open, for the next start.
@@ -79,9 +119,14 @@ impl State {
             return;
         }
         self.kept = path.map(Path::to_path_buf);
-        if let Some(file) = open_file() {
+        if let Some(file) = self.open_file() {
             write_open(&file, path);
         }
+    }
+
+    /// The file naming the project that is open, so the next start opens it again.
+    fn open_file(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join("open.txt"))
     }
 
     /// Recent projects, newest first.
@@ -89,30 +134,79 @@ impl State {
         &self.recent
     }
 
-    /// File > Recent Projects > Clear Recent Projects.
+    /// File > Recent Projects > Clear Recent Projects. Pinned projects stay.
     pub fn clear_recent(&mut self) {
-        self.recent.clear();
-        self.opened.clear();
-        if let Some(file) = recent_file() {
-            let _ = std::fs::remove_file(file);
-        }
+        self.recent.retain(|p| self.pinned.contains(p));
+        self.opened.retain(|p, _| self.pinned.contains(p));
+        self.pictures.keep(&self.recent);
+        self.write();
     }
 
     /// Put a project at the top of Recent, unless nobody is watching: an automated run opens files
-    /// the person did not.
-    pub fn remember(&mut self, path: &Path) {
-        if super::recovery::automated() || !path.extension().is_some_and(|e| e == "ccprj" || e == "ccsch" || e == "ccpcb") {
-            return;
+    /// the person did not. Gives the path as listed.
+    pub fn remember(&mut self, path: &Path) -> Option<PathBuf> {
+        if (self.dir.is_none() && super::recovery::automated()) || !path.extension().is_some_and(|e| e == "ccprj" || e == "ccsch" || e == "ccpcb") {
+            return None;
         }
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         self.recent.retain(|p| *p != path);
         self.opened.insert(path.clone(), now());
-        self.recent.insert(0, path);
-        self.recent.truncate(RECENT_MAX);
-        if let Some(file) = recent_file() {
-            let text: String = self.recent.iter().map(|p| format!("{}\t{}\n", self.opened.get(p).copied().unwrap_or(0), p.display())).collect();
-            let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new("."))).and_then(|_| std::fs::write(&file, text));
+        self.recent.insert(0, path.clone());
+        self.trim();
+        self.write();
+        Some(path)
+    }
+
+    /// Drop the oldest projects that are not pinned once there are more than [`RECENT_MAX`].
+    fn trim(&mut self) {
+        while self.recent.len() > RECENT_MAX {
+            let Some(i) = (1..self.recent.len()).rev().find(|&i| !self.pinned.contains(&self.recent[i])) else { break };
+            let gone = self.recent.remove(i);
+            self.opened.remove(&gone);
+            self.pictures.remove(&gone);
         }
+    }
+
+    fn toggle_pin(&mut self, path: &Path) {
+        match self.pinned.iter().position(|p| p == path) {
+            Some(i) => {
+                self.pinned.remove(i);
+                self.trim();
+            }
+            None => self.pinned.push(path.to_path_buf()),
+        }
+        self.write();
+    }
+
+    /// Take a project off the list.
+    fn forget(&mut self, path: &Path) {
+        self.recent.retain(|p| p != path);
+        self.pinned.retain(|p| p != path);
+        self.opened.remove(path);
+        self.pictures.remove(path);
+        self.write();
+    }
+
+    fn write(&self) {
+        let Some(dir) = &self.dir else { return };
+        let recent: String = self.recent.iter().map(|p| format!("{}\t{}\n", self.opened.get(p).copied().unwrap_or(0), p.display())).collect();
+        let pinned: String = self.pinned.iter().map(|p| format!("{}\n", p.display())).collect();
+        let _ = std::fs::create_dir_all(dir);
+        for (name, text) in [("recent.txt", recent), ("pinned.txt", pinned)] {
+            let file = dir.join(name);
+            let _ = if text.is_empty() { std::fs::remove_file(file) } else { std::fs::write(file, text) };
+        }
+    }
+}
+
+/// The app data folder. A test has none, and an automated run only the one it was given.
+fn data_dir() -> Option<PathBuf> {
+    if cfg!(test) {
+        None
+    } else if super::recovery::automated() {
+        std::env::var_os("COPPERCRAFT_HOME_DATA").map(PathBuf::from)
+    } else {
+        eframe::storage_dir("Coppercraft")
     }
 }
 
@@ -128,18 +222,6 @@ pub fn at_start(open: bool) -> bool {
         Ok(v) => v != "0",
         Err(_) => !open && std::env::var_os("COPPERCRAFT_SHOT").is_none(),
     }
-}
-
-fn recent_file() -> Option<PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
-    eframe::storage_dir("Coppercraft").map(|d| d.join("recent.txt"))
-}
-
-/// The file naming the project that is open, so the next start opens it again.
-fn open_file() -> Option<PathBuf> {
-    recent_file().map(|f| f.with_file_name("open.txt"))
 }
 
 fn write_open(file: &Path, project: Option<&Path>) {
@@ -159,22 +241,6 @@ fn take_open(file: &Path) -> Option<PathBuf> {
 
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
-fn load_recent() -> (Vec<PathBuf>, HashMap<PathBuf, u64>) {
-    let text = recent_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
-    let mut opened = HashMap::new();
-    let recent = text
-        .lines()
-        .filter_map(|l| {
-            let (secs, path) = l.split_once('\t')?;
-            let path = PathBuf::from(path);
-            opened.insert(path.clone(), secs.parse().ok()?);
-            Some(path)
-        })
-        .take(RECENT_MAX)
-        .collect();
-    (recent, opened)
 }
 
 /// "5 minutes ago", "yesterday", "3 weeks ago" for a time `then` seen at `now` (unix seconds).
@@ -197,8 +263,12 @@ pub(super) enum Act {
     New,
     Open,
     Import,
+    ImportKicad,
     Example(usize),
     Recent(PathBuf),
+    Pin(PathBuf),
+    Forget(PathBuf),
+    ClearRecent,
     Guide,
     /// Every release on Home, or only the running one again.
     Notes,
@@ -241,7 +311,7 @@ impl Shell {
         self.home.active = true;
         // Work that was never saved is offered back first (shell/recovery.rs), in place of the project.
         let unsaved = coppercraft_engine::autosave::pending(&self.session, None).is_some();
-        if let Some(path) = open_file().and_then(|f| take_open(&f)).filter(|_| !unsaved) {
+        if let Some(path) = self.home.open_file().and_then(|f| take_open(&f)).filter(|_| !unsaved) {
             self.resume(&path);
         }
     }
@@ -253,9 +323,24 @@ impl Shell {
 
     /// Called when a project opened: remember it and show the editor.
     pub(super) fn home_opened(&mut self, path: &Path) {
-        self.home.remember(path);
+        self.home_keep(path);
         self.home.active = self.home.resuming;
         self.home.error = None;
+    }
+
+    /// A project was saved or opened: list it and draw its picture.
+    pub(super) fn home_keep(&mut self, path: &Path) {
+        if let Some(path) = self.home.remember(path) {
+            self.home.pictures.draw(&path, &self.session.project);
+        }
+    }
+
+    /// Import a design of another program picked in a file dialog.
+    fn home_pick_import(&mut self, ctx: &egui::Context, name: &str, extensions: &[&str]) {
+        if let Some(path) = crate::shell::dialog::FileDialog::new().add_filter(name, extensions).pick_file() {
+            self.home_import(path);
+            ctx.request_repaint();
+        }
     }
 
     /// The Home tab at the start of the document tabs.
@@ -280,7 +365,7 @@ impl Shell {
         self.doc_tab_strip(ui);
         let ctx = ui.ctx().clone();
         self.recovery(&ctx);
-        let t = solidcraft_theme::Tokens::get();
+        let t = Tokens::get();
         let mut act = None;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.file_background)).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| act = self.home_body(ui));
@@ -289,25 +374,31 @@ impl Shell {
             None => {}
             Some(Act::New) => self.dispatch("app.new.project"),
             Some(Act::Open) => self.dispatch("app.open_project"),
-            Some(Act::Import) => {
-                if let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("Altium project or document", &["PrjPcb", "SchDoc", "PcbDoc"]).pick_file() {
-                    self.home_import(path);
-                    ui.ctx().request_repaint();
-                }
-            }
+            Some(Act::Import) => self.home_pick_import(&ctx, "Altium project or document", &["PrjPcb", "SchDoc", "PcbDoc"]),
+            Some(Act::ImportKicad) => self.home_pick_import(&ctx, "KiCad project or board", &super::project_open::KICAD),
             Some(Act::Example(i)) => {
                 self.guard(super::recovery::After::Example(i));
-                ui.ctx().request_repaint();
+                ctx.request_repaint();
             }
             Some(Act::Guide) => self.dispatch("help.getting_started"),
             Some(Act::Notes) => self.home.all_notes = !self.home.all_notes,
             Some(Act::News) => self.whats_new_show(),
+            // The one that is open is only shown: nothing is read again.
+            Some(Act::Recent(path)) if self.home_open_now().as_ref() == Some(&path) => self.home.active = false,
             Some(Act::Recent(path)) => {
                 self.home_open_recent(path);
-                ui.ctx().request_repaint();
+                ctx.request_repaint();
             }
+            Some(Act::Pin(path)) => self.home.toggle_pin(&path),
+            Some(Act::Forget(path)) => self.home.forget(&path),
+            Some(Act::ClearRecent) => self.dispatch("app.recent_projects.clear_recent_projects"),
         }
         true
+    }
+
+    /// The file of the project that is open, as Recent lists it.
+    fn home_open_now(&self) -> Option<PathBuf> {
+        self.session.path.as_ref().map(|p| p.canonicalize().unwrap_or_else(|_| p.clone()))
     }
 
     /// Build the example as a background task so a big board never freezes the window.
@@ -328,157 +419,46 @@ impl Shell {
         }
     }
 
-    fn home_body(&mut self, ui: &mut egui::Ui) -> Option<Act> {
-        let t = solidcraft_theme::Tokens::get();
-        let mut act = None;
-        let full = ui.available_width();
-        let width = (full - 2.0 * 32.0).clamp(560.0, 1640.0);
-        let margin = ((full - width) / 2.0).max(24.0);
-        let [logo, name] = self.home.art.get_or_insert_with(|| crate::splash::home_textures(ui.ctx())).each_ref().map(|t| (t.id(), t.size_vec2()));
-        ui.add_space((ui.available_height() * 0.06).clamp(14.0, 40.0));
-        ui.horizontal(|ui| {
-            ui.add_space(margin);
-            ui.add(egui::Image::new((logo.0, Vec2::splat(64.0))));
-            ui.add_space(14.0);
-            ui.vertical(|ui| {
-                ui.add_space(6.0);
-                ui.add(egui::Image::new((name.0, name.1 * (190.0 / name.1.x))).tint(t.text).alt_text("CopperCraft"));
-                ui.label(RichText::new(super::home_version_line()).color(t.file_dim));
-            });
-        });
-        ui.add_space(26.0);
+    fn home_body(&mut self, ui: &mut Ui) -> Option<Act> {
+        if self.home.examples.is_empty() {
+            self.home.examples = EXAMPLES.iter().map(|e| load_picture(ui.ctx(), e.name, e.picture)).collect();
+        }
+        if self.home.recent.is_empty() { self.home_shelf(ui) } else { self.home_wall(ui) }
+    }
+
+    /// What's new, Learn and the shortcuts, one under another.
+    fn home_side(&mut self, ui: &mut Ui, width: f32) -> Option<Act> {
+        let mut act = self.home_news(ui, width);
+        ui.add_space(16.0);
+        heading(ui, "Learn");
+        act = act.or(learn(ui));
+        ui.add_space(16.0);
+        heading(ui, "Shortcuts");
+        shortcuts(ui, false);
+        version_line(ui);
+        act
+    }
+
+    /// Why the last open or example failed.
+    fn home_error(&self, ui: &mut Ui, margin: f32) {
         if let Some(e) = &self.home.error {
             ui.horizontal(|ui| {
                 ui.add_space(margin);
-                ui.label(RichText::new(e).color(t.error));
+                ui.label(RichText::new(e).color(Tokens::get().error));
             });
-            ui.add_space(12.0);
+            ui.add_space(8.0);
         }
-        let gap = 28.0;
-        // Start, Recent and What's new side by side; one under another on a narrow window.
-        let wide = width >= 1000.0;
-        let col = if wide { (width - 2.0 * gap) / 3.0 } else { width };
-        let sections: [fn(&mut Self, &mut egui::Ui, f32) -> Option<Act>; 3] = [Self::home_start, Self::home_recent, Self::home_news];
-        if wide {
-            ui.horizontal_top(|ui| {
-                ui.add_space(margin);
-                ui.spacing_mut().item_spacing.x = gap;
-                for section in sections {
-                    column(ui, col, |ui| act = act.take().or(section(self, ui, col)));
-                }
-            });
-        } else {
-            for section in sections {
-                ui.horizontal_top(|ui| {
-                    ui.add_space(margin);
-                    column(ui, col, |ui| act = act.take().or(section(self, ui, col)));
-                });
-                ui.add_space(gap);
-            }
-        }
-        ui.add_space(24.0);
-        ui.horizontal_top(|ui| {
-            ui.add_space(margin);
-            column(ui, width, |ui| act = act.take().or(self.home_examples(ui, width, gap)));
-        });
-        ui.add_space(34.0);
-        ui.horizontal_top(|ui| {
-            ui.add_space(margin);
-            column(ui, width, |ui| act = act.take().or(self.home_learn(ui, width, gap)));
-        });
-        ui.add_space(48.0);
-        act
     }
+}
 
-    fn home_start(&mut self, ui: &mut egui::Ui, _w: f32) -> Option<Act> {
-        let mut act = None;
-        heading(ui, "Start");
-        if tile(ui, "new", "New Project", "A folder with a schematic, a board and version control") {
-            act = Some(Act::New);
-        }
-        if tile(ui, "open", "Open Project", "A .ccprj project, a document or a command script") {
-            act = Some(Act::Open);
-        }
-        if tile(ui, "import", "Import Altium Project", "A .PrjPcb with its schematics and boards") {
-            act = Some(Act::Import);
-        }
-        act
-    }
+/// The room left and right of the page, and between its columns.
+fn margins(width: f32) -> (f32, f32) {
+    if width < 1400.0 { (24.0, 24.0) } else { (32.0, 28.0) }
+}
 
-    fn home_recent(&mut self, ui: &mut egui::Ui, _w: f32) -> Option<Act> {
-        let t = solidcraft_theme::Tokens::get();
-        let mut act = None;
-        heading(ui, "Recent projects");
-        if self.home.recent.is_empty() {
-            ui.label(RichText::new("Projects you create, open or save appear here.").color(t.file_dim));
-        }
-        let now = now();
-        for p in &self.home.recent {
-            let when = self.home.opened.get(p).filter(|s| **s > 0).map(|s| ago(now, *s));
-            if recent_row(ui, p, when.as_deref()) {
-                act = Some(Act::Recent(p.clone()));
-            }
-        }
-        act
-    }
-
-    /// Picture cards for the bundled examples.
-    fn home_examples(&mut self, ui: &mut egui::Ui, width: f32, gap: f32) -> Option<Act> {
-        let mut act = None;
-        heading(ui, "Example projects");
-        let cols = if width >= 1000.0 { 3 } else if width >= 700.0 { 2 } else { 1 };
-        let card_w = (width - gap * (cols - 1) as f32) / cols as f32;
-        if self.home.pictures.is_empty() {
-            self.home.pictures = EXAMPLES.iter().map(|e| load_picture(ui.ctx(), e.name, e.picture)).collect();
-        }
-        for row in (0..EXAMPLES.len()).collect::<Vec<_>>().chunks(cols) {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for &i in row {
-                    if example_card(ui, card_w, &EXAMPLES[i], self.home.pictures[i].as_ref()) {
-                        act = Some(Act::Example(i));
-                    }
-                }
-            });
-            ui.add_space(gap - 6.0);
-        }
-        act
-    }
-
-    fn home_learn(&mut self, ui: &mut egui::Ui, width: f32, gap: f32) -> Option<Act> {
-        let t = solidcraft_theme::Tokens::get();
-        let mut act = None;
-        heading(ui, "Learn");
-        let two = width >= 800.0;
-        let col = if two { (width - gap) / 2.0 } else { width };
-        let guide = |ui: &mut egui::Ui, act: &mut Option<Act>| {
-            if tile(ui, "guide", "Getting Started", "From an empty project to fab files, step by step") {
-                *act = Some(Act::Guide);
-            }
-            if tile(ui, "notes", "Release Notes", "Everything that is new, release by release") {
-                *act = Some(Act::Notes);
-            }
-        };
-        let keys = |ui: &mut egui::Ui| {
-            ui.label(RichText::new("Shortcuts are key sequences: press the letters one after another, in the editor.").color(t.file_dim));
-            ui.add_space(4.0);
-            for (keys, what) in SHORTCUTS {
-                shortcut_row(ui, keys, what);
-            }
-            shortcut_row(ui, &["File", "Fabrication Outputs"], "Gerber and drill files for the fab");
-        };
-        if two {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                column(ui, col, |ui| guide(ui, &mut act));
-                column(ui, col, keys);
-            });
-        } else {
-            guide(ui, &mut act);
-            keys(ui);
-        }
-        act
-    }
+/// The width of the column at the right, or none when the page is too narrow for two.
+fn side_width(width: f32) -> Option<f32> {
+    (width >= 1000.0).then_some(if width >= 1200.0 { 494.0 } else { 360.0 })
 }
 
 pub(super) fn load_picture(ctx: &egui::Context, name: &str, png: &[u8]) -> Option<TextureHandle> {
@@ -487,7 +467,7 @@ pub(super) fn load_picture(ctx: &egui::Context, name: &str, png: &[u8]) -> Optio
     Some(ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), opts))
 }
 
-fn column(ui: &mut egui::Ui, w: f32, body: impl FnOnce(&mut egui::Ui)) {
+fn column(ui: &mut Ui, w: f32, body: impl FnOnce(&mut Ui)) {
     ui.allocate_ui_with_layout(vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
         ui.set_width(w);
         ui.spacing_mut().item_spacing.y = 8.0;
@@ -495,87 +475,169 @@ fn column(ui: &mut egui::Ui, w: f32, body: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-pub(super) fn heading(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text.to_uppercase()).size(11.5).strong().color(solidcraft_theme::Tokens::get().file_dim));
-    ui.add_space(2.0);
+fn title_font(ui: &Ui, size: f32) -> FontId {
+    bold_font(ui.ctx(), size)
+}
+
+pub(super) fn heading(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).font(title_font(ui, 17.0)).color(Tokens::get().text));
+}
+
+/// A heading with something at its right end.
+fn heading_with<R>(ui: &mut Ui, text: &str, right: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        heading(ui, text);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right).inner
+    })
+    .inner
 }
 
 /// Wrapped text laid out at `wrap` points wide, at most `rows` lines.
-pub(super) fn wrapped(ui: &egui::Ui, text: &str, size: f32, color: Color32, wrap: f32, rows: usize) -> std::sync::Arc<egui::Galley> {
+pub(super) fn wrapped(ui: &Ui, text: &str, size: f32, color: Color32, wrap: f32, rows: usize) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple(text.to_string(), FontId::proportional(size), color, wrap);
     job.wrap.max_rows = rows;
     job.wrap.break_anywhere = false;
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
-/// A clickable card with a glyph, a title and one line of help.
-fn tile(ui: &mut egui::Ui, glyph: &str, title: &str, about: &str) -> bool {
-    let t = solidcraft_theme::Tokens::get();
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
-    let hover = resp.hovered();
-    let p = ui.painter();
-    p.rect(r, 6.0, if hover { t.file_rail_hover } else { t.file_surface }, Stroke::new(1.0, if hover { COPPER } else { t.file_border }), StrokeKind::Inside);
-    let icon = Rect::from_center_size(pos2(r.left() + 30.0, r.center().y), Vec2::splat(22.0));
-    paint_glyph(p, icon, glyph, if hover { COPPER } else { t.icon });
-    p.text(pos2(r.left() + 56.0, r.top() + 19.0), Align2::LEFT_CENTER, title, FontId::proportional(14.0), t.text);
-    let about = egui::WidgetText::from(RichText::new(about).size(12.0).color(t.file_dim)).into_galley(ui, Some(egui::TextWrapMode::Truncate), r.width() - 66.0, egui::TextStyle::Body);
-    ui.painter().galley(pos2(r.left() + 56.0, r.top() + 31.0), about, t.file_dim);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+/// `text` on one line from `left` around `y`, cut with an ellipsis at `width`.
+fn line(ui: &Ui, left: f32, y: f32, text: &str, font: FontId, color: Color32, width: f32) {
+    super::prop_rows::write_font(ui, Rect::from_center_size(pos2(left, y), Vec2::ZERO), left, text, font, color, width);
 }
 
-/// An example: its picture over a title and a line of help; the border warms on hover.
-fn example_card(ui: &mut egui::Ui, w: f32, e: &Example, picture: Option<&TextureHandle>) -> bool {
-    let t = solidcraft_theme::Tokens::get();
-    let pic_h = (w * 0.5).round();
-    let (r, resp) = ui.allocate_exact_size(vec2(w, pic_h + 66.0), Sense::click());
-    let hover = resp.hovered();
-    let p = ui.painter();
-    p.rect(r, 8.0, if hover { t.file_rail_hover } else { t.file_surface }, Stroke::new(1.0, if hover { COPPER } else { t.file_border }), StrokeKind::Inside);
-    let pic = Rect::from_min_size(r.min + vec2(1.0, 1.0), vec2(w - 2.0, pic_h));
-    match picture {
-        Some(tex) => {
-            egui::Image::new((tex.id(), pic.size())).corner_radius(egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }).paint_at(ui, pic);
-        }
-        None => {
-            ui.painter().rect_filled(pic, egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, t.file_background);
-        }
-    }
-    let p = ui.painter();
-    p.line_segment([pic.left_bottom(), pic.right_bottom()], Stroke::new(1.0, t.file_border));
-    p.text(pos2(r.left() + 16.0, pic.bottom() + 20.0), Align2::LEFT_CENTER, e.name, FontId::proportional(15.0), t.text);
-    if hover {
-        p.text(pos2(r.right() - 16.0, pic.bottom() + 20.0), Align2::RIGHT_CENTER, "Open example", FontId::proportional(12.0), COPPER);
-    }
-    let about = wrapped(ui, e.about, 12.0, t.file_dim, w - 32.0, 2);
-    ui.painter().galley(pos2(r.left() + 16.0, pic.bottom() + 34.0), about, t.file_dim);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+/// Something on Home that is clicked or reached with Tab, under the name `label`.
+fn button_area(ui: &mut Ui, size: Vec2, label: &str) -> egui::Response {
+    let (_, resp) = ui.allocate_exact_size(size, Sense::click());
+    named(resp, label)
 }
 
-fn recent_row(ui: &mut egui::Ui, path: &Path, when: Option<&str>) -> bool {
-    let t = solidcraft_theme::Tokens::get();
-    let missing = !path.exists();
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
-    if resp.hovered() && !missing {
-        ui.painter().rect_filled(r, 5.0, t.file_rail_hover);
+fn named(resp: egui::Response, label: &str) -> egui::Response {
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    if resp.gained_focus() {
+        resp.scroll_to_me(None);
     }
-    let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let home = std::env::var("HOME").unwrap_or_default();
-    let dir = path.parent().map(|d| d.display().to_string()).unwrap_or_default();
-    let dir = if !home.is_empty() && dir.starts_with(&home) { format!("~{}", &dir[home.len()..]) } else { dir };
-    super::icons::doc(ui.painter(), Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), Vec2::splat(16.0)), super::icons::doc_type(&path.to_string_lossy()));
-    let ink = if missing { t.file_dim } else { t.text };
-    // The time sits at the right of the name line; the name gives way to it.
-    let time = when.map(|w| ui.painter().layout_no_wrap(w.to_string(), FontId::proportional(11.5), t.file_dim));
-    let time_w = time.as_ref().map_or(0.0, |g| g.size().x + 12.0);
-    if let Some(g) = time {
-        ui.painter().galley(pos2(r.right() - g.size().x - 6.0, r.top() + 13.0 - g.size().y / 2.0), g, t.file_dim);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The frame of a card or button: copper under the pointer, the accent with the keyboard.
+/// The grey of a hovered card and of a picture's background, in either theme.
+fn shade(t: &Tokens) -> Color32 {
+    t.file_surface.lerp_to_gamma(t.file_border, 0.5)
+}
+
+fn frame(ui: &Ui, rect: Rect, resp: &egui::Response, rest: Color32) {
+    let t = Tokens::get();
+    let lit = resp.contains_pointer();
+    let (fill, edge) = (if lit { shade(&t) } else { t.file_surface }, if resp.has_focus() { t.accent } else if lit { COPPER } else { rest });
+    ui.painter().rect(rect, 8.0, fill, Stroke::new(if resp.has_focus() { 2.0 } else { 1.0 }, edge), StrokeKind::Inside);
+}
+
+/// A way to begin: what Home calls it, its help, its glyph and what it does.
+struct Start {
+    title: &'static str,
+    about: &'static str,
+    glyph: &'static str,
+    act: fn() -> Act,
+}
+
+const STARTS: [Start; 4] = [
+    Start { title: "New Project", about: "A folder with a schematic, a board and version control", glyph: "new", act: || Act::New },
+    Start { title: "Open Project", about: "A .ccprj project, a document or a command script", glyph: "open", act: || Act::Open },
+    Start { title: "Import Altium Project", about: "A .PrjPcb with its schematics and boards", glyph: "import", act: || Act::Import },
+    Start { title: "Import KiCad Project", about: "A .kicad_pro with its schematics and board", glyph: "import", act: || Act::ImportKicad },
+];
+
+/// The fill of a way to begin, the first being the main one; gives its ink.
+fn start_colours(ui: &Ui, rect: Rect, resp: &egui::Response, main: bool) -> Color32 {
+    let t = Tokens::get();
+    if !main {
+        frame(ui, rect, resp, t.file_border);
+        return t.text;
     }
-    let title = egui::WidgetText::from(RichText::new(if missing { format!("{name} (missing)") } else { name }).size(13.5).color(ink)).into_galley(ui, Some(egui::TextWrapMode::Truncate), r.width() - 40.0 - time_w, egui::TextStyle::Body);
-    ui.painter().galley(pos2(r.left() + 34.0, r.top() + 13.0 - title.size().y / 2.0), title, ink);
-    let dir = egui::WidgetText::from(RichText::new(dir).size(11.5).color(t.file_dim)).into_galley(ui, Some(egui::TextWrapMode::Truncate), r.width() - 40.0, egui::TextStyle::Body);
-    ui.painter().galley(pos2(r.left() + 34.0, r.top() + 24.0), dir, t.file_dim);
-    let resp = resp.on_hover_text(path.display().to_string());
-    !missing && resp.clicked()
+    let edge = if resp.has_focus() || resp.contains_pointer() { t.text } else { t.file_primary_border };
+    ui.painter().rect(rect, 8.0, t.file_primary, Stroke::new(if resp.has_focus() { 2.0 } else { 1.0 }, edge), StrokeKind::Inside);
+    t.file_primary_ink
+}
+
+/// A large card for a way to begin, with its help.
+fn start_tile(ui: &mut Ui, s: &Start, main: bool, size: Vec2) -> bool {
+    let t = Tokens::get();
+    let resp = button_area(ui, size, s.title);
+    let r = resp.rect;
+    let ink = start_colours(ui, r, &resp, main);
+    paint_glyph(ui.painter(), Rect::from_center_size(pos2(r.left() + 30.0, r.center().y), Vec2::splat(24.0)), s.glyph, ink);
+    let wide = r.width() - 66.0;
+    let about = wrapped(ui, s.about, 13.0, if main { ink } else { t.file_dim }, wide, 2);
+    let top = r.center().y - (20.0 + about.size().y) / 2.0;
+    line(ui, r.left() + 56.0, top + 9.0, s.title, FontId::proportional(16.0), ink, wide);
+    ui.painter().galley(pos2(r.left() + 56.0, top + 21.0), about, ink);
+    resp.on_hover_text(s.about).clicked()
+}
+
+fn start_width(ui: &Ui, s: &Start) -> f32 {
+    ui.fonts_mut(|f| f.layout_no_wrap(s.title.into(), FontId::proportional(14.5), Color32::WHITE).size().x) + 51.0
+}
+
+/// A way to begin as a button of the page header.
+fn start_button(ui: &mut Ui, s: &Start, main: bool) -> bool {
+    let size = vec2(start_width(ui, s), 36.0);
+    let resp = button_area(ui, size, s.title);
+    let r = resp.rect;
+    let ink = start_colours(ui, r, &resp, main);
+    paint_glyph(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), Vec2::splat(18.0)), s.glyph, ink);
+    line(ui, r.left() + 38.0, r.center().y, s.title, FontId::proportional(14.5), ink, r.width() - 40.0);
+    resp.on_hover_text(s.about).clicked()
+}
+
+/// The Getting Started and Release Notes rows.
+fn learn(ui: &mut Ui) -> Option<Act> {
+    let t = Tokens::get();
+    let mut act = None;
+    let rows: [(&str, &str, &str, fn() -> Act); 2] = [("guide", "Getting Started", "From an empty project to fab files, step by step", || Act::Guide), ("notes", "Release Notes", "Everything that is new, release by release", || Act::Notes)];
+    for (glyph, title, about, what) in rows {
+        let resp = button_area(ui, vec2(ui.available_width(), 40.0), title);
+        let r = resp.rect;
+        if resp.hovered() || resp.has_focus() {
+            ui.painter().rect_filled(r, 6.0, shade(&t));
+        }
+        paint_glyph(ui.painter(), Rect::from_center_size(pos2(r.left() + 14.0, r.center().y), Vec2::splat(20.0)), glyph, t.icon);
+        line(ui, r.left() + 36.0, r.top() + 12.0, title, FontId::proportional(14.5), t.text, r.width() - 62.0);
+        line(ui, r.left() + 36.0, r.top() + 29.0, about, FontId::proportional(12.5), t.file_dim, r.width() - 62.0);
+        ui.painter().text(pos2(r.right() - 10.0, r.center().y), Align2::CENTER_CENTER, ">", FontId::proportional(14.0), t.file_dim);
+        if resp.on_hover_text(about).clicked() {
+            act = Some(what());
+        }
+    }
+    act
+}
+
+/// The first shortcuts, in one column or two.
+fn shortcuts(ui: &mut Ui, two: bool) {
+    let menu: (&[&str], &str) = (&["File", "Fabrication Outputs"], "Gerber and drill files");
+    let rows: Vec<_> = SHORTCUTS.into_iter().chain([menu]).collect();
+    if two {
+        let half = (ui.available_width() - 18.0) / 2.0;
+        ui.horizontal_top(|ui| {
+            for part in rows.chunks(rows.len().div_ceil(2)) {
+                column(ui, half, |ui| part.iter().for_each(|(keys, what)| shortcut_row(ui, keys, what)));
+            }
+        });
+    } else {
+        rows.iter().for_each(|(keys, what)| shortcut_row(ui, keys, what));
+    }
+}
+
+fn version_line(ui: &mut Ui) {
+    ui.add_space(12.0);
+    ui.label(RichText::new(super::home_version_line()).size(12.0).color(Tokens::get().file_dim));
+}
+
+/// A picture whole inside `rect`, standing on its bottom edge when `stand`.
+fn contain(ui: &Ui, texture: &TextureHandle, rect: Rect, stand: bool) {
+    let size = texture.size_vec2();
+    let size = size * (rect.width() / size.x).min(rect.height() / size.y);
+    let at = if stand { Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, rect.bottom() - size.y), size) } else { Rect::from_center_size(rect.center(), size) };
+    egui::Image::new((texture.id(), size)).paint_at(ui, at);
 }
 
 /// Key caps for a chord, or a menu path, then what it does.
@@ -595,8 +657,9 @@ pub(super) fn shortcut_row(ui: &mut egui::Ui, keys: &[&str], what: &str) {
             ui.painter().line_segment([r.left_bottom() + vec2(3.0, -1.5), r.right_bottom() + vec2(-3.0, -1.5)], Stroke::new(1.0, t.file_border));
             ui.painter().text(r.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, *k, font, t.text);
         }
+        // Where there is no room the words are cut, not wrapped.
         ui.add_space(8.0);
-        ui.label(what);
+        ui.add(egui::Label::new(what).truncate());
     });
 }
 
@@ -634,6 +697,21 @@ fn paint_glyph(p: &egui::Painter, r: Rect, glyph: &str, ink: Color32) {
                 p.line_segment([at(0.44, y), at(0.72, y)], s);
             }
         }
+        "pin" => {
+            p.line_segment([at(0.22, 0.05), at(0.78, 0.05)], s);
+            p.line(vec![at(0.33, 0.05), at(0.33, 0.42), at(0.12, 0.62), at(0.88, 0.62), at(0.67, 0.42), at(0.67, 0.05)], s);
+            p.line_segment([at(0.50, 0.62), at(0.50, 1.0)], s);
+        }
+        "remove" => {
+            p.line_segment([at(0.12, 0.12), at(0.88, 0.88)], s);
+            p.line_segment([at(0.88, 0.12), at(0.12, 0.88)], s);
+        }
+        "gone" => {
+            // A folder with a cross.
+            p.line(vec![at(0.05, 0.85), at(0.05, 0.15), at(0.35, 0.15), at(0.45, 0.28), at(0.95, 0.28), at(0.95, 0.85), at(0.05, 0.85)], s);
+            p.line_segment([at(0.38, 0.44), at(0.62, 0.70)], s);
+            p.line_segment([at(0.62, 0.44), at(0.38, 0.70)], s);
+        }
         _ => {
             // A board: an outline with a trace and a via.
             p.rect_stroke(Rect::from_min_max(at(0.05, 0.12), at(0.95, 0.88)), 3.0, s, StrokeKind::Middle);
@@ -659,7 +737,7 @@ mod tests {
         let project = Path::new("/nowhere/Work.ccprj");
         if std::env::var_os(CHILD).is_some() {
             let mut home = State::new(false);
-            home.remember(project);
+            assert_eq!(home.remember(project), None);
             assert!(home.recent().is_empty(), "{:?}", home.recent());
             return;
         }
