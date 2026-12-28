@@ -155,7 +155,7 @@ fn a_via_can_be_covered_or_opened_in_properties() {
     let mut s = board();
     pick(&mut s, &[VIA]);
     let shown = words(&mut s);
-    for text in ["Solder mask", "Openings", "Covered both sides", "Opening"] {
+    for text in ["Solder mask", "Openings", "Covered both sides", "Past pad"] {
         assert!(has(&shown, text), "{text} is missing from {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
     }
     s.set_prop("mask", json!("open_top"));
@@ -287,7 +287,7 @@ fn corner_help_waits_in_a_closed_fold_until_opened() {
 fn region_titles_name_what_they_are() {
     let mut s = board();
     let points = json!([[40 * MM, 40 * MM], [45 * MM, 40 * MM], [45 * MM, 45 * MM]]);
-    for (kind, title) in [("keepout", "Keepout"), ("pour_cutout", "Polygon Pour Cutout"), ("board_cutout", "Solid Region (Board Cutout)")] {
+    for (kind, title) in [("keepout", "Keepout"), ("pour_cutout", "Polygon Pour Cutout"), ("board_cutout", "Board Cutout")] {
         let id = s.session.run("pcb.place.region", json!({"board": 0, "kind": kind, "points": points})).unwrap()["id"].as_u64().unwrap();
         pick(&mut s, &[id]);
         let shown = words(&mut s);

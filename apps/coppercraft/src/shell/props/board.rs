@@ -175,7 +175,7 @@ fn kind_rows(k: &Kind, net: Option<NetId>, one: bool, editable: bool, last: u8, 
             if editable {
                 f.add("Solder mask", "Openings", "mask", Ed::Pick(MASK), V::Str(mask_word(v.mask.open)));
                 f.add("Solder mask", "Protection", "protection", Ed::Pick(PROTECTION), V::Str(protection_word(v.mask.protection)));
-                f.add("Solder mask", "Opening", "mask_expansion", Ed::Len, v.mask.expansion.map_or(V::Str("rule"), V::Len));
+                f.add("Solder mask", "Past pad", "mask_expansion", Ed::Len, v.mask.expansion.map_or(V::Str("rule"), V::Len));
             }
         }
         Kind::Pad(p) => {
@@ -209,7 +209,7 @@ fn kind_rows(k: &Kind, net: Option<NetId>, one: bool, editable: bool, last: u8, 
                     Default::default()
                 };
                 f.add("Solder mask", "Openings", "mask", Ed::Pick(MASK), V::Str(mask_word(open)));
-                f.add("Solder mask", "Opening", "mask_expansion", Ed::Len, p.expansion.mask.map_or(V::Str("rule"), V::Len));
+                f.add("Solder mask", "Past pad", "mask_expansion", Ed::Len, p.expansion.mask.map_or(V::Str("rule"), V::Len));
             }
         }
         Kind::Pour(p) => {
@@ -572,7 +572,7 @@ fn title(k: &Kind) -> &'static str {
         Kind::Region { kind, .. } => match kind {
             pcb::RegionKind::KeepOut => "Keepout",
             pcb::RegionKind::Cutout => "Polygon Pour Cutout",
-            pcb::RegionKind::BoardCutout => "Solid Region (Board Cutout)",
+            pcb::RegionKind::BoardCutout => "Board Cutout",
             pcb::RegionKind::Copper | pcb::RegionKind::Teardrop => "Region",
         },
         Kind::Text(_) => "Text",

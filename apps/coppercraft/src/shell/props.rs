@@ -409,7 +409,7 @@ fn hint(prop: &str) -> &'static str {
         "locked" => "Clicks and drags leave it alone",
         "plated" => "Copper goes through the hole",
         "mask" => "Where solder mask leaves a via or pad bare",
-        "mask_expansion" => "How far the solder mask opening reaches past the pad",
+        "mask_expansion" => "How far the solder mask opening reaches past the pad; negative shrinks it, empty follows the board rules",
         _ => "",
     }
 }
