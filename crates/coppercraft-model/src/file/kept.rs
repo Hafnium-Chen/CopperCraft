@@ -172,7 +172,7 @@ pub fn listed_name(rel: &str) -> String {
 pub fn missing_documents(project: &Project, path: &Path) -> Vec<Entry> {
     let Ok(header) = locate(path) else { return vec![] };
     let dir = dir_of(&header);
-    read_previous(&header).order.into_iter().filter(|e| !super::relative(&e.rel).is_ok_and(|r| dir.join(r).exists())).filter(|e| project.left.path(&dir, e.id) == Some(e.rel.as_str())).collect()
+    super::read_previous(&header).order.into_iter().filter(|e| !super::relative(&e.rel).is_ok_and(|r| dir.join(r).exists())).filter(|e| project.left.path(&dir, e.id) == Some(e.rel.as_str())).collect()
 }
 
 /// What a save of `project` to `path`, its own file, keeps of others' work.

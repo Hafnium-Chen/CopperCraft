@@ -8,7 +8,7 @@ use super::project_marks::{Check, Checks, Entry, Git};
 use crate::shell::panel_rows::{Fold, Glyph};
 use crate::shell::DocKind;
 use coppercraft_model::Project;
-use coppercraft_model::file::{DocNames, Entry, listed_name};
+use coppercraft_model::file::{DocNames, Entry as Listed, listed_name};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -85,7 +85,7 @@ pub(super) struct Facts<'a> {
     /// The folder of a saved project.
     pub dir: Option<&'a Path>,
     /// Listed sheets and boards whose files were not there when the project opened.
-    pub missing: &'a [Entry],
+    pub missing: &'a [Listed],
     /// The project file itself is not saved.
     pub dirty: bool,
     pub checks: &'a Checks,

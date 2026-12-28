@@ -346,7 +346,9 @@ impl Session {
         self.path = path;
         (self.way, self.ids_saved) = (None, 0);
         if let Some(header) = self.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()) {
-            self.project.left.know(&header, &[]);
+            // A listed file that was not there stays listed when the project is saved.
+            let missing = coppercraft_model::file::missing_documents(&self.project, &header);
+            self.project.left.know(&header, &missing);
         }
         self.find_originals();
         self.see_disk();

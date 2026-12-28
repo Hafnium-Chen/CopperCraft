@@ -369,9 +369,6 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         let closed = close_parts(s);
         crate::autosave::let_go(s);
         s.replace(p, Some(a.path.clone()));
-        if !missing.is_empty() && let Ok(header) = coppercraft_model::file::locate(&a.path) {
-            s.project.left.know(&header, &missing);
-        }
         if let (Some(link), Some(store)) = (&s.project.altium, &s.altium_originals) {
             link.used(store);
         }
