@@ -44,7 +44,8 @@ impl Shell {
         let b = self.board_index().and_then(|i| self.session.project.boards.get(i))?;
         let pair = coppercraft_route::pairs(b).into_iter().find(|p| p.name == name)?;
         let layer = self.layers.get(self.active_layer).map(|l| l.id).filter(|l| matches!(l, pcb::Layer::Copper(_)));
-        Some((pair.name, coppercraft_route::pair_rules(b, &pair, layer)))
+        let rules = coppercraft_route::pair_rules(b, &pair, layer);
+        Some((pair.name, rules))
     }
 
     /// The pair's width, gap and impedance target on the current layer, as one line.

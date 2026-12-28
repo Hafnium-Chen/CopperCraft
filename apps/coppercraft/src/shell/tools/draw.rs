@@ -268,7 +268,6 @@ impl Shell {
                 let mut font = self.opts.label_font.clone();
                 let rotate_key = self.keys.shortcut("edit.rotate", Context::Schematic);
                 let rotate_tip = rotate_key.as_deref().map_or("Turn the label".to_string(), |key| format!("Turn the label ({key})"));
-                let shown_justify = JUSTIFY.iter().find(|(_, j)| *j == justify).map_or("Bottom Left", |(name, _)| *name);
                 let mut renamed = false;
                 tool_rows::panel(ui, title, "Click to place a net label; Esc ends.", |ui| {
                     rows::section(ui, |ui| {
@@ -292,13 +291,7 @@ impl Shell {
                             }
                         });
                         rows::row(ui, "Justify", "Which point of the label sits on the anchor", |ui| {
-                            rows::dropdown(ui, ui.available_width(), shown_justify, |ui| {
-                                for &(name, j) in &JUSTIFY {
-                                    if ui.selectable_label(j == justify, name).clicked() {
-                                        justify = j;
-                                    }
-                                }
-                            });
+                            super::super::panels::justify_pick(ui, &mut justify);
                         });
                         rows::row(ui, "Font", "The font of the label", |ui| {
                             ui.vertical(|ui| {
@@ -317,27 +310,6 @@ impl Shell {
                 self.ssnap.turn = turn;
                 self.opts.label_justify = justify;
                 self.opts.label_font = font;
-            }
-            Tool::PlacePart { part, rotation } => {
-                let mut rotation = rotation;
-                let rotate_key = self.keys.shortcut("edit.rotate", Context::Pcb);
-                let rotate_tip = rotate_key.as_deref().map_or("Turn the part".to_string(), |key| format!("Turn the part ({key})"));
-                tool_rows::panel(ui, title, "Click the board to place the part; Esc ends.", |ui| {
-                    rows::section(ui, |ui| {
-                        rows::say(ui, "Part", "The part being placed", &part, Tokens::get().text);
-                        rows::row(ui, "Rotation", rotate_tip.as_str(), |ui| {
-                            if let Some(a) = rows::segmented(ui, ui.available_width(), rotation, &[
-                                (0.0, "0", "No turn"),
-                                (90.0, "90", "A quarter turn to the left"),
-                                (180.0, "180", "Half a turn"),
-                                (270.0, "270", "A quarter turn to the right"),
-                            ]) {
-                                rotation = a;
-                            }
-                        });
-                    });
-                });
-                self.tool = Tool::PlacePart { part, rotation };
             }
             Tool::Via => {
                 let mm = self.units_mm;
@@ -405,19 +377,6 @@ impl Shell {
         }
     }
 }
-
-/// The ways a net label can sit on its anchor, as the Justify list names them.
-const JUSTIFY: [(&str, sch::Justify); 9] = [
-    ("Bottom Left", sch::Justify::BottomLeft),
-    ("Bottom Centre", sch::Justify::BottomCentre),
-    ("Bottom Right", sch::Justify::BottomRight),
-    ("Middle Left", sch::Justify::MiddleLeft),
-    ("Middle Centre", sch::Justify::MiddleCentre),
-    ("Middle Right", sch::Justify::MiddleRight),
-    ("Top Left", sch::Justify::TopLeft),
-    ("Top Centre", sch::Justify::TopCentre),
-    ("Top Right", sch::Justify::TopRight),
-];
 
 /// The usual supply and ground names, offered beside a net name field.
 const COMMON_NETS: &[&str] = &["GND", "VBUS", "+3V3", "+5V", "+12V", "VCC", "AGND", "PGND"];
