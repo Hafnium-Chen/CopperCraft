@@ -85,7 +85,7 @@ impl Drawn {
     pub fn new(b: &pcb::Board, stack: &pcb::LayerStack) -> Self {
         let fab = b.fab.clone().unwrap_or_default();
         let mut rows: Vec<(Option<usize>, StackLayer)> = stack.layers.iter().cloned().enumerate().map(|(i, l)| (Some(i), l)).collect();
-        for (kind, name, colour, thickness) in [(StackKind::SolderMask, "Solder", &fab.mask, pcb::DEFAULT_MASK), (StackKind::Overlay, "Overlay", &fab.silk, 0)] {
+        for (kind, name, colour, thickness) in [(StackKind::SolderMask, "Solder", &fab.mask, pcb::DEFAULT_MASK), (StackKind::Overlay, "Silkscreen", &fab.silk, 0)] {
             rows.iter_mut().filter(|r| r.1.kind == kind).for_each(|r| r.1.material.clone_from(colour));
             if rows.iter().any(|r| r.1.kind == kind) || colour.to_ascii_lowercase().contains("none") {
                 continue;
