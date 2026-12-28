@@ -369,7 +369,7 @@ fn crossings(edges: &[Edge], near: &Bounds) -> Option<Crossings> {
             crosses.push(Cross { e: i, f: j as usize, left: q > 0.0, at, pass: [0; 2] });
         }
     }
-    let passes = by_edge(passes, edges.len());
+    let passes = by_edge(&passes, edges.len());
     for (k, p) in passes.iter().enumerate() {
         crosses[p.cross].pass[usize::from(p.second)] = k;
     }
@@ -377,7 +377,7 @@ fn crossings(edges: &[Edge], near: &Bounds) -> Option<Crossings> {
 }
 
 /// The passes edge by edge, each edge's in the order it goes through them.
-fn by_edge(passes: Vec<Pass>, edges: usize) -> Vec<Pass> {
+fn by_edge(passes: &[Pass], edges: usize) -> Vec<Pass> {
     let mut start = vec![0_u32; edges + 1];
     passes.iter().for_each(|p| start[p.edge + 1] += 1);
     (0..edges).for_each(|e| start[e + 1] += start[e]);
