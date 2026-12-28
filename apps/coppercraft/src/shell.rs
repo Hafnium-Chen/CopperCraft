@@ -290,6 +290,17 @@ fn sync_layers(layers: &mut Vec<Layer>, active: &mut usize, tabs: Vec<(pcb::Laye
     }
 }
 
+/// Draw `layers` in the colours the preferences have now. A change is on screen in the next frame.
+fn recolor_layers(ctx: &egui::Context, layers: &mut [Layer], copper: usize) {
+    for l in layers {
+        let color = view::layer_color(l.id, copper);
+        if l.color != color {
+            l.color = color;
+            ctx.request_repaint();
+        }
+    }
+}
+
 /// Show each layer but those in `hidden`: how a board's layers are when it is opened.
 fn hide_layers(layers: &mut [Layer], hidden: &[pcb::Layer]) {
     layers.iter_mut().for_each(|l| l.visible = !hidden.contains(&l.id));
@@ -1156,6 +1167,7 @@ impl Shell {
                         sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count());
                         self.layer_views.open(&mut self.layers, left, board);
                     }
+                    recolor_layers(ui.ctx(), &mut self.layers, board.stack.copper_count());
                     let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
                     // A net under the pointer while one is being picked only dims the others, so they can still be found.
                     let lit = match net_pick::hover_net(doc.index, board) {
@@ -1384,13 +1396,14 @@ fn sheet_ground(p: &egui::Painter, rect: Rect, doc: &Doc, project: &coppercraft_
     sheet_frame::paint(p, &doc.xf(rect), project, doc.index);
 }
 
-/// Under a board's drawing: black, with the Grid Manager's fine and coarse lines (board_props).
+/// Under a board's drawing: the workspace, with the Grid Manager's fine and coarse lines (board_props).
 fn board_ground(p: &egui::Painter, rect: Rect, doc: &Doc) {
-    p.rect_filled(rect, 0.0, Color32::from_gray(0x1C));
+    let colors = view::palette();
+    p.rect_filled(rect, 0.0, colors.workspace());
     let (fine, coarse) = board_props::visible();
-    for (step, grey) in [(fine, 0x26), (coarse, 0x32)] {
+    for (step, color) in [fine, coarse].into_iter().zip(colors.grid()) {
         if let Some(step) = step {
-            grid(p, rect, doc, step, Color32::from_gray(grey));
+            grid(p, rect, doc, step, color);
         }
     }
 }

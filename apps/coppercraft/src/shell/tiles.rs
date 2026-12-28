@@ -250,6 +250,7 @@ impl Shell {
                 if let Some(o) = board.options.as_ref().filter(|_| first) {
                     super::hide_layers(layers, &o.hidden_layers);
                 }
+                super::recolor_layers(p.ctx(), layers, board.stack.copper_count());
                 let looks = panels::layer_looks(layers, *layer, show);
                 view::board_cached(&p, &xf, cache, &shown, &looks, layers[*layer].id, self.pn.lit(index, self.net_hl.filter(|h| h.0 == index).map(|h| h.1)));
                 super::blocked_pours::draw(&p, &xf, &self.blocked.of(&project.boards[index], p.ctx()), layers);
@@ -259,7 +260,7 @@ impl Shell {
                 if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == index) {
                     checks::draw_marks(&p, &xf, index, marks, None);
                 }
-                view::board_selected(&p, &xf, index, project, &marked, egui::Stroke::new(1.5, view::SELECTED), 40);
+                view::board_selected(&p, &xf, index, project, &marked, egui::Stroke::new(1.5, view::palette().selected()), 40);
             }
             // Reports, part editors and the like draw themselves only while they are worked in.
             _ => {

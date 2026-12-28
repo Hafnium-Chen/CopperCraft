@@ -9,7 +9,7 @@ use crate::shell::panel_parts::{CONTROL, empty, field, fold, section};
 use crate::shell::panel_rows::{ROW, TEXT, line_text};
 use crate::shell::prop_rows::{dropdown_in, segmented_in, toggle_in};
 use crate::shell::soon::field_row;
-use crate::shell::{DocKind, Shell};
+use crate::shell::{DocKind, Shell, prefs};
 use crate::view;
 use coppercraft_model::pcb;
 use egui::{Align, Color32, FontId, Sense, Stroke, StrokeKind, Ui, vec2};
@@ -56,16 +56,14 @@ fn line<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     add(&mut child)
 }
 
-/// A layer's colour, small as in the layer tabs; a click opens the picker.
-fn colour(ui: &mut Ui, now: &mut Color32) {
+/// A layer's colour, small as in the layer tabs; a click opens the picker. True when it changed.
+fn colour(ui: &mut Ui, now: &mut Color32) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Layer colour"));
     let t = Tokens::get();
     ui.painter().rect(r.shrink(1.0), 2.0, *now, Stroke::new(1.0, if resp.hovered() || resp.has_focus() { t.accent } else { t.control_border }), StrokeKind::Outside);
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Change the colour");
-    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        egui::color_picker::color_picker_color32(ui, now, egui::color_picker::Alpha::Opaque);
-    });
+    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| egui::color_picker::color_picker_color32(ui, now, egui::color_picker::Alpha::Opaque)).is_some_and(|r| r.inner)
 }
 
 fn switches(ui: &mut Ui, flags: &[(&AtomicBool, &str, &str)]) {
@@ -110,8 +108,8 @@ impl Shell {
     /// On a schematic: show or hide what is on the sheet.
     fn vc_sheet(&mut self, ui: &mut Ui) {
         section(ui, "View Options", None, None);
-        if let Some(grid) = toggle_in(ui, ROW, "Visible Grid", "The sheet's grid", crate::shell::prefs::sheet_grid_visible())
-            && let Err(e) = crate::shell::prefs::set_sheet_grid_visible(grid)
+        if let Some(grid) = toggle_in(ui, ROW, "Visible Grid", "The sheet's grid", prefs::sheet_grid_visible())
+            && let Err(e) = prefs::set_sheet_grid_visible(grid)
         {
             self.messages.push(e);
         }
@@ -131,6 +129,13 @@ impl Shell {
     }
 
     fn vc_layers(&mut self, ui: &mut Ui) {
+        let sets = view::ColorSet::ALL;
+        let now = sets.iter().position(|s| *s == prefs::board_colors());
+        if let Some(i) = field(ui, "Board Colors", "The colours boards are drawn in, on this computer only", |ui, width| choice(ui, width, now, &sets.map(view::ColorSet::title)))
+            && let Err(e) = prefs::set_board_colors(sets[i])
+        {
+            self.messages.push(e);
+        }
         let current = (0..LAYER_SETS.len()).find(|&i| self.layers.iter().all(|l| l.visible == in_set(i, l.id)));
         if let Some(i) = field(ui, "Layer Sets", "Show the layers of one kind", |ui, width| choice(ui, width, current, &LAYER_SETS)) {
             self.layers.iter_mut().for_each(|l| l.visible = in_set(i, l.id));
@@ -141,6 +146,7 @@ impl Shell {
         let active = self.active_layer;
         let used = self.pn.show.used_only.then(|| self.board_cache.used_layers());
         let mut make_current = None;
+        let copper = self.copper_count();
         for (g, title) in LAYER_GROUPS.iter().enumerate() {
             let listed = |i: usize, id| i == active || id == pcb::Layer::MultiLayer || used.as_ref().is_none_or(|u| u.contains(&id));
             let rows: Vec<usize> = (0..self.layers.len()).filter(|&i| layer_group(self.layers[i].id) == g && listed(i, self.layers[i].id)).collect();
@@ -151,8 +157,12 @@ impl Shell {
             let mut turn = false;
             fold(ui, ("vc_group", g), title, Some(rows.len()), true, |ui| turn = eye(ui, all_on, "Show or hide every layer in the group"), |ui| {
                 for &i in &rows {
-                    if layer_row(ui, &mut self.layers[i], i == active) {
+                    let (clicked, recoloured) = layer_row(ui, &mut self.layers[i], i == active);
+                    if clicked {
                         make_current = Some(i);
+                    }
+                    if recoloured && let Err(e) = prefs::set_layer_color(self.layers[i].id, copper, self.layers[i].color) {
+                        self.messages.push(e);
                     }
                 }
             });
@@ -199,8 +209,9 @@ impl Shell {
     }
 }
 
-/// An eye, the colour and the name of a layer. True when the name was clicked, to make it current.
-fn layer_row(ui: &mut Ui, l: &mut crate::shell::Layer, current: bool) -> bool {
+/// An eye, the colour and the name of a layer. Whether the name was clicked, to make it current, and
+/// whether it was given another colour.
+fn layer_row(ui: &mut Ui, l: &mut crate::shell::Layer, current: bool) -> (bool, bool) {
     line(ui, |ui| {
         let t = Tokens::get();
         let row = ui.max_rect();
@@ -213,10 +224,10 @@ fn layer_row(ui: &mut Ui, l: &mut crate::shell::Layer, current: bool) -> bool {
         if eye(ui, l.visible, "Show or hide the layer") {
             l.visible = !l.visible;
         }
-        colour(ui, &mut l.color);
+        let recoloured = colour(ui, &mut l.color);
         let font = if current { bold(ui, TEXT) } else { FontId::proportional(TEXT) };
         line_text(ui, ui.available_rect_before_wrap(), Align::Min, l.name, font, t.form_ink);
-        resp.on_hover_text("Make current").clicked()
+        (resp.on_hover_text("Make current").clicked(), recoloured)
     })
 }
 

@@ -1,12 +1,14 @@
 //! Drawing the model: schematic sheets and boards, with egui's painter. Colours follow the
 //! conventions Altium users read at a glance (navy wires, red top copper, blue bottom).
 
+mod palette;
 mod par;
 mod pick;
 mod thumb;
 mod track_names;
 mod words;
 
+pub use palette::{ColorSet, on_board, palette};
 pub use pick::{BoardPickCache, Look, Nearby, Under, level_box, under};
 pub use thumb::{SIZE as THUMB, thumb, thumb_of};
 pub use words::{hovered_label, label_box, tailed_box, text_mark};
@@ -1180,53 +1182,20 @@ impl LayerLook {
         Self { layer, color, visible, dim: 1.0 }
     }
 
-    /// `color` as strong as `dim`: see-through, and opaque as it would look over the grey `ground`. Tracks,
+    /// `color` as strong as `dim`: see-through, and opaque as it would look over `ground`. Tracks,
     /// pads and text take the second, so where two of them overlap (every corner of a track) the layer
     /// stays one even colour. A pour is one shape, so it can stay see-through and show the layers under it.
-    fn dimmed(color: Color32, dim: f32, ground: u8) -> (Color32, Color32) {
+    fn dimmed(color: Color32, dim: f32, ground: Color32) -> (Color32, Color32) {
         let c = color.gamma_multiply(dim);
-        let rest = f32::from(ground) * (1.0 - dim) * f32::from(color.a()) / 255.0;
-        let [r, g, b] = [c.r(), c.g(), c.b()].map(|v| v.saturating_add(rest.round() as u8));
+        let rest = |ground: u8| (f32::from(ground) * (1.0 - dim) * f32::from(color.a()) / 255.0).round() as u8;
+        let [r, g, b] = [(c.r(), ground.r()), (c.g(), ground.g()), (c.b(), ground.b())].map(|(v, g)| v.saturating_add(rest(g)));
         (c, Color32::from_rgba_premultiplied(r, g, b, color.a()))
     }
 }
 
-/// The colour layer `l` is drawn in: the user's (Preferences > Layer Colors), else the default.
+/// The colour layer `l` is drawn in: the user's (Preferences > Layer Colors), else the colour set's.
 pub fn layer_color(l: pcb::Layer, copper: usize) -> Color32 {
-    if crate::shell::prefs::layer_colors_changed()
-        && let Some(c) = crate::shell::prefs::layer_color(&layer_name(l, copper))
-    {
-        return rgb(c);
-    }
-    default_layer_color(l, copper)
-}
-
-/// Altium's default layer colours. Copper `n` between top and bottom is Mid-Layer `n`.
-pub fn default_layer_color(l: pcb::Layer, copper: usize) -> Color32 {
-    use pcb::Layer::*;
-    const MID: [u32; 8] = [0xBC8E00, 0x70DBFA, 0x00CC66, 0x9966FF, 0x00FFFF, 0x800080, 0xFF00FF, 0x808000];
-    const PLANE: [u32; 4] = [0x008000, 0x800000, 0x808000, 0x008080];
-    const MECH: [u32; 16] = [
-        0xFF00FF, 0x800080, 0x008000, 0x808000, 0xFF6600, 0x0080FF, 0x00FF80, 0xFFAAFF, 0xB0B000, 0x80FFFF, 0x6699FF, 0xFF9999, 0xCC66FF, 0x99FF66, 0x00CCCC, 0xFFCC66,
-    ];
-    let pick = |t: &[u32], n: u8| rgb(t[(n.max(1) as usize - 1) % t.len()]);
-    match l {
-        Copper(0) => rgb(0xFF0000),
-        Copper(n) if n as usize + 1 >= copper => rgb(0x0000FF),
-        Copper(n) => pick(&MID, n),
-        Plane(n) => pick(&PLANE, n + 1),
-        Mechanical(n) => pick(&MECH, n),
-        TopOverlay => rgb(0xFFFF00),
-        BottomOverlay => rgb(0x808000),
-        TopPaste => rgb(0x808080),
-        BottomPaste => rgb(0x800000),
-        TopSolder => rgb(0x800080),
-        BottomSolder => rgb(0xFF00FF),
-        KeepOut => rgb(0xFF00FF),
-        DrillGuide => rgb(0x800000),
-        DrillDrawing => rgb(0xFF002A),
-        MultiLayer => rgb(0xC0C0C0),
-    }
+    crate::shell::prefs::layer_color(|| layer_name(l, copper)).map_or_else(|| palette().layer(l, copper), rgb)
 }
 
 /// Altium's default name for a layer on a board with `copper` copper layers.
@@ -1762,10 +1731,6 @@ pub struct Lit<'a> {
     pub rest: f32,
 }
 
-/// The grey a dimmed layer fades into: about what the pours of the other layers add up to, so dimmed
-/// tracks read as faded and not as dark holes in them.
-const DIM_GROUND: u8 = 0x48;
-
 /// How bright the rest is while it is only dimmed.
 pub const DIMMED: f32 = 0.22;
 
@@ -1797,24 +1762,28 @@ pub fn board<'a>(p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[LayerLook
 /// are drawn.
 pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb::Board, layers: &[LayerLook], active: pcb::Layer, lit: impl Into<Lit<'a>>) {
     let lit = lit.into();
+    let palette = palette();
     if !cache.edges.is_empty() {
-        // The board shape, dark against the darker workspace, as Altium draws it. Its cutouts
-        // are open: the workspace shows through them.
-        p.add(cache.shape.mesh(xf, rgb(0x000000)));
-        p.extend(cache.edges.iter().map(|e| closed_line(e.iter().map(|q| xf.p(*q)), Stroke::new(1.0, rgb(0x5A5A5A)))));
+        // Its cutouts are open: the workspace shows through them.
+        p.add(cache.shape.mesh(xf, palette.board()));
+        p.extend(cache.edges.iter().map(|e| closed_line(e.iter().map(|q| xf.p(*q)), Stroke::new(1.0, palette.edge()))));
     }
     let clip = p.clip_rect();
     let mut sink = Sink::new(p);
     let on_screen = cache.cull([xf.world(clip.left_top()), xf.world(clip.right_bottom())].into_iter().collect());
     let visible = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).is_none_or(|x| x.visible);
-    let color = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map(|x| x.color).unwrap_or(rgb(0xC0C0C0));
+    let color = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map(|x| x.color).unwrap_or(palette.metal());
     let order = paint_order(layers.iter().map(|l| l.layer).collect(), active);
     let bottom = bottom_side;
     let from_below = bottom(active) || outer_copper(active, &order) == Some(true);
     let show_holes = visible(pcb::Layer::MultiLayer);
     let bright = |i: usize| (i, lit.fade(cache.owners[i], cache.prims[i].2));
     let dim = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map_or(1.0, |x| x.dim);
-    let label_alpha = |l| if l == pcb::Layer::MultiLayer { 1.0 } else { dim(l) * f32::from(color(l).a()) / 255.0 };
+    // Net names, to read on the copper they are written on.
+    let label_ink = |l| match l {
+        pcb::Layer::MultiLayer => (palette.words_on(palette.metal()), 1.0),
+        l => (palette.words_on(LayerLook::dimmed(color(l), dim(l), palette.dim_ground(false)).1), dim(l) * f32::from(color(l).a()) / 255.0),
+    };
     for (n, &l) in order.iter().enumerate() {
         if !visible(l) {
             continue;
@@ -1822,12 +1791,13 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
         // Bottom overlay, paste, mask and courtyards read dimmed through the board while working from the
         // top, as in Altium, so the far side's silk does not mix with top copper into a red ghost.
         let far = bottom(l) && !from_below;
-        let (sheer, solid) = LayerLook::dimmed(color(l), dim(l) * if far { 0.35 } else { 1.0 }, if far { 0 } else { DIM_GROUND });
+        let (sheer, solid) = LayerLook::dimmed(color(l), dim(l) * if far { 0.35 } else { 1.0 }, palette.dim_ground(far));
         // Masks and paste lie over the copper of their side, which has to show through them.
         let over = matches!(l, pcb::Layer::TopSolder | pcb::Layer::BottomSolder | pcb::Layer::TopPaste | pcb::Layer::BottomPaste);
         let Some((_, indices)) = cache.layers.iter().find(|x| x.0 == l) else { continue };
         let pads_start = indices.partition_point(|&i| !matches!(cache.prims[i].1, pcb::Kind::Pad(_) | pcb::Kind::Via(_)));
         let (traces, pads) = indices.split_at(pads_start);
+        sink.pour = palette.pour(dim(l) >= 1.0);
         let later: Vec<pcb::Layer> = order[n + 1..].iter().copied().filter(|l| visible(*l)).collect();
         for group in [traces, pads] {
             let shown = || group.iter().copied().filter(|&i| cache.shown[i]);
@@ -1835,14 +1805,20 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
                 let (_, k, net) = &cache.prims[i];
                 let a = opacity(k);
                 if a > 0.0 {
-                    let c = if over || matches!(k, pcb::Kind::Pour(_)) { sheer } else { solid };
+                    let c = match k {
+                        // How strong it is says how far it is dimmed.
+                        pcb::Kind::Pour(_) if sink.pour.is_some() => color(l),
+                        pcb::Kind::Pour(_) => sheer,
+                        _ if over => sheer,
+                        _ => solid,
+                    };
                     prim(&mut sink, xf, k, cache.tess[i].as_ref(), c, lit.fade(cache.owners[i], *net) * a);
                 }
             }
             sink.flush(p);
             // Later layers and pads cover text just as they cover traces.
             let labels = shown().filter(|&i| !show_holes || drill(&cache.prims[i].1).is_none()).map(bright);
-            net_labels(p, xf, b, cache, labels, &later, &label_alpha);
+            net_labels(p, xf, b, cache, labels, &later, &label_ink);
         }
     }
     // 3D bodies as Altium draws them in 2D: each body's outline on its mechanical layer.
@@ -1867,11 +1843,11 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
         });
         for i in drilled() {
             if let Some((at, diameter)) = drill(&cache.prims[i].1) {
-                sink.circle_filled(xf.p(at), xf.len(diameter / 2), rgb(0x404040));
+                sink.circle_filled(xf.p(at), xf.len(diameter / 2), palette.hole());
             }
         }
         sink.flush(p);
-        net_labels(p, xf, b, cache, drilled().map(bright), &[], &label_alpha);
+        net_labels(p, xf, b, cache, drilled().map(bright), &[], &label_ink);
     }
 }
 
@@ -1889,7 +1865,7 @@ const PAD_TEXT_MAX: f64 = 500_000.0;
 /// Net names on copper, Altium style: pad number and net inside pads, the net along tracks and
 /// inside vias, each only when it is big enough on screen to read. Each of `prims` (by its place in
 /// `cache`) comes with how bright it is; the layers in `over` are drawn over them.
-fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, cache: &BoardCache, prims: impl Iterator<Item = (usize, f32)>, over: &[pcb::Layer], layer_alpha: &dyn Fn(pcb::Layer) -> f32) {
+fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, cache: &BoardCache, prims: impl Iterator<Item = (usize, f32)>, over: &[pcb::Layer], layer_ink: &dyn Fn(pcb::Layer) -> (Color32, f32)) {
     let on = |f: &std::sync::atomic::AtomicBool| f.load(std::sync::atomic::Ordering::Relaxed);
     let numbers = on(&SHOW_PAD_NUMBERS);
     let name = |n: Option<pcb::NetId>, k: &pcb::Kind| {
@@ -1908,11 +1884,12 @@ fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, cache: &BoardCache, pr
         if !matches!(k, pcb::Kind::Pad(_) | pcb::Kind::Via(_) | pcb::Kind::Track { .. }) {
             continue;
         }
-        let alpha = layer_alpha(*layer) * opacity(k);
+        let (ink, strength) = layer_ink(*layer);
+        let alpha = strength * opacity(k);
         if alpha == 0.0 {
             continue;
         }
-        let col = rgb(0xF0F0F0).gamma_multiply(bright * alpha);
+        let col = ink.gamma_multiply(bright * alpha);
         match k {
             pcb::Kind::Pad(pad) => {
                 let (long, short) = (pad.size.x.max(pad.size.y) as f64, pad.size.x.min(pad.size.y) as f64);
@@ -1993,6 +1970,9 @@ struct Sink {
     /// The fills since the last shape.
     mesh: egui::Mesh,
     clip: egui::Rect,
+    metal: Color32,
+    /// How strongly a pour covers what is under it ([`Palette::pour`]).
+    pour: Option<f32>,
 }
 
 impl Sink {
@@ -2000,7 +1980,12 @@ impl Sink {
     const GROUP: usize = 1024;
 
     fn new(p: &egui::Painter) -> Self {
-        Self { shapes: vec![], mesh: Default::default(), clip: p.clip_rect() }
+        Self::over(p.clip_rect())
+    }
+
+    fn over(clip: egui::Rect) -> Self {
+        let palette = palette();
+        Self { shapes: vec![], mesh: Default::default(), clip, metal: palette.metal(), pour: palette.pour(true) }
     }
 
     fn clip_rect(&self) -> egui::Rect {
@@ -2078,7 +2063,7 @@ impl Sink {
 }
 
 fn prim(p: &mut Sink, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color32, fade: f32) {
-    let (c, metal) = (c.gamma_multiply(fade), rgb(0xC0C0C0).gamma_multiply(fade));
+    let (c, metal) = (c.gamma_multiply(fade), p.metal.gamma_multiply(fade));
     match k {
         pcb::Kind::Track { a, b, width, .. } => {
             let w = xf.len(*width).max(1.0);
@@ -2201,7 +2186,8 @@ fn prim(p: &mut Sink, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color32, f
             // tracks and pads on top still read. Darkening the RGB keeps the layer's opacity.
             // Then draw the original outline, dashed.
             let [r, g, b, _] = c.gamma_multiply(0.75).to_array();
-            let fill = Color32::from_rgba_premultiplied(r, g, b, c.a());
+            let fill = p.pour.map_or(Color32::from_rgba_premultiplied(r, g, b, c.a()), |strength| c.gamma_multiply(strength));
+            let c = p.pour.map_or(c, |strength| c.gamma_multiply(strength.max(0.4)));
             p.mesh(xf, fill, tess, || Tess::polygons(&pour.fill));
             let mut pts: Vec<Pos2> = pour.outline.iter().map(|q| xf.p(*q)).collect();
             if let Some(&first) = pts.first() {
@@ -2275,10 +2261,8 @@ pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
 use coppercraft_model::outline as shape;
 use coppercraft_model::geom::pt;
 
-/// The colour of what is selected.
 /// What the active variant changes.
 pub const VARIANT: Color32 = Color32::from_rgb(0xF0, 0xA0, 0x20);
-pub const SELECTED: Color32 = Color32::from_rgb(0x00, 0xB4, 0xFF);
 
 /// The outline `line` of each of `sels`, objects of board `index` or ones inside a part of it:
 /// around its shape, filled as strong as `fill`, else around its box. The board is gone through once
@@ -2293,6 +2277,7 @@ pub fn board_selected<'a>(p: &egui::Painter, xf: &Xf, index: usize, project: &co
     let items: std::collections::HashMap<u64, &pcb::Item> = b.items.iter().filter(|i| ids.contains(&i.id.0)).map(|i| (i.id.0, &**i)).collect();
     let parts: std::collections::HashMap<u64, &pcb::Component> = b.components.iter().filter(|c| ids.contains(&c.id.0)).map(|c| (c.id.0, &**c)).collect();
     let min_r = (2.0 / xf.zoom * NM_PER_MIL) as Coord;
+    let fill = palette().selected_fill(fill);
     for sel in sels {
         let (rings, bounds) = match *sel {
             Sel::Board { id, .. } => match (parts.get(&id), items.get(&id)) {
@@ -2317,7 +2302,7 @@ pub fn board_selected<'a>(p: &egui::Painter, xf: &Xf, index: usize, project: &co
 }
 
 /// One selected object: along its `rings`, else round its box.
-fn selected_outline(p: &egui::Painter, xf: &Xf, rings: Option<Vec<Vec<Point>>>, bounds: Option<coppercraft_model::geom::Rect>, line: Stroke, fill: u8) {
+fn selected_outline(p: &egui::Painter, xf: &Xf, rings: Option<Vec<Vec<Point>>>, bounds: Option<coppercraft_model::geom::Rect>, line: Stroke, fill: Color32) {
     if let Some(rings) = rings {
         for r in rings {
             let pts: Vec<Pos2> = r.iter().map(|q| xf.p(*q)).collect();
@@ -2328,7 +2313,7 @@ fn selected_outline(p: &egui::Painter, xf: &Xf, rings: Option<Vec<Vec<Point>>>, 
             });
             let (left, right) = turns.fold((false, false), |(l, r), c| (l || c < -1e-3, r || c > 1e-3));
             if !(left && right) {
-                p.add(egui::Shape::convex_polygon(pts.clone(), Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, fill), Stroke::NONE));
+                p.add(egui::Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
             }
             p.add(closed_line(pts, line));
         }
@@ -3170,7 +3155,7 @@ pub(crate) mod tests {
             _ => None,
         }).collect();
         let want = rgb(0x0000FF).gamma_multiply(0.4);
-        let grey = (0.6 * f32::from(DIM_GROUND)).round() as u8;
+        let grey = (0.6 * f32::from(palette().dim_ground(false).r())).round() as u8;
         assert_eq!(copper, [Color32::from_rgb(grey, grey, want.b() + grey); 4]);
         assert!(shapes.iter().any(|s| matches!(s, Shape::Mesh(m) if m.vertices.iter().any(|v| v.color.a() == want.a()))));
     }

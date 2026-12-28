@@ -2,14 +2,16 @@
 //! and OK / Cancel / Apply. Stored as prefs.json in the app data folder. Covers the default units,
 //! the schematic and PCB snap grids, the autosave interval, the dark or light theme, the keyboard
 //! preset (Altium, KiCad or the User preset, with a searchable, rebindable table), cross probing,
-//! the output folder, new sheets' paper and template, and the board layer colours. The Schematic
+//! the output folder, new sheets' paper and template, and the board's colour set and layer colours. The Schematic
 //! branch has Altium's eight pages; settings not built yet show greyed with a Soon badge. Every setting
 //! takes effect on OK or Apply. Dev: `COPPERCRAFT_PREFS=<page>` (general, autosave, keys,
 //! navigation, outputs, device_sheets, schematic, schematic.grids and the other schematic pages, pcb, colors) opens the dialog on that page and
-//! `COPPERCRAFT_THEME=light` starts in the light theme; dev runs never write the file.
+//! `COPPERCRAFT_THEME=light` starts in the light theme, `COPPERCRAFT_COLORS=daylight` in a board colour set; dev runs never write the file.
 
+mod colors;
 mod schematic;
 mod updates;
+pub use colors::{board_colors, layer_color, set_board_colors, set_layer_color};
 pub use schematic::{Show, break_gap, break_show, reset_designators};
 #[cfg(test)]
 pub use schematic::{Cut, set_break_wire, set_reset_designators};
@@ -20,9 +22,8 @@ use super::Shell;
 use coppercraft_keymap::{Binding, Context, Keymap, Stroke, When};
 use coppercraft_model::frame;
 use coppercraft_model::geom::Coord;
-use egui::{Color32, RichText};
+use egui::RichText;
 use serde_json::json;
-use std::collections::BTreeMap;
 use std::sync::RwLock;
 use std::time::Duration;
 
@@ -51,8 +52,9 @@ pub struct Prefs {
     pub sheet_template: String,
     /// Where fabrication outputs go: relative to the project folder, or an absolute path.
     pub output_dir: String,
-    /// Board layer colours changed from the defaults, by layer name ("Top Layer"), as 0xRRGGBB.
-    pub layer_colors: BTreeMap<String, u32>,
+    /// The colour set boards are drawn in, and the layer colours changed by hand in each set.
+    pub board_colors: crate::view::ColorSet,
+    pub layer_colors: [colors::Changed; 4],
     /// Cross Select Mode: parts selected in one editor are selected in the other when you switch.
     pub cross_select: bool,
     /// A net highlighted with Ctrl+click lights up on the sheets and the board alike.
@@ -105,7 +107,8 @@ impl Default for Prefs {
             sheet_portrait: false,
             sheet_template: frame::NEW.into(),
             output_dir: OUTPUTS.into(),
-            layer_colors: BTreeMap::new(),
+            board_colors: Default::default(),
+            layer_colors: Default::default(),
             cross_select: true,
             cross_net: true,
             key_feedback: true,
@@ -288,16 +291,6 @@ pub fn output_dir(project: &std::path::Path) -> std::path::PathBuf {
     dir.join(get().output_dir)
 }
 
-/// The colour the user gave the layer named `name`, if they changed it.
-pub fn layer_color(name: &str) -> Option<u32> {
-    PREFS.read().ok()?.as_ref()?.layer_colors.get(name).copied()
-}
-
-/// True when any layer colour was changed (so drawing skips the lookup otherwise).
-pub fn layer_colors_changed() -> bool {
-    PREFS.read().ok().and_then(|p| p.as_ref().map(|p| !p.layer_colors.is_empty())).unwrap_or(false)
-}
-
 /// The grid steps the schematic (`sheet`) or the board offers, as (nm, label).
 pub fn grid_steps(sheet: bool) -> &'static [(Coord, &'static str)] {
     if sheet { &SHEET_GRIDS } else { &BOARD_GRIDS }
@@ -354,6 +347,10 @@ fn load() -> Prefs {
     if let Ok(t) = std::env::var("COPPERCRAFT_THEME") {
         p.dark = t != "light";
     }
+    // Dev hook: COPPERCRAFT_COLORS=<set id> for this run.
+    if let Some(set) = std::env::var("COPPERCRAFT_COLORS").ok().and_then(|s| crate::view::ColorSet::from_id(&s)) {
+        p.board_colors = set;
+    }
     p
 }
 
@@ -385,7 +382,8 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         // The old key was saved with every other preference, so "Standard" there is as a rule only the default of the time.
         sheet_template: v["new_sheet_template"].as_str().or_else(|| v["sheet_template"].as_str().filter(|t| *t != "Standard")).map_or(d.sheet_template, str::to_string),
         output_dir: text("output_dir", d.output_dir),
-        layer_colors: v["layer_colors"].as_object().map(|m| m.iter().filter_map(|(k, c)| Some((k.clone(), u32::from_str_radix(c.as_str()?.trim_start_matches('#'), 16).ok()?))).collect()).unwrap_or_default(),
+        board_colors: v["board_colors"].as_str().and_then(crate::view::ColorSet::from_id).unwrap_or_default(),
+        layer_colors: colors::read(v),
         cross_select: flag("cross_select", d.cross_select),
         cross_net: flag("cross_highlight_nets", d.cross_net),
         key_feedback: flag("shortcut_feedback", d.key_feedback),
@@ -406,7 +404,6 @@ fn from_json(v: &serde_json::Value) -> Prefs {
 }
 
 fn to_json(p: &Prefs) -> serde_json::Value {
-    let colors: serde_json::Map<String, serde_json::Value> = p.layer_colors.iter().map(|(k, c)| (k.clone(), json!(format!("#{c:06X}")))).collect();
     let mut out = json!({
         "units": if p.units_mm { "mm" } else { "mil" },
         "agent_setting": p.agent_setting,
@@ -427,7 +424,6 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "sheet_orientation": if p.sheet_portrait { "portrait" } else { "landscape" },
         "new_sheet_template": p.sheet_template,
         "output_dir": p.output_dir,
-        "layer_colors": colors,
         "cross_select": p.cross_select,
         "auto_remove_loops": p.remove_loops,
         "cross_highlight_nets": p.cross_net,
@@ -441,6 +437,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "sch_favorite_queries": p.favorites[1],
     });
     schematic::write(&p.sch, &mut out);
+    colors::write(p, &mut out);
     out
 }
 
@@ -871,50 +868,6 @@ impl Shell {
         });
     }
 
-    fn colors_page(&mut self, ui: &mut egui::Ui, p: &mut Prefs) {
-        let t = solidcraft_theme::Tokens::get();
-        ui.label(RichText::new("Layer Colors").size(t.font_heading).strong());
-        ui.label(RichText::new("The colour each board layer is drawn in. Click a swatch to change it.").color(t.form_dim));
-        ui.add_space(6.0);
-        // The open board's layers, else a 4-layer board's, so the mid layers are there to set.
-        let copper = self.board_index().and_then(|i| self.session.project.boards.get(i)).map_or(4, |b| b.stack.copper_count()).max(2);
-        let mut layers: Vec<coppercraft_model::pcb::Layer> = self.layers.iter().map(|l| l.id).collect();
-        if self.board_index().is_none() {
-            layers = (0..copper as u8).map(coppercraft_model::pcb::Layer::Copper).chain(layers.into_iter().filter(|l| !matches!(l, coppercraft_model::pcb::Layer::Copper(_)))).collect();
-        }
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!p.layer_colors.is_empty(), egui::Button::new("Reset All")).on_hover_text("Every layer back to its default colour").clicked() {
-                p.layer_colors.clear();
-            }
-        });
-        ui.add_space(4.0);
-        egui::ScrollArea::vertical().max_height(ui.available_height() - 8.0).auto_shrink([false, false]).show(ui, |ui| {
-            egui::Grid::new("prefs-colors").num_columns(3).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
-                for l in layers {
-                    let name = crate::view::layer_name(l, copper);
-                    let default = crate::view::default_layer_color(l, copper);
-                    let mut c = p.layer_colors.get(&name).map_or(default, |&v| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8));
-                    ui.label(&name);
-                    if ui.color_edit_button_srgba(&mut c).changed() {
-                        if c == default {
-                            p.layer_colors.remove(&name);
-                        } else {
-                            p.layer_colors.insert(name.clone(), (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32);
-                        }
-                    }
-                    if p.layer_colors.contains_key(&name) {
-                        if ui.small_button("Reset").clicked() {
-                            p.layer_colors.remove(&name);
-                        }
-                    } else {
-                        ui.label(RichText::new("default").color(t.form_dim).small());
-                    }
-                    ui.end_row();
-                }
-            });
-        });
-    }
-
     /// The draft keymap, loaded for the preset `p` names.
     fn draft_map(&mut self, p: &Prefs) -> &mut Keymap {
         if self.prefs_ui.map.as_ref().map(|m| m.0) != Some(p.keymap) {
@@ -1190,7 +1143,8 @@ mod tests {
             sheet_portrait: true,
             sheet_template: "Compact".into(),
             output_dir: "/tmp/fab".into(),
-            layer_colors: BTreeMap::from([("Top Layer".to_string(), 0x12AB34), ("Mid-Layer 1".to_string(), 0xFFFFFF)]),
+            board_colors: crate::view::ColorSet::Daylight,
+            layer_colors: [[("Top Layer".to_string(), 0x12AB34), ("Mid-Layer 1".to_string(), 0xFFFFFF)].into(), Default::default(), Default::default(), [("Top Layer".to_string(), 0x00AB34)].into()],
             cross_select: false,
             cross_net: false,
             key_feedback: false,

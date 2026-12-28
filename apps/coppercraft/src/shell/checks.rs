@@ -9,7 +9,7 @@ use coppercraft_engine::commands::NO_ERC_RULES;
 use coppercraft_drc::Rat;
 use coppercraft_model::geom::Point;
 use coppercraft_model::{Id, Project, pcb, sch};
-use egui::{Color32, Pos2, Stroke, pos2, vec2};
+use egui::{Pos2, Stroke, pos2, vec2};
 use std::collections::HashMap;
 use serde_json::json;
 
@@ -60,7 +60,7 @@ pub fn rats<'a>(cache: &'a mut super::board_open::Rats, b: &pcb::Board, before: 
 /// Thin lines for the unrouted connections.
 pub fn draw_rats(p: &egui::Painter, xf: &view::Xf, rats: &[Rat]) {
     for r in rats {
-        p.line_segment([xf.p(r.a), xf.p(r.b)], Stroke::new(1.0, Color32::from_rgb(0xE8, 0xE8, 0xB0)));
+        p.line_segment([xf.p(r.a), xf.p(r.b)], Stroke::new(1.0, view::palette().unrouted()));
     }
 }
 
@@ -114,8 +114,9 @@ fn draw_connection_badge(p: &egui::Painter, at: Pos2, style: MarkStyle) -> Pos2 
     let dx = if at.x + 24.0 > clip.right() { -14.0 } else { 14.0 };
     let dy = if at.y - 24.0 < clip.top() { 14.0 } else { -14.0 };
     let c = at + vec2(dx, dy);
-    let ink = if style == MarkStyle::Open { Color32::from_rgb(255, 199, 115) } else { Color32::from_rgb(138, 216, 254) };
-    let dark = Color32::from_rgb(22, 27, 34);
+    let palette = view::palette();
+    let ink = if style == MarkStyle::Open { palette.open_mark() } else { palette.thermal_mark() };
+    let dark = palette.mark_ground();
     p.line_segment([at, c], Stroke::new(2.5, dark));
     p.line_segment([at, c], Stroke::new(1.0, ink));
     p.circle(c, 8.5, dark, Stroke::new(1.3, ink));
@@ -134,7 +135,8 @@ fn draw_connection_badge(p: &egui::Painter, at: Pos2, style: MarkStyle) -> Pos2 
 }
 
 pub(super) fn draw_marks(p: &egui::Painter, xf: &view::Xf, board: usize, marks: &[DrcMarker], hover: Option<Pos2>) {
-    let generic = Stroke::new(2.0, Color32::from_rgb(0x30, 0xFF, 0x70));
+    let palette = view::palette();
+    let generic = Stroke::new(2.0, palette.rule_mark());
     let mut hovered = None;
     for m in marks {
         let at = xf.p(m.at);
@@ -142,6 +144,9 @@ pub(super) fn draw_marks(p: &egui::Painter, xf: &view::Xf, board: usize, marks: 
             continue;
         }
         let c = if m.style == MarkStyle::Rule {
+            if let Some(ground) = palette.rule_ground() {
+                p.circle_filled(at, 11.0, ground);
+            }
             p.circle_stroke(at, 9.0, generic);
             p.line_segment([at + vec2(-4.0, -4.0), at + vec2(4.0, 4.0)], generic);
             p.line_segment([at + vec2(-4.0, 4.0), at + vec2(4.0, -4.0)], generic);

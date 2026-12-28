@@ -142,7 +142,7 @@ impl Shell {
         }
         let Some((at, pair, hint, sel)) = st().offer.as_ref().map(|o| (o.at, o.pair.clone(), o.hint.clone(), o.sel)) else { return };
         let c = xf.p(at);
-        p.circle_stroke(c, 6.0, egui::Stroke::new(1.5, Color32::from_rgb(0x40, 0xE0, 0xFF)));
+        p.circle_stroke(c, 6.0, egui::Stroke::new(1.5, crate::view::on_board(Color32::from_rgb(0x40, 0xE0, 0xFF))));
         let mut chosen = None;
         super::via_pick::list_popup(ctx, "pair_offer", c, 200.0, |ui| {
             ui.strong(format!("{pair} is a differential pair"));
