@@ -24,7 +24,7 @@
   {"command": "pcb.component.place", "params": {"board": 0, "designator": "C1", "at": ["9mm", "4mm"], "rotation": 90}},
   {"command": "pcb.component.place", "params": {"board": 0, "designator": "R1", "at": ["13mm", "10mm"]}},
   {"command": "pcb.component.place", "params": {"board": 0, "designator": "D1", "at": ["19mm", "10mm"], "rotation": 180}},
-  {"command": "pcb.component.place", "params": {"board": 0, "designator": "LOGO1", "at": ["12.5mm", "6.5mm"]}},
+  {"command": "pcb.component.place", "params": {"board": 0, "designator": "LOGO1", "at": ["12.5mm", "5.3mm"]}},
   {"command": "pcb.route", "params": {"from": "J1.1", "to": "R1.1", "width": "0.4mm"}},
   {"command": "pcb.route", "params": {"from": "R1.2", "to": "D1.2", "width": "0.25mm"}},
   {"command": "pcb.route", "params": {"from": "J1.1", "to": "C1.2", "width": "0.4mm", "through": [["9mm", "8.77mm"]]}},

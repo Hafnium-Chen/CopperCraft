@@ -1168,7 +1168,7 @@ mod tests {
         assert_eq!(n.get("VIN").unwrap().pins.len(), 3);
         assert_eq!(n.get("GND").unwrap().pins.len(), 3);
         let b = &s.project.boards[0];
-        assert_eq!(b.components.len(), 4);
+        assert_eq!(b.components.len(), 5, "four parts and the logo");
         for c in &b.components {
             for i in &c.footprint.items {
                 if let pcb::Kind::Pad(p) = &i.kind {
