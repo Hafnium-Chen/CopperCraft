@@ -274,6 +274,13 @@ impl Sink {
         Self { shapes: vec![], mesh: Default::default(), clip, metal: palette.metal(), pour: palette.pour(true) }
     }
 
+    /// The fill of poured copper drawn in `c`: as see-through as the colour set has it, else opaque
+    /// and a little darker than the tracks.
+    pub(super) fn pour_fill(&self, c: Color32) -> Color32 {
+        let [r, g, b, _] = c.gamma_multiply(0.75).to_array();
+        self.pour.map_or(Color32::from_rgba_premultiplied(r, g, b, c.a()), |strength| c.gamma_multiply(strength))
+    }
+
     fn clip_rect(&self) -> egui::Rect {
         self.clip
     }
@@ -471,8 +478,7 @@ pub(super) fn prim(p: &mut Sink, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c:
             // The poured copper, with its clearance cutouts, a little darker than tracks so the
             // tracks and pads on top still read. Darkening the RGB keeps the layer's opacity.
             // Then draw the original outline, dashed.
-            let [r, g, b, _] = c.gamma_multiply(0.75).to_array();
-            let fill = p.pour.map_or(Color32::from_rgba_premultiplied(r, g, b, c.a()), |strength| c.gamma_multiply(strength));
+            let fill = p.pour_fill(c);
             let c = p.pour.map_or(c, |strength| c.gamma_multiply(strength.max(0.4)));
             p.mesh(xf, fill, tess, || Tess::polygons(&pour.fill));
             let mut pts: Vec<Pos2> = pour.outline.iter().map(|q| xf.p(*q)).collect();
