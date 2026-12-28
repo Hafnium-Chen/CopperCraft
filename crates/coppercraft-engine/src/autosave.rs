@@ -509,7 +509,7 @@ fn real(p: &Path) -> PathBuf {
 /// edits, which stay autosaved. One still [`waiting`] stays as it is, and is returned.
 pub fn saved(s: &Session, old: Option<&Path>) -> Option<Pending> {
     let _files = lock_files();
-    let was = old.map_or_else(|| s.unsaved_autosave.clone(), |p| own_dir(s, p));
+    let was = old.map_or_else(|| s.unsaved_autosave.clone(), |p| own_dir_of(&s.unsaved_autosave, s.waiting.as_ref(), p));
     let dir = dir_of(s);
     remove_own(s, &was);
     remove_own(s, &dir);
@@ -771,10 +771,8 @@ impl Timer {
     /// Autosave if due. Returns the file being written, or the error to show. The write runs in
     /// the background; [`Timer::wait`] waits for it.
     pub fn tick(&mut self, s: &Session) -> Option<Result<PathBuf, String>> {
-        if let Some(result) = self.poll() {
-            if let Err(e) = result {
-                return Some(Err(e));
-            }
+        if let Some(Err(e)) = self.poll() {
+            return Some(Err(e));
         }
         if self.running.is_some() {
             return None;
@@ -899,7 +897,7 @@ mod tests {
         finish(&mut timer);
         assert!(timer.tick(&s).is_some(), "the edit made during the write is still due");
         finish(&mut timer);
-        let text = std::fs::read_to_string(dir_for(&file).join(PROJECT)).unwrap();
+        let text: String = tree(&dir_for(&file)).iter().map(|(_, bytes)| String::from_utf8_lossy(bytes)).collect();
         assert!(text.contains("One") && text.contains("Two"), "{text}");
         let_go(&s);
         let _ = std::fs::remove_dir_all(dir);
