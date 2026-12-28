@@ -19,13 +19,13 @@ use coppercraft_engine::Sel;
 
 mod gpu;
 mod inset;
+mod marker;
 mod picture;
 mod place;
 mod roll;
 pub(super) use inset::Inset;
 use picture::{Draw, Picture, mouse, ray};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-mod marker;
 mod space_mouse;
 
 // A project replacement can reuse edit counts and board indices. The model generation
