@@ -298,6 +298,17 @@ fn unit_letter(unit: u32) -> char {
     (b'A' + (unit.clamp(1, 26) - 1) as u8) as char
 }
 
+/// The datasheet's recommended pads as outlines, each with its name.
+fn datasheet_pads(p: &egui::Painter, xf: &view::Xf, part: &coppercraft_parts::Part) {
+    let ds = view::on_board(Color32::from_rgb(0xFF, 0xB0, 0x20));
+    for q in coppercraft_parts::datasheet::recorded_pads(part) {
+        let nm = |v: f64| (v * 1e6) as Coord;
+        let r = egui::Rect::from_two_pos(xf.p(pt(nm(q.x - q.w / 2.0), nm(q.y - q.h / 2.0))), xf.p(pt(nm(q.x + q.w / 2.0), nm(q.y + q.h / 2.0))));
+        p.rect_stroke(r, 0.0, Stroke::new(1.5, ds), egui::StrokeKind::Middle);
+        p.text(r.center_top() - vec2(0.0, 2.0), Align2::CENTER_BOTTOM, format!("DS {}", q.name), FontId::proportional(11.0), ds);
+    }
+}
+
 impl Shell {
     /// The open part and whether its symbol (not its footprint) is the active document.
     pub(in crate::shell) fn pe_active(&self) -> Option<(coppercraft_parts::Part, bool)> {
@@ -721,13 +732,7 @@ impl Shell {
             view::board(&p, &xf, &b, &looks, pcb::Layer::Copper(0), None);
             // The datasheet's recommended pads as outlines over ours, to see the difference.
             if self.pn.pe.land {
-                let ds = view::on_board(Color32::from_rgb(0xFF, 0xB0, 0x20));
-                for q in coppercraft_parts::datasheet::recorded_pads(&part) {
-                    let nm = |v: f64| (v * 1e6) as Coord;
-                    let r = egui::Rect::from_two_pos(xf.p(pt(nm(q.x - q.w / 2.0), nm(q.y - q.h / 2.0))), xf.p(pt(nm(q.x + q.w / 2.0), nm(q.y + q.h / 2.0))));
-                    p.rect_stroke(r, 0.0, Stroke::new(1.5, ds), egui::StrokeKind::Middle);
-                    p.text(r.center_top() - vec2(0.0, 2.0), Align2::CENTER_BOTTOM, format!("DS {}", q.name), FontId::proportional(11.0), ds);
-                }
+                datasheet_pads(&p, &xf, &part);
             }
         }
         // Clicks, and a preview of what the next click makes.
