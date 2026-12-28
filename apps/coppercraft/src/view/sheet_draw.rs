@@ -640,14 +640,15 @@ pub(super) fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: 
     }
     let (d, v) = labels;
     use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
-    text_in(p, xf, &part_text::get(c, DESIGNATOR_TEXT).font, d.at, &d.text, d.size, align(d.anchor), d.angle, rgb(DESIGNATOR));
+    let face = |name| part_text::drawn_font(c, name, &pins.face);
+    text_in(p, xf, &face(DESIGNATOR_TEXT), d.at, &d.text, d.size, align(d.anchor), d.angle, rgb(DESIGNATOR));
     if let Some(v) = v {
-        text_in(p, xf, &part_text::get(c, COMMENT_TEXT).font, v.at, &v.text, v.size, align(v.anchor), v.angle, rgb(PARAMETER));
+        text_in(p, xf, &face(COMMENT_TEXT), v.at, &v.text, v.size, align(v.anchor), v.angle, rgb(PARAMETER));
     }
     // Visible parameters, each its own text as in Altium.
     let params = if SHOW_PARAMETERS.load(std::sync::atomic::Ordering::Relaxed) { coppercraft_model::params::component_params(c) } else { vec![] };
     for (_, l) in params {
-        text(p, xf, l.at, &l.text, l.size, align(l.anchor), l.angle, rgb(PARAMETER));
+        text_in(p, xf, &pins.face, l.at, &l.text, l.size, align(l.anchor), l.angle, rgb(PARAMETER));
     }
     if SHOW_HIDDEN_FIELDS.load(std::sync::atomic::Ordering::Relaxed) {
         // The parameters the part does not already draw, in grey under it.
