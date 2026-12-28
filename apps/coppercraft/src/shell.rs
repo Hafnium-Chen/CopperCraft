@@ -405,6 +405,7 @@ pub struct Shell {
     bom: bom_doc::State,
     oj: outjob_doc::State,
     jumps: jump::Jumps,
+    sx: sch_extra::Sx,
     /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
     st: sch_tools::State,
     ssnap: sch_snap::State,
@@ -545,6 +546,7 @@ impl Shell {
             bom: Default::default(),
             oj: Default::default(),
             jumps: Default::default(),
+            sx: Default::default(),
             st: Default::default(),
             ssnap: Default::default(),
             bar: Default::default(),

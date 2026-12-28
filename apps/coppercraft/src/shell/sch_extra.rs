@@ -7,7 +7,6 @@ use super::Shell;
 use crate::view;
 use egui::pos2;
 use serde_json::json;
-use std::sync::Mutex;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Ask {
@@ -17,13 +16,12 @@ enum Ask {
     NetColor,
 }
 
-struct Sx {
+#[derive(Default)]
+pub(super) struct Sx {
     ask: Option<Ask>,
     a: String,
     b: String,
 }
-
-static SX: Mutex<Sx> = Mutex::new(Sx { ask: None, a: String::new(), b: String::new() });
 
 const NETLISTS: &[(&str, &str, &str, bool)] = &[
     ("sch.design.netlist_for_project.protel", "protel", "NET", false),
@@ -88,18 +86,14 @@ impl Shell {
     }
 
     fn sx_ask(&mut self, ask: Ask, text: &str) {
-        let mut g = SX.lock().unwrap_or_else(|e| e.into_inner());
-        g.ask = Some(ask);
-        g.a = text.into();
-        g.b.clear();
+        self.sx.ask = Some(ask);
+        self.sx.a = text.into();
+        self.sx.b.clear();
     }
 
     /// The question windows.
     pub(super) fn sx_windows(&mut self, ctx: &egui::Context) {
-        let (ask, mut a, mut b) = {
-            let g = SX.lock().unwrap_or_else(|e| e.into_inner());
-            (g.ask, g.a.clone(), g.b.clone())
-        };
+        let (ask, mut a, mut b) = (self.sx.ask, self.sx.a.clone(), self.sx.b.clone());
         if let Some(kind) = ask {
             let (mut go, mut cancel) = (false, false);
             let (title, hint, button) = match kind {
@@ -124,13 +118,10 @@ impl Shell {
                 Part::Status => {}
             });
             go |= shown.enter;
-            {
-                let mut g = SX.lock().unwrap_or_else(|e| e.into_inner());
-                g.a = a.clone();
-                g.b = b.clone();
-                if shown.close || cancel || go {
-                    g.ask = None;
-                }
+            self.sx.a = a.clone();
+            self.sx.b = b.clone();
+            if shown.close || cancel || go {
+                self.sx.ask = None;
             }
             if go {
                 self.sx_run(kind, a.trim(), b.trim());
