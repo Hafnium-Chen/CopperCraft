@@ -21,8 +21,6 @@ use std::rc::Rc;
 
 /// The height of a folder's line in the list.
 const FOLDER: f32 = 28.0;
-/// The blue the picked part's symbol is drawn in, not the accent.
-const SYMBOL_BLUE: Color32 = Color32::from_rgb(0x3A, 0x88, 0xEE);
 
 /// The library as the panel last read it: how many parts it has, the project's and the added
 /// libraries' among them, the changes to it ([`Panel::changed`]) and the project that is open.
@@ -468,7 +466,7 @@ impl Shell {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let t = Tokens::get();
-                if picture(ui, wide, t.control_fill, "Symbol", "Double-click to edit the symbol", |painter, r| symbol(painter, r, &p.part.symbol, p.symbol, SYMBOL_BLUE)) {
+                if picture(ui, wide, t.control_fill, "Symbol", "Double-click to edit the symbol", |painter, r| symbol(painter, r, &p.part.symbol, p.symbol, crate::shell::accent::DRAWN_BLUE)) {
                     *act = Some(Do::Edit(id.clone()));
                 }
                 let name = if p.part.footprint.name.is_empty() { "No footprint" } else { &p.part.footprint.name };
