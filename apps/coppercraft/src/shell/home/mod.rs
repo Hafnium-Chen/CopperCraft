@@ -83,6 +83,8 @@ pub struct State {
     /// What's new lists every release instead of the running one.
     pub(super) all_notes: bool,
     pub(super) error: Option<String>,
+    /// The open project's path, and the same as Recent lists it: asked of the disk once.
+    real: Option<(PathBuf, PathBuf)>,
     /// The project open now, as last written to open.txt.
     kept: Option<PathBuf>,
     /// Opening the last session's project: Home stays in front.
@@ -108,7 +110,7 @@ impl State {
         }
         let used = !recent.is_empty() || has_settings(dir.as_deref());
         let pictures = pictures::Pictures::new(dir.as_deref());
-        let mut state = Self { active: show, dir, recent, pinned, used, opened, search: String::new(), pictures, examples: vec![], all_notes: false, error: None, kept: None, resuming: false };
+        let mut state = Self { active: show, dir, recent, pinned, used, opened, search: String::new(), pictures, examples: vec![], all_notes: false, error: None, real: None, kept: None, resuming: false };
         state.trim();
         state
     }
@@ -154,6 +156,8 @@ impl State {
         self.recent.insert(0, path.clone());
         self.trim();
         self.write();
+        // A save may have put a file where there was none.
+        self.real = None;
         Some(path)
     }
 
@@ -194,7 +198,11 @@ impl State {
         let _ = std::fs::create_dir_all(dir);
         for (name, text) in [("recent.txt", recent), ("pinned.txt", pinned)] {
             let file = dir.join(name);
-            let _ = if text.is_empty() { std::fs::remove_file(file) } else { std::fs::write(file, text) };
+            if text.is_empty() {
+                let _ = std::fs::remove_file(file);
+            } else {
+                let _ = coppercraft_model::file::write_atomic(&file, text.as_bytes());
+            }
         }
     }
 }
@@ -397,8 +405,12 @@ impl Shell {
     }
 
     /// The file of the project that is open, as Recent lists it.
-    fn home_open_now(&self) -> Option<PathBuf> {
-        self.session.path.as_ref().map(|p| p.canonicalize().unwrap_or_else(|_| p.clone()))
+    fn home_open_now(&mut self) -> Option<PathBuf> {
+        let path = self.session.path.as_ref()?;
+        if self.home.real.as_ref().is_none_or(|(of, _)| of != path) {
+            self.home.real = Some((path.clone(), path.canonicalize().unwrap_or_else(|_| path.clone())));
+        }
+        self.home.real.as_ref().map(|(_, real)| real.clone())
     }
 
     /// Build the example as a background task so a big board never freezes the window.
@@ -625,6 +637,7 @@ fn shortcuts(ui: &mut Ui, two: bool) {
     } else {
         rows.iter().for_each(|(keys, what)| shortcut_row(ui, keys, what));
     }
+    ui.label(RichText::new("Press the letters one after another, in the editor.").color(Tokens::get().file_dim));
 }
 
 fn version_line(ui: &mut Ui) {
@@ -899,7 +912,7 @@ mod tests {
         for (path, cutout) in [(&board, true), (&sheet, false)] {
             show(&ctx, &mut shell, path);
             let card = shell.home.pictures.card(path).unwrap();
-            assert!(!card.missing && card.texture.is_some() && card.cutout == cutout, "{}", path.display());
+            assert!(card.missing.is_none() && card.texture.is_some() && card.cutout == cutout, "{}", path.display());
         }
         assert_eq!(shell.home.pictures.drawn.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert!(shell.session.path.is_none() && shell.session.project.name == name, "Home opened a project");
@@ -947,9 +960,9 @@ mod tests {
         assert_eq!(shell.home.recent(), home.recent());
         assert_eq!(shell.home.pinned, [paths[0].clone()]);
         show(&ctx, &mut shell, &paths[5]);
-        assert!(shell.home.pictures.card(&paths[5]).unwrap().missing);
+        assert_eq!(shell.home.pictures.card(&paths[5]).unwrap().missing, Some("File not found"));
         show(&ctx, &mut shell, &paths[6]);
-        assert!(!shell.home.pictures.card(&paths[6]).unwrap().missing);
+        assert_eq!(shell.home.pictures.card(&paths[6]).unwrap().missing, None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -969,5 +982,107 @@ mod tests {
         ctx.run_ui(egui::RawInput::default(), |ui| drop(shell.home_body(ui))).textures_delta.clear();
         assert!(ctx.memory(|m| m.has_focus(egui::Id::unique("home-search"))));
         assert!(shell.home.search.is_empty(), "the slash was typed into the box");
+    }
+
+    /// Clear Recent Projects deletes pictures, not whatever else is in their folder.
+    #[test]
+    fn only_our_own_pictures_are_deleted() {
+        let dir = scratch("ours");
+        let pictures_dir = dir.join("pictures");
+        std::fs::create_dir_all(&pictures_dir).unwrap();
+        let ours = [pictures::file(&pictures_dir, Path::new("/a.ccprj")), pictures_dir.join("0123456789abcdef.42.part")];
+        let theirs = ["holiday.png", "0123456789abcdef.txt", "0123.png"].map(|n| pictures_dir.join(n));
+        for f in ours.iter().chain(&theirs) {
+            std::fs::write(f, "x").unwrap();
+        }
+        let mut home = State::at(Some(dir.clone()), true);
+        home.clear_recent();
+        home.pictures.settle();
+        assert!(ours.iter().all(|f| !f.exists()), "ours stayed");
+        assert!(theirs.iter().all(|f| f.exists()), "a file that is not ours was deleted");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A picture drawn after Home read the files is read again.
+    #[test]
+    fn a_picture_drawn_later_is_read_again() {
+        let dir = scratch("again");
+        let project = dir.join("Board.ccprj");
+        std::fs::write(&project, "").unwrap();
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.home = State::at(Some(dir.join("data")), true);
+        shell.home.recent = vec![project.clone()];
+        show(&ctx, &mut shell, &project);
+        assert!(shell.home.pictures.card(&project).unwrap().texture.is_none());
+        let script: Vec<serde_json::Value> = serde_json::from_str(EXAMPLES[0].source).unwrap();
+        for c in &script {
+            shell.session.run(c["command"].as_str().unwrap(), c["params"].clone()).unwrap();
+        }
+        shell.home.pictures.draw(&project, &shell.session.project);
+        shell.home.pictures.settle();
+        let start = std::time::Instant::now();
+        while shell.home.pictures.card(&project).unwrap().texture.is_none() {
+            assert!(start.elapsed().as_secs() < 60);
+            show(&ctx, &mut shell, &project);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The open project's path is asked of the disk once, not on every frame.
+    #[test]
+    fn the_open_project_is_looked_up_once() {
+        let dir = scratch("real");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let project = dir.join("P.ccprj");
+        std::fs::write(&project, "").unwrap();
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.session.path = Some(dir.join("sub").join("..").join("P.ccprj"));
+        let first = shell.home_open_now().unwrap();
+        assert_eq!(first, project.canonicalize().unwrap());
+        std::fs::remove_file(&project).unwrap();
+        assert_eq!(shell.home_open_now(), Some(first));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// "/" leaves the keyboard alone while a window is over Home.
+    #[test]
+    fn slash_waits_for_windows_to_close() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.home.recent = vec!["/work/Tide.ccprj".into()];
+        let id = egui::Id::unique("home-search");
+        for window in [true, false] {
+            let mut frame = |events: Vec<egui::Event>| {
+                let input = egui::RawInput { events, ..Default::default() };
+                ctx.run_ui(input, |ui| {
+                    if window {
+                        egui::Window::new("Over Home").show(ui.ctx(), |ui| ui.label("x"));
+                    }
+                    drop(shell.home_body(ui));
+                })
+                .textures_delta
+                .clear();
+            };
+            frame(vec![]);
+            frame(vec![egui::Event::Text("/".into())]);
+            frame(vec![]);
+            assert_eq!(ctx.memory(|m| m.has_focus(id)), !window, "window: {window}");
+        }
+    }
+
+    /// Cards say a path as a person writes it, on Windows too.
+    #[test]
+    fn paths_read_as_a_person_writes_them() {
+        use super::super::export_window::tilde;
+        let sep = std::path::MAIN_SEPARATOR_STR;
+        let home = Path::new("/Users/me");
+        assert_eq!(tilde(&home.join("boards"), Some(home)), format!("~{sep}boards"));
+        assert_eq!(tilde(Path::new(r"\\?\C:\Work"), None), r"C:\Work");
+        assert_eq!(tilde(Path::new(r"\\?\UNC\nas\work"), None), r"\\nas\work");
+        #[cfg(windows)]
+        assert_eq!(tilde(Path::new(r"\\?\C:\Users\me\Boards"), Some(Path::new(r"C:\Users\me"))), r"~\Boards");
     }
 }

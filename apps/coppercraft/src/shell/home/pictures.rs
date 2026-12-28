@@ -17,13 +17,19 @@ const HEIGHT: u32 = 320;
 
 /// What Home knows about one project once its files were looked at.
 pub(super) struct Card {
-    pub missing: bool,
+    /// What to say when the project is not where it was.
+    pub missing: Option<&'static str>,
     pub texture: Option<TextureHandle>,
     /// A board cut out of its background, to be shown whole; a sheet fills the card instead.
     pub cutout: bool,
 }
 
-type Loaded = (PathBuf, bool, Option<ColorImage>);
+/// What the threads tell Home.
+enum News {
+    Read(PathBuf, Option<&'static str>, Option<ColorImage>),
+    /// Its file changed. Only the path: nothing drains this while Home is not shown.
+    Drawn(PathBuf),
+}
 
 /// Changes to the folder, done one at a time in the order asked, so that a picture still being
 /// drawn cannot come back after it was removed.
@@ -39,8 +45,8 @@ enum Job {
 pub(super) struct Pictures {
     dir: Option<PathBuf>,
     worker: Option<Sender<Job>>,
-    tx: Sender<Loaded>,
-    rx: Receiver<Loaded>,
+    tx: Sender<News>,
+    rx: Receiver<News>,
     cards: HashMap<PathBuf, Card>,
     asked: HashSet<PathBuf>,
     /// Pictures asked for and not here yet.
@@ -97,8 +103,15 @@ impl Pictures {
             self.asked.clear();
         }
         self.pass = pass;
-        while let Ok((path, missing, image)) = self.rx.try_recv() {
+        while let Ok(news) = self.rx.try_recv() {
             self.waiting = self.waiting.saturating_sub(1);
+            let (path, missing, image) = match news {
+                News::Read(path, missing, image) => (path, missing, image),
+                News::Drawn(path) => {
+                    self.asked.remove(&path);
+                    continue;
+                }
+            };
             let cutout = image.as_ref().is_some_and(|i| i.pixels.first().is_some_and(|p| p.a() < 255));
             let options = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
             let texture = image.map(|i| ctx.load_texture("home-project", i, options));
@@ -112,7 +125,8 @@ impl Pictures {
             std::thread::spawn(move || {
                 for path in new {
                     let image = dir.as_ref().and_then(|d| image::open(file(d, &path)).ok()).map(|i| color(&i.to_rgba8()));
-                    let _ = tx.send((path.clone(), !path.exists(), image));
+                    let missing = (!path.exists()).then(|| if path.parent().is_some_and(Path::is_dir) { "File not found" } else { "Folder not found" });
+                    let _ = tx.send(News::Read(path, missing, image));
                 }
             });
         }
@@ -146,7 +160,14 @@ fn color(image: &RgbaImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw())
 }
 
-fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<Loaded>, drawn: &AtomicUsize) {
+/// Whether a file in the pictures folder is one [`file`] or [`save`] names.
+fn ours(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let hash = name.split('.').next().unwrap_or_default();
+    hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && (name.ends_with(".png") || name.ends_with(".part"))
+}
+
+fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<News>, drawn: &AtomicUsize) {
     for job in queue {
         match job {
             Job::Draw(path, project) => {
@@ -154,11 +175,10 @@ fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<Loaded>, drawn: &AtomicUs
                 // A design the renderer cannot take gets the plain symbol.
                 let image = std::panic::catch_unwind(|| picture(&project)).ok().flatten();
                 let to = file(dir, &path);
-                let kept = image.filter(|i| save(&to, i).is_ok());
-                if kept.is_none() {
+                if image.is_none_or(|i| save(&to, &i).is_err()) {
                     let _ = std::fs::remove_file(&to);
                 }
-                let _ = tx.send((path, false, kept.as_ref().map(color)));
+                let _ = tx.send(News::Drawn(path));
             }
             Job::Remove(path) => {
                 let _ = std::fs::remove_file(file(dir, &path));
@@ -166,7 +186,7 @@ fn work(dir: &Path, queue: &Receiver<Job>, tx: &Sender<Loaded>, drawn: &AtomicUs
             Job::Keep(kept) => {
                 let kept: Vec<PathBuf> = kept.iter().map(|p| file(dir, p)).collect();
                 for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                    if !kept.contains(&entry.path()) {
+                    if ours(&entry.path()) && !kept.contains(&entry.path()) {
                         let _ = std::fs::remove_file(entry.path());
                     }
                 }

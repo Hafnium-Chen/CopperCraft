@@ -2,6 +2,7 @@
 //! begin in the header and the examples below.
 
 use super::*;
+use super::super::export_window::tilde;
 
 /// The least a project card is wide.
 const CARD: f32 = 210.0;
@@ -16,24 +17,21 @@ pub(super) struct Project {
     open: bool,
 }
 
-/// The folder of `path`, with the home folder as "~".
-fn folder(path: &Path) -> String {
-    let dir = path.parent().map(|d| d.display().to_string()).unwrap_or_default();
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && dir.starts_with(&home) => format!("~{}", &dir[home.len()..]),
-        _ => dir,
-    }
+/// `path` as a card says it.
+fn shown(path: &Path) -> String {
+    tilde(path, std::env::home_dir().as_deref())
 }
 
 impl Shell {
-    pub(super) fn home_projects(&self) -> Vec<Project> {
-        let (open, now, home) = (self.home_open_now(), now(), &self.home);
+    pub(super) fn home_projects(&mut self) -> Vec<Project> {
+        let (open, now) = (self.home_open_now(), now());
+        let home = &self.home;
         let needle = home.search.trim().to_lowercase();
         home.recent
             .iter()
             .map(|path| Project {
                 name: path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                folder: folder(path),
+                folder: path.parent().map(shown).unwrap_or_default(),
                 when: home.opened.get(path).filter(|s| **s > 0).map(|s| ago(now, *s)).unwrap_or_default(),
                 pinned: home.pinned.contains(path),
                 open: open.as_ref() == Some(path),
@@ -83,7 +81,9 @@ impl Shell {
         let one_line = 160.0 + search + buttons <= width;
         let id = egui::Id::unique("home-search");
         // "/" goes to the search box, unless something is being typed.
-        if !ui.ctx().egui_wants_keyboard_input() {
+        // Not while a window or a menu is over Home.
+        let covered = ui.ctx().memory(|m| m.areas().visible_layer_ids().iter().any(|l| matches!(l.order, egui::Order::Middle | egui::Order::Foreground)));
+        if !covered && !ui.ctx().egui_wants_keyboard_input() {
             let slash = |e: &egui::Event| matches!(e, egui::Event::Text(s) if s == "/");
             if ui.input(|i| i.events.iter().any(slash)) {
                 ui.input_mut(|i| i.events.retain(|e| !slash(e)));
@@ -188,7 +188,10 @@ impl Shell {
         let t = Tokens::get();
         let mut act = None;
         let seen = self.home.pictures.card(&p.path);
-        let missing = seen.is_some_and(|c| c.missing);
+        // Nothing is said of a picture until its file was looked at.
+        let loaded = seen.is_some();
+        let gone = seen.and_then(|c| c.missing);
+        let missing = gone.is_some();
         let ph = (w * 0.49).round();
         let (name, open) = (if missing { format!("{} (missing)", p.name) } else { p.name.clone() }, if p.open { ", open now" } else { "" });
         let (r, _) = ui.allocate_exact_size(vec2(w, ph + 52.0), Sense::hover());
@@ -205,9 +208,10 @@ impl Shell {
             Some((tex, false)) => {
                 egui::Image::new((tex.id(), pic.size())).corner_radius(well).paint_at(ui, pic);
             }
+            None if !loaded => {}
             None => {
                 paint_glyph(ui.painter(), Rect::from_center_size(pic.center() - vec2(0.0, 10.0), Vec2::splat(28.0)), if missing { "gone" } else { "board" }, t.file_dim);
-                let words = if missing { "Folder not found" } else { "Picture comes after the next save" };
+                let words = gone.unwrap_or("Picture comes after the next save");
                 let words = wrapped(ui, words, 12.5, t.file_dim, w - 16.0, 2);
                 ui.painter().galley(pos2(pic.center().x - words.size().x / 2.0, pic.center().y + 12.0), words, t.file_dim);
             }
@@ -223,7 +227,7 @@ impl Shell {
         let room = w - 30.0 - when.size().x;
         ui.painter().galley(pos2(r.right() - 11.0 - when.size().x, pic.bottom() + 36.0 - when.size().y / 2.0), when, t.file_dim);
         line(ui, r.left() + 11.0, pic.bottom() + 36.0, &p.folder, FontId::proportional(12.0), t.file_dim, room);
-        let resp = resp.on_hover_text(format!("{}\n{}", p.name, p.path.display()));
+        let resp = resp.on_hover_text(format!("{}\n{}", p.name, shown(&p.path)));
         if resp.clicked() {
             act = Some(Act::Recent(p.path.clone()));
         }

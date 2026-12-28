@@ -79,15 +79,18 @@ impl Shell {
         let (r, _) = ui.allocate_exact_size(vec2(full, top + caption), Sense::hover());
         let ledge = r.top() + top;
         let p = ui.painter();
+        // One mesh for the dots: there are over a thousand.
+        let mut dots = egui::Mesh::default();
         let mut y = r.top() + 10.0;
         while y < ledge {
             let mut x = r.left() + 10.0;
             while x < r.right() {
-                p.circle_filled(pos2(x, y), 1.0, t.file_border);
+                dots.add_colored_rect(Rect::from_center_size(pos2(x, y), Vec2::splat(2.0)), t.file_border);
                 x += 20.0;
             }
             y += 20.0;
         }
+        p.add(egui::Shape::mesh(dots));
         p.rect_filled(Rect::from_min_max(pos2(r.left(), ledge), r.max), 0.0, t.file_surface);
         p.hline(r.x_range(), ledge + 1.0, Stroke::new(3.0, COPPER));
         p.hline(r.x_range(), r.top(), Stroke::new(1.0, t.file_border));
