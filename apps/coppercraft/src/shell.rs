@@ -218,6 +218,16 @@ impl Doc {
         Self { key, name, kind, index, zoom: 0.12, fit: Some(fit), centre: pos2(5500.0, 4250.0), drawn: None }
     }
 
+    /// The project sheet this tab shows; None for a board, a part, a report or any other page.
+    pub fn sheet(&self) -> Option<usize> {
+        (self.kind == DocKind::Schematic && self.index < panels::PART_DOC).then_some(self.index)
+    }
+
+    /// The project board this tab shows; None for a sheet, a part, a report or any other page.
+    pub fn board(&self) -> Option<usize> {
+        (self.kind == DocKind::Pcb && self.index < panels::PART_DOC).then_some(self.index)
+    }
+
     /// Centre on `r` with some of what is round it.
     fn look_at(&mut self, r: coppercraft_model::geom::Rect) {
         let mil = |v: i64| v as f32 / view::NM_PER_MIL;

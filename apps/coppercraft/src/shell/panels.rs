@@ -393,11 +393,11 @@ impl Shell {
     // ---- helpers shared by the panels
 
     fn pn_board(&self) -> Option<usize> {
-        self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index)
+        self.board_index()
     }
 
     fn pn_sheet(&self) -> Option<usize> {
-        self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| d.index)
+        self.sheet_index()
     }
 
     /// A typed length: a bare number is in the current units.

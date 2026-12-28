@@ -712,7 +712,7 @@ impl Shell {
         });
         match hit {
             Some((si, id, r)) => {
-                if let Some(d) = self.docs.iter().position(|d| d.kind == super::DocKind::Schematic && d.index == si) {
+                if let Some(d) = self.docs.iter().position(|d| d.sheet() == Some(si)) {
                     self.active = d;
                 }
                 let _ = self.session.run("edit.select", json!({"items": [Sel::Sheet { sheet: si, id }]}));

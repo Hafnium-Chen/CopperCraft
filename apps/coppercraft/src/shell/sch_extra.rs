@@ -3,7 +3,7 @@
 //! design rules editor. The work itself is engine commands (`sch_audit.rs`, `sch_design.rs`).
 
 use super::dialog::{Part, Popup, Size, keep_focus, main_button};
-use super::{DocKind, Shell};
+use super::Shell;
 use crate::view;
 use egui::pos2;
 use serde_json::json;
@@ -62,7 +62,7 @@ impl Shell {
             "sch.design.design_rules" => match self.session.project.boards.len() {
                 0 => self.messages.push("Design Rules: the project has no board yet (Design > Update PCB Document makes one); rules live on the board".into()),
                 _ => {
-                    let board = self.docs.iter().find(|d| d.kind == DocKind::Pcb).map_or(0, |d| d.index);
+                    let board = self.docs.iter().find_map(|d| d.board()).unwrap_or(0);
                     self.open_rules_editor(board);
                 }
             },
@@ -187,7 +187,7 @@ impl Shell {
 
     /// Show sheet `sheet` centred on (x, y) nanometres, at a zoom that shows detail.
     fn sx_show(&mut self, sheet: usize, x: f64, y: f64) {
-        let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Schematic && d.index == sheet) else { return };
+        let Some(i) = self.docs.iter().position(|d| d.sheet() == Some(sheet)) else { return };
         let d = &mut self.docs[i];
         d.centre = pos2(x as f32 / view::NM_PER_MIL, y as f32 / view::NM_PER_MIL);
         d.zoom = d.zoom.max(0.5);

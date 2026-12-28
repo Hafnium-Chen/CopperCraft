@@ -12,7 +12,7 @@ pub(super) mod view;
 
 pub(super) use list::Line;
 use super::update_symbols::{self, LibraryUpdate};
-use super::{DocKind, Fit, Shell, fp_choose};
+use super::{Fit, Shell, fp_choose};
 use coppercraft_engine::Session;
 use coppercraft_engine::commands::eco::Change;
 use coppercraft_model::file::DocNames;
@@ -413,7 +413,7 @@ impl Shell {
             if back {
                 return;
             }
-            if let Some(i) = shell.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == board) {
+            if let Some(i) = shell.docs.iter().position(|d| d.board() == Some(board)) {
                 shell.active = i;
                 shell.docs[i].fit = Some(Fit::Objects);
             }
