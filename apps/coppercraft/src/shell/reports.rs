@@ -149,9 +149,9 @@ impl Shell {
         self.rep.measure.filter(|_| self.rep.measure_doc.is_none_or(|d| Some(d) == self.active_doc())).map(|_| "Measure Distance")
     }
 
-    /// The open document's kind and index, or None on Home.
+    /// The open sheet or board's kind and index, or None on Home and other pages.
     fn active_doc(&self) -> Option<(super::DocKind, usize)> {
-        self.docs.get(self.active).map(|d| (d.kind, d.index))
+        self.sheet_index().map(|i| (super::DocKind::Schematic, i)).or_else(|| self.board_index().map(|i| (super::DocKind::Pcb, i)))
     }
 
     /// Whether Measure Distance is in hand on the document it was started on; turning to another
@@ -415,7 +415,7 @@ mod tests {
     fn measure_distance_snaps_to_pins_on_a_sheet_and_esc_ends_it() {
         use coppercraft_model::geom::{Point, pt};
         let mut s = crate::shell::Shell::new(&egui::Context::default(), None);
-        s.active = s.docs.iter().position(|d| d.kind == super::super::DocKind::Schematic).expect("the new project has a sheet");
+        s.active = s.docs.iter().position(|d| d.sheet().is_some()).expect("the new project has a sheet");
         let sheet = s.sheet_index().expect("the sheet");
         let id = s.session.run("sch.place.part", serde_json::json!({"sheet": sheet, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1", "value": "10k"})).unwrap()["id"].as_u64().unwrap();
         let pins: Vec<Point> = s.session.project.sheets[sheet].items.iter().find_map(|i| match &i.kind {

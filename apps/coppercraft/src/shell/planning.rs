@@ -11,7 +11,7 @@ use super::board_edit::Edit;
 use super::prop_rows as rows;
 use super::tool_rows;
 use super::tools::{Click, Tool};
-use super::{DocKind, Shell};
+use super::Shell;
 use crate::view;
 use coppercraft_model::geom::{Point, ring_area};
 use coppercraft_model::{pcb, planning};
@@ -155,7 +155,7 @@ impl Shell {
     }
 
     fn plan_board(&self) -> Option<usize> {
-        self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index).filter(|_| self.board_index().is_some())
+        self.board_index()
     }
 
     /// Whether the active board document is in Board Planning Mode.
@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn planning_mode_splits_and_selects_regions() {
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        shell.active = shell.docs.iter().position(|d| d.board().is_some()).expect("the new project has a board");
         let bi = shell.board_index().unwrap();
         shell.session.run("pcb.outline.rect", json!({"board": bi, "a": [0, 0], "b": ["60mm", "30mm"]})).unwrap();
         assert!(!shell.plan_on());
@@ -379,7 +379,7 @@ mod tests {
     fn planning_mode_leaves_components_and_copper_alone() {
         use coppercraft_model::geom::{mm, pt};
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        shell.active = shell.docs.iter().position(|d| d.board().is_some()).expect("the new project has a board");
         let bi = shell.board_index().unwrap();
         shell.session.run("pcb.outline.rect", json!({"board": bi, "a": [0, 0], "b": ["60mm", "30mm"]})).unwrap();
         shell.session.run("pcb.place.footprint", json!({"board": bi, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R7"})).unwrap();
