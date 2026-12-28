@@ -6,7 +6,7 @@ use super::PART_DOC;
 use super::project_find::Hit;
 use super::project_libs::{self, Lib, LibDo, Made};
 use super::project_nodes::{At, Facts, Folds, Group, Line, Node, What, flatten, fold_all, tree};
-use crate::shell::panel_rows::{Fold, Glyph, ROW, Row, heading, tool};
+use crate::shell::panel_rows::{Fold, Glyph, ROW, Row, heading, line_text, tool};
 use crate::shell::prop_rows;
 use crate::shell::footprint_tools::{What as FpAsk, parts_text};
 use crate::shell::{DocKind, Shell, gerber_doc, outjob_doc, panel_fields, soon};
@@ -175,7 +175,8 @@ impl Shell {
         let unsaved = docs + libs.iter().filter(|l| l.dirty()).count();
         // A change to neither, such as a variant, is in the project file itself.
         let own = unsaved == 0 && self.session.dirty && path.is_some();
-        let facts = Facts { names: &names, order: &order, changed: &changed, libs, jobs, dir: dir.as_deref(), dirty: own || path.is_none(), checks: &self.pn.marks.checks(&self.session), git: self.pn.marks.git(), folder: &self.pn.marks.folder(), outside: self.pn.marks.outside() };
+        let missing = path.as_deref().map(|p| coppercraft_model::file::missing_documents(&self.session.project, p)).unwrap_or_default();
+        let facts = Facts { names: &names, order: &order, changed: &changed, libs, jobs, dir: dir.as_deref(), missing: &missing, dirty: own || path.is_none(), checks: &self.pn.marks.checks(&self.session), git: self.pn.marks.git(), folder: &self.pn.marks.folder(), outside: self.pn.marks.outside() };
         let nodes = Rc::new(tree(p, &facts));
         // The project's own file first: the rest are mostly in its folder.
         let files = dir.iter().flat_map(|d| [&names.project].into_iter().chain(&names.sheets).chain(&names.boards).map(|f| d.join(f))).chain(jobs.iter().cloned()).chain(libs.iter().filter_map(|l| l.path.clone()));
@@ -419,6 +420,9 @@ impl List<'_> {
     }
 
     fn node(&mut self, ui: &mut Ui, n: &Node, line: &Line) {
+        if matches!(n.what, What::Missing) {
+            return self.missing(ui, n);
+        }
         let (mut open, mut selected) = (true, false);
         if let What::Doc(kind, i) = n.what {
             if self.renaming.as_ref().is_some_and(|r| r.0 == kind && r.1 == i) {
@@ -444,6 +448,15 @@ impl List<'_> {
         });
     }
 
+    /// A listed file that was not on disk when the project opened. A click does nothing.
+    fn missing(&self, ui: &mut Ui, n: &Node) {
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), egui::Sense::hover());
+        let left = r.left() + Row::indent(n.depth);
+        let text = format!("{} (missing)", n.label);
+        line_text(ui, egui::Rect::from_min_max(egui::pos2(left, r.top()), r.max), egui::Align::Min, &text, egui::FontId::proportional(crate::shell::panel_rows::TEXT), ui.visuals().weak_text_color());
+        let _ = resp.on_hover_text(format!("{} is missing: put it back beside the project file and open the project again", n.file));
+    }
+
     fn name(&self, kind: DocKind, i: usize) -> String {
         self.shell.name_of(kind, i)
     }
@@ -454,6 +467,7 @@ impl List<'_> {
             What::Project => format!("{}\n{}\nRight-click for the project's menu", n.file, self.status),
             What::Sources => "The project's sheets, boards and panels".into(),
             What::Doc(..) => format!("{}{unsaved}{}", n.file, if open { "" } else { "\nClosed: click to open" }),
+            What::Missing => format!("{} is missing", n.file),
             What::Libraries => "The project's own library, and the ones added to it".into(),
             What::Lib(i) if self.libs[*i].remove.is_some() && self.libs[*i].parts.is_empty() && self.libs[*i].footprints.is_empty() => format!("{}\nNothing in it: the library file is missing or empty", n.file),
             What::Lib(_) => format!("{}{unsaved}", n.file),
@@ -470,6 +484,7 @@ impl List<'_> {
     fn click(&self, n: &Node, fold: Fold, arrow: bool) -> Option<Do> {
         match &n.what {
             What::Doc(kind, i) if !arrow => Some(Do::Open(*kind, *i)),
+            What::Missing => None,
             What::Variant(v) => n.note.is_empty().then(|| Do::Variant(v.clone())),
             What::Job(j) => Some(Do::OutJob(j.clone())),
             What::File(f) => Some(Do::File(f.clone())),
@@ -494,6 +509,7 @@ impl List<'_> {
                 entry(ui, "Add Existing to Project...", "A sheet, a board or a .cclib library from disk", "project.add_existing_to_project", self.todo);
             }
             What::Doc(kind, i) => self.doc_menu(ui, *kind, *i, open),
+            What::Missing => {}
             What::Libraries => project_libs::library_menu(ui, None, &mut ask),
             What::Lib(i) => project_libs::lib_menu(ui, &self.libs[*i], &mut ask),
             What::Variants | What::Variant(_) => entry(ui, "Variant Management...", "", "project.variants", self.todo),

@@ -267,10 +267,12 @@ fn a_missing_model_file_leaves_the_project_open_and_the_model_listed() {
     std::fs::write(&file, &p.models[0].step).unwrap();
     save(&bare, &header).unwrap();
     assert_eq!(open_bare().models, p.models);
-    // Any other document it names is still needed.
+    // A sheet whose file is missing is left out and named (#1294).
     let sheet = tree(&dir).into_keys().find(|f| f.ends_with(".ccsch")).unwrap();
     std::fs::remove_file(dir.join(&sheet)).unwrap();
-    assert!(open(&header).unwrap_err().to_string().contains(&sheet));
+    let bare = open_bare();
+    assert_eq!(bare.sheets.len() + 1, p.sheets.len());
+    assert_eq!(missing_documents(&bare, &header).iter().map(|e| listed_name(&e.rel)).collect::<Vec<_>>(), [sheet]);
 }
 
 #[test]
