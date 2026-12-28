@@ -500,7 +500,7 @@ mod tests {
         assert!(rig.window.contains(rig.shell.docs[board].to_screen(rig.window, place)));
     }
 
-    /// 3D Bodies in View Configuration, on a board and on a footprint.
+    /// 3D Bodies in Layers and Display, on a board and on a footprint.
     #[test]
     fn three_d_bodies_off_shows_the_bare_board_at_once() {
         let _held = view::BODIES_OFF.lock();

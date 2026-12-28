@@ -1,5 +1,5 @@
 //! The Projects panel: a small toolbar with the search field, then the project as one compact tree
-//! of its source documents, libraries, variants and outputs, with narrow check and git marks at
+//! of its documents, libraries, variants and outputs, with narrow check and git marks at
 //! the right edge. Altium's right-click menus are on every row that has one.
 
 use super::project_find::Hit;
@@ -44,7 +44,7 @@ enum Do {
 }
 
 /// What the tree was made from: it is made again when any of it changes. The project, its save
-/// state, the marks, the folder's output jobs.
+/// state, the marks, the folder's export sets.
 type TreeKey = (Made, u64, bool, u64, Vec<PathBuf>);
 /// The tree, the folds, the search text and the edits the search saw.
 type LinesKey = (u64, u64, String, u64);
@@ -343,7 +343,7 @@ fn new_menu(ui: &mut Ui, todo: &mut Option<Do>) {
     entry(ui, "PCB", "", "app.new.pcb", todo);
     entry(ui, "Schematic Library", "A new part in the project's library, opened in the symbol editor", "project.add_new_to_project.schematic_library", todo);
     entry(ui, "PCB Library", "A new footprint in the project's library, which parts can link to", "project.add_new_to_project.pcb_library", todo);
-    ui.menu_button("Output Job File", |ui| {
+    ui.menu_button("Export Set", |ui| {
         for (label, id) in [("JLCPCB", "template.outjob.jlcpcb"), ("PCBWay", "template.outjob.pcbway"), ("Custom...", "template.outjob.custom")] {
             entry(ui, label, "", id, todo);
         }
@@ -472,7 +472,7 @@ impl List<'_> {
             What::Lib(_) => format!("{}{unsaved}", n.file),
             What::Variants => "Which parts are fitted. Right-click for Variant Management".into(),
             What::Variant(_) => format!("{}{}", n.file, if n.note.is_empty() { "\nClick to make current" } else { "" }),
-            What::Outputs => "The project's Output Job files, which write the Gerber, drill and assembly files".into(),
+            What::Outputs => "The project's Export Sets, which write the Gerber, drill and assembly files".into(),
             What::Job(_) => format!("{}\nClick to open it, where Run All writes the fab files", n.file),
             What::Files => "What else is in the project's folder".into(),
             What::Dir(_) => n.file.clone(),
@@ -512,7 +512,7 @@ impl List<'_> {
             What::Libraries => project_libs::library_menu(ui, None, &mut ask),
             What::Lib(i) => project_libs::lib_menu(ui, &self.libs[*i], &mut ask),
             What::Variants | What::Variant(_) => entry(ui, "Variant Management...", "", "project.variants", self.todo),
-            What::Outputs | What::Job(_) => entry(ui, "New Output Job File", "", "app.new.output_job_file", self.todo),
+            What::Outputs | What::Job(_) => entry(ui, "New Export Set", "", "app.new.output_job_file", self.todo),
             What::Files => {}
             What::Dir(p) | What::File(p) => {
                 if ui.button("Show in Folder").clicked() {

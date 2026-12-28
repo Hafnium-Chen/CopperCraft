@@ -1,5 +1,5 @@
 //! What the Projects panel lists: one tree for a project (its sheets as the sheet symbols nest
-//! them, its boards, libraries, variants and output jobs), and the lines of it that show with
+//! them, its boards, libraries, variants and export sets), and the lines of it that show with
 //! some rows folded or while searching. Made when something changes, not on every frame.
 
 use super::project_find::{Hit, holds};
@@ -131,7 +131,7 @@ pub(super) fn tree(p: &Project, f: &Facts) -> Vec<Node> {
     top.outside = f.outside.iter().any(|o| o.to_lowercase().ends_with(".prjpcb"));
     (top.file, top.dirty, top.git) = (f.names.project.clone(), f.dirty, git(Path::new(&f.names.project)));
 
-    let sources = t.folder(0, What::Sources, "src", "Source Documents");
+    let sources = t.folder(0, What::Sources, "src", "Documents");
     t.0[sources].check = f.checks.rest;
     let doc = |t: &mut Tree, up: usize, kind, i: usize, id: u64, (name, from): (&str, &str), file: Option<&String>, glyph| {
         let file = file.cloned().unwrap_or_default();
@@ -157,7 +157,7 @@ pub(super) fn tree(p: &Project, f: &Facts) -> Vec<Node> {
         node.file = e.rel.clone();
     }
 
-    let libs = t.folder(0, What::Libraries, "libs", "Component Libraries");
+    let libs = t.folder(0, What::Libraries, "libs", "Libraries");
     for (i, l) in f.libs.iter().enumerate() {
         let node = t.add(Some(libs), What::Lib(i), l.key(), Glyph::Library, &l.title);
         (node.file, node.dirty, node.shut) = (l.file.clone(), l.dirty(), l.remove.is_some());

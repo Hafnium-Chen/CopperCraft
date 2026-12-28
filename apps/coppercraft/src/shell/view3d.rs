@@ -598,7 +598,7 @@ impl Shell {
             doc.fit = None;
         }
         super::pointer::show(&resp, wheel_over_panel, if moving { super::pointer::Action::Panning } else { super::pointer::Action::Idle });
-        // 3D Bodies in View Configuration: off shows the bare board, from the same scene.
+        // 3D Bodies in Layers and Display: off shows the bare board, from the same scene.
         let bodies = super::view::SHOW_BODIES.load(std::sync::atomic::Ordering::Relaxed);
         // A click picks the part under the cursor, as in 2D: Shift or Ctrl adds or removes it,
         // a click on nothing clears. The selection is the board's, so 2D and the schematic follow.

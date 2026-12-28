@@ -1,5 +1,5 @@
 //! The window shell, with menus, document tabs, Projects on the
-//! left, Properties on the right, Messages below, the Active Bar over the canvas and, in a PCB
+//! left, Properties on the right, Messages below, the Tool Bar over the canvas and, in a PCB
 //! document, the layer tabs along the bottom. Drawn with our own glyphs.
 
 mod accel;
@@ -236,7 +236,7 @@ impl Page {
         if let Page::Gerber(i) = self { Some(i) } else { None }
     }
 
-    /// The Output Job's place in the open jobs.
+    /// The Export Set's place in the open jobs.
     pub fn output_job(self) -> Option<usize> {
         if let Page::OutputJob(i) = self { Some(i) } else { None }
     }
@@ -501,7 +501,7 @@ pub struct Shell {
     rec: recovery::State,
     /// Compare mode: the design against a saved revision.
     cmp: compare::State,
-    /// Storage Manager: the project's history and its windows (shell/storage).
+    /// History: the project's history and its windows (shell/storage).
     store: storage::State,
     altium: altium_watch::State,
     /// Open, Save As, Recent Projects, Close and the Undo History window (shell/file_menu.rs).
@@ -740,7 +740,7 @@ impl Shell {
             self.dr_is(self.active).then(|| self.check_reports.get(doc.page.report()?).map(|r| r.board)).flatten()
         }).unwrap_or(0);
         match command {
-            // An Output Job tab undoes its own file's changes, not the design's.
+            // An Export Set tab undoes its own file's changes, not the design's.
             "edit.undo" | "edit.redo" if self.oj_is(self.active) => return self.oj_undo(command == "edit.redo"),
             "edit.undo" | "edit.redo" => {
                 self.engine(command, json!({}));
@@ -800,7 +800,7 @@ impl Shell {
                 self.pn.classes_open = true;
                 return;
             }
-            // File > New > Output Job from Template, Design > Import Rules from Template.
+            // File > New > Export Set from Template, Design > Import Rules from Template.
             c if c.starts_with("template.") => {
                 if let Some((kind, name)) = c["template.".len()..].split_once('.') {
                     if kind == "outjob" {

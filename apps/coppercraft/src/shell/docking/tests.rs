@@ -348,7 +348,7 @@ fn side_docks_have_their_default_width_unless_the_user_set_one() {
     assert_eq!(widths(&save_bytes(&old, &Away::new(), &registry).unwrap()), [280.0, 410.0]);
 }
 
-/// Every card on screen, and where the Active Bar is, in a window `size` big.
+/// Every card on screen, and where the Tool Bar is, in a window `size` big.
 fn cards_and_bar(kind: DocKind, size: egui::Vec2, list: bool) -> (Vec<egui::Rect>, egui::Rect) {
     let ctx = egui::Context::default();
     let mut shell = Shell::new(&ctx, None);
