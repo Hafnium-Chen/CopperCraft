@@ -22,7 +22,6 @@ const BOARD: &[u8] = include_bytes!("../assets/brand/splash.jpg");
 const TILE: &[u8] = include_bytes!("../assets/brand/png/logo-168.png");
 /// The name in white, so it takes any tint.
 const NAME: &[u8] = include_bytes!("../assets/brand/png/name.png");
-const LOGO: &[u8] = include_bytes!("../assets/brand/png/logo-128.png");
 #[cfg(not(target_os = "macos"))]
 const ICON: &[u8] = include_bytes!("../assets/brand/png/logo-256.png");
 

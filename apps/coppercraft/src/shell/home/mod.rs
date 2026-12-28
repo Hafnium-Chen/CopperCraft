@@ -844,4 +844,130 @@ mod tests {
             out.textures_delta.clear();
         }
     }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cc-home-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    /// Draw Home until what it asked for about `path` is here.
+    fn show(ctx: &egui::Context, shell: &mut Shell, path: &Path) {
+        let start = std::time::Instant::now();
+        loop {
+            ctx.run_ui(egui::RawInput::default(), |ui| drop(shell.home_body(ui))).textures_delta.clear();
+            if shell.home.pictures.card(path).is_some() {
+                return;
+            }
+            assert!(start.elapsed().as_secs() < 60);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// A save draws the picture, Home only reads it, and Clear Recent Projects deletes it.
+    #[test]
+    fn a_save_draws_a_picture_that_home_only_reads() {
+        let dir = scratch("picture");
+        let (data, board, sheet) = (dir.join("data"), dir.join("board/Board.ccprj"), dir.join("sheet/Sheet.ccprj"));
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.home = State::at(Some(data.clone()), true);
+        let script: Vec<serde_json::Value> = serde_json::from_str(EXAMPLES[0].source).unwrap();
+        // The whole board for one picture, and the sheet alone for the other.
+        let split = script.iter().position(|c| c["command"] == "pcb.board.add").unwrap();
+        for (path, commands) in [(&sheet, &script[..split]), (&board, &script[split..])] {
+            for c in commands {
+                shell.session.run(c["command"].as_str().unwrap(), c["params"].clone()).unwrap();
+            }
+            shell.save_as(path.clone());
+            assert!(!shell.job_running() && path.is_file());
+            shell.home.pictures.settle();
+            assert!(pictures::file(&data.join("pictures"), path).is_file(), "{}", path.display());
+        }
+        assert_eq!(shell.home.recent(), [board.clone(), sheet.clone()]);
+        // Save draws it again.
+        std::fs::remove_file(pictures::file(&data.join("pictures"), &board)).unwrap();
+        assert!(shell.save_design_now());
+        shell.home.pictures.settle();
+        assert!(pictures::file(&data.join("pictures"), &board).is_file());
+
+        // The next start.
+        let mut shell = Shell::new(&ctx, None);
+        shell.home = State::at(Some(data.clone()), true);
+        let name = shell.session.project.name.clone();
+        for (path, cutout) in [(&board, true), (&sheet, false)] {
+            show(&ctx, &mut shell, path);
+            let card = shell.home.pictures.card(path).unwrap();
+            assert!(!card.missing && card.texture.is_some() && card.cutout == cutout, "{}", path.display());
+        }
+        assert_eq!(shell.home.pictures.drawn.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(shell.session.path.is_none() && shell.session.project.name == name, "Home opened a project");
+
+        shell.home.toggle_pin(&sheet);
+        shell.home.clear_recent();
+        shell.home.pictures.settle();
+        assert_eq!(shell.home.recent(), std::slice::from_ref(&sheet));
+        let kept = |p: &Path| pictures::file(&data.join("pictures"), p).is_file();
+        assert!(!kept(&board) && kept(&sheet));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Ten projects are listed; pinned ones stay past ten; one that falls off or is removed loses
+    /// its picture; a missing one is marked; and the next start reads it all back.
+    #[test]
+    fn ten_projects_pins_and_missing_ones() {
+        let dir = scratch("list");
+        let data = dir.join("data");
+        let pictures_dir = data.join("pictures");
+        let paths: Vec<PathBuf> = (0..13).map(|i| dir.join(format!("p{i}.ccprj"))).collect();
+        std::fs::create_dir_all(&pictures_dir).unwrap();
+        for p in &paths {
+            std::fs::write(p, "").unwrap();
+            std::fs::write(pictures::file(&pictures_dir, p), "not a picture").unwrap();
+        }
+        let mut home = State::at(Some(data.clone()), true);
+        home.remember(&paths[0]).unwrap();
+        home.toggle_pin(&paths[0]);
+        for p in &paths[1..] {
+            home.remember(p).unwrap();
+        }
+        home.pictures.settle();
+        assert_eq!(home.recent().len(), RECENT_MAX);
+        assert!(home.recent().contains(&paths[0]), "a pinned project fell off");
+        assert!(paths[1..4].iter().all(|p| !home.recent().contains(p) && !pictures::file(&pictures_dir, p).exists()));
+        home.forget(&paths[12]);
+        home.pictures.settle();
+        assert!(!home.recent().contains(&paths[12]) && !pictures::file(&pictures_dir, &paths[12]).exists());
+
+        std::fs::remove_file(&paths[5]).unwrap();
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.home = State::at(Some(data.clone()), true);
+        assert_eq!(shell.home.recent(), home.recent());
+        assert_eq!(shell.home.pinned, [paths[0].clone()]);
+        show(&ctx, &mut shell, &paths[5]);
+        assert!(shell.home.pictures.card(&paths[5]).unwrap().missing);
+        show(&ctx, &mut shell, &paths[6]);
+        assert!(!shell.home.pictures.card(&paths[6]).unwrap().missing);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The search box takes part of a name or folder, and "/" goes to it.
+    #[test]
+    fn search_filters_by_name_and_folder() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.home.recent = vec!["/work/clocks/Tide.ccprj".into(), "/work/lamps/Bench.ccprj".into()];
+        for (search, found) in [("", 2), ("tid", 1), ("LAMPS", 1), ("work", 2), ("ccprj", 0)] {
+            shell.home.search = search.into();
+            assert_eq!(shell.home_projects().len(), found, "{search:?}");
+        }
+        shell.home.search.clear();
+        let slash = egui::RawInput { events: vec![egui::Event::Text("/".into())], ..Default::default() };
+        ctx.run_ui(slash, |ui| drop(shell.home_body(ui))).textures_delta.clear();
+        ctx.run_ui(egui::RawInput::default(), |ui| drop(shell.home_body(ui))).textures_delta.clear();
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::unique("home-search"))));
+        assert!(shell.home.search.is_empty(), "the slash was typed into the box");
+    }
 }

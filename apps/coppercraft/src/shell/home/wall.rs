@@ -7,7 +7,7 @@ use super::*;
 const CARD: f32 = 210.0;
 
 /// One project as a card says it.
-struct Project {
+pub(super) struct Project {
     path: PathBuf,
     name: String,
     folder: String,
@@ -26,7 +26,7 @@ fn folder(path: &Path) -> String {
 }
 
 impl Shell {
-    fn home_projects(&self) -> Vec<Project> {
+    pub(super) fn home_projects(&self) -> Vec<Project> {
         let (open, now, home) = (self.home_open_now(), now(), &self.home);
         let needle = home.search.trim().to_lowercase();
         home.recent
