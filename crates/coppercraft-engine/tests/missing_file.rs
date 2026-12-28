@@ -88,3 +88,82 @@ fn a_damaged_file_still_refuses_to_open() {
     let e = s.run("project.open", json!({"path": file})).unwrap_err().to_string();
     assert!(e.contains("Extra.ccsch") && e.contains("not a CopperCraft file"), "{e}");
 }
+
+/// The project with `Extra.ccsch` moved away, open in a session that tracks saves as the app does.
+fn without_extra(dir: &Path) -> (Session, PathBuf, PathBuf) {
+    let (_, file) = saved(dir);
+    let away = dir.join("Extra.moved");
+    std::fs::rename(dir.join("Extra.ccsch"), &away).unwrap();
+    let mut s = tracking(dir);
+    run(&mut s, "project.open", json!({"path": file}));
+    (s, file, away)
+}
+
+fn tracking(dir: &Path) -> Session {
+    let mut s = coppercraft_engine::session();
+    s.track_document_saves();
+    s.unsaved_autosave = dir.join("unsaved/own");
+    s
+}
+
+fn place(s: &mut Session, designator: &str) {
+    run(s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["150mm", "100mm"], "designator": designator}));
+}
+
+fn both() -> Vec<(String, Vec<String>)> {
+    vec![("Main".into(), vec!["R1".into(), "R9".into()]), ("Extra".into(), vec!["R2".into()])]
+}
+
+#[test]
+fn a_missing_sheet_stays_listed_through_a_recovery_and_two_saves() {
+    let t = temp("recover");
+    let (mut s, file, away) = without_extra(&t.0);
+    place(&mut s, "R9");
+    coppercraft_engine::autosave::write(&s).unwrap();
+    coppercraft_engine::autosave::let_go(&s);
+    let mut s = tracking(&t.0);
+    let r = run(&mut s, "project.open", json!({"path": file}));
+    assert!(r["recovery"]["autosave"].is_string(), "{r}");
+    run(&mut s, "project.recover", json!({}));
+    run(&mut s, "project.save", json!({}));
+    run(&mut s, "sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "more"}));
+    run(&mut s, "project.save", json!({}));
+    std::fs::rename(&away, t.0.join("Extra.ccsch")).unwrap();
+    assert_eq!(parts(&open(&file)), both());
+}
+
+#[test]
+fn a_sheet_put_back_while_the_project_is_open_survives_a_save() {
+    let t = temp("back");
+    let (mut s, file, away) = without_extra(&t.0);
+    place(&mut s, "R9");
+    std::fs::rename(&away, t.0.join("Extra.ccsch")).unwrap();
+    run(&mut s, "project.save", json!({}));
+    assert_eq!(parts(&open(&file)), both());
+}
+
+#[test]
+fn a_new_sheet_of_a_missing_ones_name_does_not_take_its_file() {
+    let t = temp("name");
+    let (mut s, file, away) = without_extra(&t.0);
+    run(&mut s, "sch.sheet.add", json!({"name": "Extra"}));
+    run(&mut s, "project.save", json!({}));
+    assert!(!t.0.join("Extra.ccsch").exists(), "the new sheet took the missing one's file name");
+    std::fs::rename(&away, t.0.join("Extra.ccsch")).unwrap();
+    let back = parts(&open(&file));
+    assert_eq!(back.len(), 3, "{back:?}");
+    assert!(back.iter().any(|(_, r)| r == &["R2".to_string()]), "{back:?}");
+}
+
+#[test]
+fn discarding_a_change_works_beside_a_missing_sheet() {
+    let t = temp("discard");
+    let (mut s, file, away) = without_extra(&t.0);
+    place(&mut s, "R9");
+    run(&mut s, "project.discard_changes", json!({"documents": ["Main"]}));
+    assert_eq!(parts(&s), vec![("Main".to_string(), vec!["R1".to_string()])]);
+    place(&mut s, "R9");
+    run(&mut s, "project.save", json!({}));
+    std::fs::rename(&away, t.0.join("Extra.ccsch")).unwrap();
+    assert_eq!(parts(&open(&file)), both());
+}
