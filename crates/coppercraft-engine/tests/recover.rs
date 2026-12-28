@@ -759,6 +759,46 @@ fn a_recovery_matches_sheets_to_their_files_by_id() {
     }
 }
 
+/// Recovering when the saved project cannot be read keeps its documents marked as changed, and
+/// discarding is refused instead of taking them for ones that were never saved.
+#[test]
+fn discarding_a_recovery_whose_saved_file_cannot_be_read_is_refused() {
+    let dir = scratch("unreadable-saved");
+    let (mut s, file) = saved_project(&dir);
+    s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Unsaved"})).unwrap();
+    crash(&s);
+    std::fs::write(&file, "not a project").unwrap();
+
+    let mut again = coppercraft_engine::session();
+    again.track_document_saves();
+    again.run("project.recover", json!({"path": file})).unwrap();
+    let recovered = again.project.clone();
+    let e = again.run("project.discard_changes", json!({"documents": ["Main"], "remove_unsaved": true})).unwrap_err().to_string();
+    assert!(e.contains("cannot be read") && e.contains("Save to keep what is open here"), "{e}");
+    assert_eq!(again.project, recovered, "the sheets stay");
+    assert!(again.document_changes().sheets.iter().all(|&changed| changed), "{:?}", again.document_changes().sheets);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A readable saved project still puts the recovered documents back when their changes are discarded.
+#[test]
+fn discarding_a_recovery_with_a_readable_saved_file_still_works() {
+    let dir = scratch("readable-saved");
+    let (mut s, file) = saved_project(&dir);
+    let saved = s.project.sheets.clone();
+    s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Unsaved"})).unwrap();
+    crash(&s);
+
+    let mut again = coppercraft_engine::session();
+    again.track_document_saves();
+    again.run("project.recover", json!({"path": file})).unwrap();
+    assert_ne!(again.project.sheets, saved);
+    again.run("project.discard_changes", json!({"documents": ["Main"]})).unwrap();
+    assert_eq!(again.project.sheets, saved);
+    assert!(again.document_changes().sheets.iter().all(|&changed| !changed));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A folder let go of is free at once, also while the program is starting another one (git, curl),
 /// which for a moment has the lock file open too.
 #[test]
