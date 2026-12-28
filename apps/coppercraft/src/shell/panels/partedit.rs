@@ -1,7 +1,7 @@
 //! The symbol and footprint editor. A part open for editing (`part.open`, `part.new`) shows as two
-//! document tabs: its symbol on a schematic canvas and its footprint on a PCB canvas. Their doc
-//! index is [`PART_DOC`] plus the part's place in `Session::editing`, so nothing that reads sheets
-//! or boards by index finds them. Every change runs a `part.*` command.
+//! document tabs: its symbol on a schematic canvas and its footprint on a PCB canvas. Their page is
+//! `Page::Part` with the part's place in `Session::editing`, so nothing that reads sheets or boards
+//! by index finds them. Every change runs a `part.*` command.
 
 mod check;
 mod clip;
@@ -20,7 +20,7 @@ pub(in crate::shell) use preview3d::{footprint_source, one_part_board};
 use crate::shell::dialog::{Kept, Part, Popup, Size, button, main_button};
 use super::super::boxsel::BoxSel;
 use super::super::tool_bar::{self, Cell, Face};
-use super::super::{DocKind, Shell, grid};
+use super::super::{DocKind, Page, Shell, grid};
 use super::library::{footprint_extent, symbol_extent};
 use super::with_unit;
 use pick::{hit, mark, sym_text};
@@ -30,8 +30,6 @@ use coppercraft_model::{pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Sense, Stroke, Ui, pos2, vec2};
 use serde_json::{Value, json};
 
-/// Doc indexes from here up are parts in the editor, not sheets or boards.
-pub(in crate::shell) const PART_DOC: usize = usize::MAX / 2;
 const MIL: Coord = 25_400;
 /// What is selected, and what a click would select.
 const HL: Color32 = Color32::from_rgb(0x30, 0xA0, 0xFF);
@@ -312,18 +310,18 @@ fn datasheet_pads(p: &egui::Painter, xf: &view::Xf, part: &coppercraft_parts::Pa
 impl Shell {
     /// The open part and whether its symbol (not its footprint) is the active document.
     pub(in crate::shell) fn pe_active(&self) -> Option<(coppercraft_parts::Part, bool)> {
-        let d = self.docs.get(self.active).filter(|d| d.index >= PART_DOC)?;
-        Some((self.session.editing.get(d.index - PART_DOC)?.clone(), d.kind == DocKind::Schematic))
+        let d = self.docs.get(self.active)?;
+        Some((self.session.editing.get(d.page.part()?)?.clone(), d.kind == DocKind::Schematic))
     }
 
     /// Whether a part's symbol or footprint tab is the active document.
     pub(in crate::shell) fn in_part_tab(&self) -> bool {
-        self.docs.get(self.active).is_some_and(|d| d.index >= PART_DOC)
+        self.docs.get(self.active).is_some_and(|d| d.page.part().is_some())
     }
 
     /// A part's symbol tab is the active document (its chords replace the schematic's).
     pub(in crate::shell) fn pe_symbol_active(&self) -> bool {
-        self.docs.get(self.active).is_some_and(|d| d.index >= PART_DOC && d.kind == DocKind::Schematic)
+        self.docs.get(self.active).is_some_and(|d| d.page.part().is_some() && d.kind == DocKind::Schematic)
     }
 
     /// `params` with the unit being drawn, for a multi-unit part.
@@ -336,12 +334,12 @@ impl Shell {
 
     /// Document tabs for the parts open in the editor: symbol and footprint each, and one for a
     /// footprint open on its own.
-    pub(in crate::shell) fn pe_docs(&self) -> Vec<(String, DocKind, usize)> {
+    pub(in crate::shell) fn pe_docs(&self) -> Vec<(String, DocKind, Page)> {
         self.session.editing.iter().enumerate().flat_map(|(i, p)| {
             let alone = coppercraft_engine::commands::footprint::is_footprint(&p.id);
             [(DocKind::Schematic, "Symbol"), (DocKind::Pcb, "Footprint")].into_iter()
                 .filter(move |(kind, _)| (!alone || *kind == DocKind::Pcb) && !self.closed_part_tabs.iter().any(|(id, k)| id == &p.id && k == kind))
-                .map(move |(kind, suffix)| (format!("{} {suffix}", if alone { &p.footprint.name } else { &p.id }), kind, PART_DOC + i))
+                .map(move |(kind, suffix)| (format!("{} {suffix}", if alone { &p.footprint.name } else { &p.id }), kind, Page::Part(i)))
         }).collect()
     }
 
@@ -374,7 +372,7 @@ impl Shell {
             self.rebuild_docs();
         }
         if let Some(i) = self.session.editing.iter().position(|p| p.id == id)
-            && let Some(d) = self.docs.iter().position(|d| d.index == PART_DOC + i && d.kind == kind)
+            && let Some(d) = self.docs.iter().position(|d| d.page == Page::Part(i) && d.kind == kind)
         {
             self.active = d;
             self.home.active = false;
@@ -544,7 +542,7 @@ impl Shell {
             "part.close" => {
                 self.closed_part_tabs.retain(|(id, _)| id != &part.id);
                 self.pe_run("part.close", json!({}));
-                self.active = self.docs.iter().position(|d| d.index < PART_DOC).unwrap_or(0);
+                self.active = self.docs.iter().position(|d| d.page.design().is_some()).unwrap_or(0);
             }
             c => return self.pe_clip_command(c, &part, symbol),
         }
