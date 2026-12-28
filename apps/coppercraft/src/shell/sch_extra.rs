@@ -106,7 +106,7 @@ impl Shell {
                 Ask::Find => ("Find Component", "part of a designator, value, MPN or part name; * is a wildcard", "Find"),
                 Ask::Swap => ("Swap Parts", "library part id for the selected components (same pin numbers), such as RES-0805", "Swap"),
                 Ask::NetClass => ("Set Net Class", "net name, then the class", "Set"),
-                Ask::NetColor => ("Net Color Override", "net name, then a colour (#rrggbb or red, green, blue, yellow, orange, purple, cyan, magenta, grey, black); an empty colour clears the net", "Set"),
+                Ask::NetColor => ("Net Color Override", "net name, then a color (#rrggbb or red, green, blue, yellow, orange, purple, cyan, magenta, grey, black); an empty color clears the net", "Set"),
             };
             let shown = Popup { id: "sch_question", title, subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
                 Part::Body => {
@@ -173,13 +173,13 @@ impl Shell {
                     self.messages.push("Net Color Override: give the net name".into());
                 } else if b.is_empty() {
                     view::NET_COLOR_MAP.lock().unwrap_or_else(|e| e.into_inner()).remove(a);
-                    self.messages.push(format!("Net Color Override: cleared the colour of {a}"));
+                    self.messages.push(format!("Net Color Override: cleared the color of {a}"));
                 } else if let Some(c) = view::parse_colour(b) {
                     view::NET_COLOR_MAP.lock().unwrap_or_else(|e| e.into_inner()).insert(a.to_string(), c);
                     view::NET_OVERRIDE.store(true, std::sync::atomic::Ordering::Relaxed);
                     self.messages.push(format!("Net Color Override: {a} is #{:02x}{:02x}{:02x}", c[0], c[1], c[2]));
                 } else {
-                    self.messages.push(format!("Net Color Override: `{b}` is not a colour (#rrggbb or a basic name)"));
+                    self.messages.push(format!("Net Color Override: `{b}` is not a color (#rrggbb or a basic name)"));
                 }
             }
         }
