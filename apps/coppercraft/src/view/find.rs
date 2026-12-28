@@ -335,17 +335,18 @@ pub fn anchors(b: &pcb::Board, of: &dyn Fn(Id) -> bool, on: &dyn Fn(pcb::Layer) 
 pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> {
     let hit = |font: &pcb::TextFont, l: &sch::LabelPlace| !l.text.is_empty() && label_box(font, l).inflate(tol).contains(q);
     let room = sch::LabelRoom::new(sheet);
+    let system = &sheet.system_font.face;
     sheet.items.iter().rev().find_map(|i| {
         let sch::Kind::Component(c) = &i.kind else { return None };
         let (d, v) = room.labels(c);
         let name = label_owner(c);
-        if hit(&part_text::get(c, part_text::DESIGNATOR_TEXT).font, &d) {
+        if hit(&part_text::drawn_font(c, part_text::DESIGNATOR_TEXT, system), &d) {
             Some(format!("D:{name}"))
-        } else if let Some(v) = v.filter(|v| hit(&part_text::get(c, part_text::COMMENT_TEXT).font, v)) {
+        } else if let Some(v) = v.filter(|v| hit(&part_text::drawn_font(c, part_text::COMMENT_TEXT, system), v)) {
             Some(format!("C:{name}")).filter(|_| !v.text.is_empty())
         } else {
             // A shown parameter: `P:<item id>|<parameter>`.
-            coppercraft_model::params::component_params(c).into_iter().find(|(_, l)| hit(&pcb::TextFont::Stroke, l)).map(|(n, _)| format!("P:{}|{n}", i.id.0))
+            coppercraft_model::params::component_params(c).into_iter().find(|(_, l)| hit(system, l)).map(|(n, _)| format!("P:{}|{n}", i.id.0))
         }
     })
 }
@@ -354,11 +355,12 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
 /// as [`sch_label_at`] does.
 pub fn sch_labels_in(sheet: &sch::Sheet, take: impl Fn(coppercraft_model::geom::Rect) -> bool) -> Vec<String> {
     let room = sch::LabelRoom::new(sheet);
+    let system = &sheet.system_font.face;
     let of = |i: &sch::Item| {
         let sch::Kind::Component(c) = &i.kind else { return vec![] };
         let (d, v) = room.labels(c);
         let both = [("D", part_text::DESIGNATOR_TEXT, Some(d)), ("C", part_text::COMMENT_TEXT, v)];
-        both.into_iter().filter(|(_, which, l)| l.as_ref().is_some_and(|l| !l.text.is_empty() && take(label_box(&part_text::get(c, which).font, l)))).map(|(k, ..)| format!("{k}:{}", label_owner(c))).collect()
+        both.into_iter().filter(|(_, which, l)| l.as_ref().is_some_and(|l| !l.text.is_empty() && take(label_box(&part_text::drawn_font(c, which, system), l)))).map(|(k, ..)| format!("{k}:{}", label_owner(c))).collect()
     };
     sheet.items.iter().flat_map(|i| of(i)).collect()
 }
