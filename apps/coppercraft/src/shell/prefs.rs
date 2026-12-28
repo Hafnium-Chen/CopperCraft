@@ -911,7 +911,7 @@ impl Shell {
     fn colors_page(&mut self, ui: &mut egui::Ui, p: &mut Prefs) {
         let t = solidcraft_theme::Tokens::get();
         ui.label(RichText::new("Layer Colors").size(t.font_heading).strong());
-        ui.label(RichText::new("The colour each board layer is drawn in. Click a swatch to change it.").color(t.form_dim));
+        ui.label(RichText::new("The color each board layer is drawn in. Click a swatch to change it.").color(t.form_dim));
         ui.add_space(6.0);
         // The open board's layers, else a 4-layer board's, so the mid layers are there to set.
         let copper = self.board_index().and_then(|i| self.session.project.boards.get(i)).map_or(4, |b| b.stack.copper_count()).max(2);
@@ -920,7 +920,7 @@ impl Shell {
             layers = (0..copper as u8).map(coppercraft_model::pcb::Layer::Copper).chain(layers.into_iter().filter(|l| !matches!(l, coppercraft_model::pcb::Layer::Copper(_)))).collect();
         }
         ui.horizontal(|ui| {
-            if ui.add_enabled(!p.layer_colors.is_empty(), egui::Button::new("Reset All")).on_hover_text("Every layer back to its default colour").clicked() {
+            if ui.add_enabled(!p.layer_colors.is_empty(), egui::Button::new("Reset All")).on_hover_text("Every layer back to its default color").clicked() {
                 p.layer_colors.clear();
             }
         });

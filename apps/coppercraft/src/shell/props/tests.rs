@@ -155,7 +155,7 @@ fn a_via_can_be_covered_or_opened_in_properties() {
     let mut s = board();
     pick(&mut s, &[VIA]);
     let shown = words(&mut s);
-    for text in ["Solder mask", "Openings", "Covered both sides", "Opening past pad"] {
+    for text in ["Solder mask", "Openings", "Covered both sides", "Past pad"] {
         assert!(has(&shown, text), "{text} is missing from {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
     }
     s.set_prop("mask", json!("open_top"));
@@ -266,6 +266,18 @@ fn the_net_of_a_wire_is_worked_out_once() {
     s.session.selection = vec![Sel::Sheet { sheet, id: first + 1 }];
     words(&mut s);
     assert_eq!(built(), before + 1, "another wire");
+}
+
+#[test]
+fn region_titles_name_what_they_are() {
+    let mut s = board();
+    let points = json!([[40 * MM, 40 * MM], [45 * MM, 40 * MM], [45 * MM, 45 * MM]]);
+    for (kind, title) in [("keepout", "Keepout"), ("pour_cutout", "Polygon Pour Cutout"), ("board_cutout", "Board Cutout")] {
+        let id = s.session.run("pcb.place.region", json!({"board": 0, "kind": kind, "points": points})).unwrap()["id"].as_u64().unwrap();
+        pick(&mut s, &[id]);
+        let shown = words(&mut s);
+        assert!(has(&shown, title), "{kind} is titled {title}: {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
+    }
 }
 
 #[test]
