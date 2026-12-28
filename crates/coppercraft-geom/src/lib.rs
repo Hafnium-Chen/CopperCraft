@@ -331,7 +331,7 @@ pub fn convex_hull(mut p: Vec<Point>) -> Vec<Point> {
         return p;
     }
     let mut h: Vec<Point> = Vec::with_capacity(p.len() * 2);
-    let mut push = |h: &mut Vec<Point>, start: usize, q: Point| {
+    let push = |h: &mut Vec<Point>, start: usize, q: Point| {
         while h.len() >= start + 2 && (h[h.len() - 1] - h[h.len() - 2]).cross(q - h[h.len() - 2]) <= 0 {
             h.pop();
         }
