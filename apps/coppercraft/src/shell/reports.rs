@@ -250,9 +250,10 @@ impl Shell {
         let Some((Some(a), b)) = self.rep.measure else { return true };
         let Some(b) = b.or(next.map(|n| n.0)) else { return true };
         let (pa, pb) = (xf.p(a), xf.p(b));
-        p.line_segment([pa, pb], Stroke::new(1.5, ink));
+        let line = Stroke::new(1.5, self.canvas_ink(ink));
+        p.line_segment([pa, pb], line);
         for q in [pa, pb] {
-            p.circle_stroke(q, 4.0, Stroke::new(1.5, ink));
+            p.circle_stroke(q, 4.0, line);
         }
         let (dx, dy) = ((b.x - a.x) as f64 / 1e6, (b.y - a.y) as f64 / 1e6);
         let d = dx.hypot(dy);

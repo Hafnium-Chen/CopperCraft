@@ -316,6 +316,17 @@ fn sync_layers(layers: &mut Vec<Layer>, active: &mut usize, tabs: Vec<(pcb::Laye
     }
 }
 
+/// Draw `layers` in the colours the preferences have now. A change is on screen in the next frame.
+fn recolor_layers(ctx: &egui::Context, layers: &mut [Layer], copper: usize) {
+    for l in layers {
+        let color = view::layer_color(l.id, copper);
+        if l.color != color {
+            l.color = color;
+            ctx.request_repaint();
+        }
+    }
+}
+
 /// Show each layer but those in `hidden`: how a board's layers are when it is opened.
 fn hide_layers(layers: &mut [Layer], hidden: &[pcb::Layer]) {
     layers.iter_mut().for_each(|l| l.visible = !hidden.contains(&l.id));
