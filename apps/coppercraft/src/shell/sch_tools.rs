@@ -315,7 +315,7 @@ impl Shell {
         if self.sch_nav_command(command) {
             return true;
         }
-        let sheet = self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic);
+        let sheet = self.sheet_index().is_some();
         let tool = match command {
             "sch.place.port" => Tool::Port,
             "sch.place.sheet_symbol" => Tool::SheetSymbol,
@@ -1247,7 +1247,7 @@ mod tests {
     #[test]
     fn active_bar_text_frame_and_note_start_their_drawing_tools() {
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
         for (command, name) in [("sch.place.text_frame", "Text Frame"), ("sch.place.note", "Note")] {
             shell.dispatch(command);
             assert_eq!(shell.sch_tool_name(), Some(name));
@@ -1267,7 +1267,7 @@ mod tests {
         let file = dir.join("Power.ccsch");
         other.run("project.save", json!({"path": file})).unwrap();
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
         shell.st.tool = Some(Tool::SheetFrom { device: false, path: file.display().to_string() });
         assert_eq!(shell.sch_tool_name(), Some("Add Sheet From File"));
         assert!(shell.sch_tool_click(coppercraft_model::geom::pt(1000 * MIL, 2000 * MIL), Click::Left));
@@ -1288,7 +1288,7 @@ mod tests {
     fn sheet_symbol_stays_unlinked_until_the_child_is_created_explicitly() {
         use super::*;
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
         shell.session.run("sch.place.sheet_symbol", json!({
             "sheet": 0, "at": ["4000mil", "2000mil"], "name": "Sheet2", "file": "Sheet2.SchDoc",
         })).unwrap();
@@ -1331,7 +1331,7 @@ mod tests {
         use coppercraft_model::geom::pt;
 
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
         let symbol = shell.session.run("sch.place.sheet_symbol", json!({
             "sheet": 0, "at": ["1000mil", "2000mil"], "name": "Child", "file": "Child.SchDoc",
         })).unwrap()["id"].as_u64().unwrap();
@@ -1372,7 +1372,7 @@ mod tests {
     fn specific_no_erc_uses_its_selected_rule() {
         use super::*;
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
         shell.dispatch("sch.place.directives.specific_no_erc");
         assert_eq!(shell.sch_tool_name(), Some("Specific No ERC"));
         shell.st.no_erc_rule = NO_ERC_RULES.iter().position(|(id, _)| *id == "wire_through_pin").unwrap();
@@ -1401,7 +1401,7 @@ mod tests {
     fn port_preview_matches_the_placed_port_for_every_io_type() {
         use super::*;
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
         shell.st.port = "SIG".into();
         for (i, io) in PORT_IOS.iter().enumerate() {
             shell.st.port_io = i;
@@ -1421,7 +1421,7 @@ mod tests {
         use super::*;
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
         shell.dispatch("sch.place.directives.blanket");
         shell.key_command("edit.properties");
         assert!(shell.opts.paused, "Tab pauses the blanket tool");
@@ -1445,7 +1445,7 @@ mod tests {
     fn change_keeps_running_and_properties_shows_the_pick() {
         use super::*;
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
         shell.session.run("sch.place.net_label", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "text": "SDA"})).unwrap();
         shell.session.selection.clear();
         shell.dispatch("edit.change");
@@ -1464,7 +1464,7 @@ mod tests {
     fn tab_on_a_via_does_not_arm_focus_for_the_next_tool() {
         use super::*;
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.board().is_some()).unwrap();
         shell.dispatch("pcb.place.via");
         assert!(matches!(shell.tool, super::super::tools::Tool::Via));
         shell.key_command("edit.properties");
@@ -1480,7 +1480,7 @@ mod tests {
         use super::*;
         for command in ["sch.place.port", "sch.place.net_label"] {
             let mut shell = Shell::new(&egui::Context::default(), None);
-            let sheet = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+            let sheet = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
             shell.active = sheet;
             let si = shell.sheet_index().unwrap();
             shell.dispatch("sch.place.directives.blanket");
