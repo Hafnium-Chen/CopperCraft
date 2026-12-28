@@ -234,8 +234,8 @@ impl Shell {
                 let Some(bi) = doc.board() else { return };
                 let Some(board) = project.boards.get(bi) else { return };
                 board_ground(&p, rect, doc);
-                if planning::is_on(bi) {
-                    return planning::draw(&p, &xf, bi, board);
+                if self.plan.is_on(bi) {
+                    return planning::draw(&p, &xf, &self.plan, bi, board);
                 }
                 let Some(super::flat::Flat { board, .. }) = self.flats.get(project, bi) else { return };
                 let board = &*board;
@@ -258,6 +258,7 @@ impl Shell {
                 if let Some(o) = board.options.as_ref().filter(|_| first) {
                     super::hide_layers(layers, &o.hidden_layers);
                 }
+                super::recolor_layers(p.ctx(), layers, board.stack.copper_count());
                 let looks = panels::layer_looks(layers, *layer, show);
                 view::board_cached(&p, &xf, cache, &shown, &looks, layers[*layer].id, self.pn.lit(bi, self.net_hl.filter(|h| h.0 == bi).map(|h| h.1)));
                 super::blocked_pours::draw(&p, &xf, &self.blocked.of(&project.boards[bi], p.ctx()), layers);
@@ -267,7 +268,7 @@ impl Shell {
                 if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == bi) {
                     checks::draw_marks(&p, &xf, bi, marks, None);
                 }
-                view::board_selected(&p, &xf, bi, project, &marked, egui::Stroke::new(1.5, view::SELECTED), 40);
+                view::board_selected(&p, &xf, bi, project, &marked, egui::Stroke::new(1.5, view::palette().selected()), 40);
             }
             // Reports, part editors and the like draw themselves only while they are worked in.
             _ => {

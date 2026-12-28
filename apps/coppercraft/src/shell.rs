@@ -316,6 +316,17 @@ fn sync_layers(layers: &mut Vec<Layer>, active: &mut usize, tabs: Vec<(pcb::Laye
     }
 }
 
+/// Draw `layers` in the colours the preferences have now. A change is on screen in the next frame.
+fn recolor_layers(ctx: &egui::Context, layers: &mut [Layer], copper: usize) {
+    for l in layers {
+        let color = view::layer_color(l.id, copper);
+        if l.color != color {
+            l.color = color;
+            ctx.request_repaint();
+        }
+    }
+}
+
 /// Show each layer but those in `hidden`: how a board's layers are when it is opened.
 fn hide_layers(layers: &mut [Layer], hidden: &[pcb::Layer]) {
     layers.iter_mut().for_each(|l| l.visible = !hidden.contains(&l.id));
@@ -404,6 +415,12 @@ pub struct Shell {
     pn: panels::State,
     bom: bom_doc::State,
     oj: outjob_doc::State,
+    rp: replace_part::State,
+    plan: planning::State,
+    ld: libdoc::State,
+    jumps: jump::Jumps,
+    sx: sch_extra::Sx,
+    gv: gerber_doc::State,
     /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
     st: sch_tools::State,
     ssnap: sch_snap::State,
@@ -488,6 +505,7 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(ctx: &egui::Context, open: Option<std::path::PathBuf>) -> Self {
+        ctx.add_plugin(view::budget::Guard::default());
         solidcraft_theme::set_dark(prefs::get().dark);
         prefs::apply_theme(ctx);
         icons::install();
@@ -543,6 +561,12 @@ impl Shell {
             pn: Default::default(),
             bom: Default::default(),
             oj: Default::default(),
+            rp: Default::default(),
+            plan: Default::default(),
+            ld: Default::default(),
+            jumps: Default::default(),
+            sx: Default::default(),
+            gv: Default::default(),
             st: Default::default(),
             ssnap: Default::default(),
             bar: Default::default(),
@@ -1022,6 +1046,9 @@ impl eframe::App for Shell {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.v3_frame(frame);
+        if let Some(gpu) = frame.wgpu_render_state() {
+            view::budget::set_largest(gpu.device.limits().max_buffer_size);
+        }
         let ctx = ui.ctx().clone();
         if let Ok(i) = std::env::var("COPPERCRAFT_DOC").map(|d| d.parse::<usize>().unwrap_or(0)) {
             if self.dev.frame == 0 && i < self.docs.len() {

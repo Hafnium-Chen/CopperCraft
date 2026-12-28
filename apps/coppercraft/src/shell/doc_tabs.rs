@@ -156,7 +156,7 @@ impl Shell {
             return self.oj.oj_path(index).map(DocKey::OutputJob);
         }
         if index >= super::gerber_doc::GERBER_DOC {
-            return super::gerber_doc::gv_path(index).map(DocKey::Gerber);
+            return self.gv.gv_path(index).map(DocKey::Gerber);
         }
         if index >= super::drc_doc::DRC_DOC {
             let report = self.check_reports.get(index - super::drc_doc::DRC_DOC)?;
@@ -242,7 +242,7 @@ impl Shell {
         let i = i.unwrap_or(self.active);
         match (self.docs.get(i).map(|d| d.kind), self.oj_is(i) || self.gv_is(i) || self.dr_is(i) || self.st_is(i) || self.bom_is(i)) {
             (Some(DocKind::Schematic), false) => Color32::from_gray(0xD8),
-            (Some(DocKind::Pcb), false) => Color32::from_gray(0x1C),
+            (Some(DocKind::Pcb), false) => crate::view::palette().workspace(),
             _ => solidcraft_theme::Tokens::get().file_background,
         }
     }
