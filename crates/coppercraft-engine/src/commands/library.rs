@@ -106,8 +106,11 @@ pub(super) fn build_part_on(s: &Session, a: &Value, drawn: Option<coppercraft_mo
         }
         Some(FootprintArg::Gen(v)) => {
             let g = v.get("generator").and_then(Value::as_str).ok_or_else(|| Error::Refused(format!("`footprint` is {{\"generator\": name, ...params}} or a library part id; generators: {}", coppercraft_parts::generate::GENERATORS.iter().map(|g| g.0).collect::<Vec<_>>().join(", "))))?;
-            let known = coppercraft_parts::generate::params_of(g).iter().copied().chain(["generator"]).collect::<Vec<_>>();
-            refuse_unknown("library.create_part", "footprint.", &v, &known)?;
+            // An unknown generator has no names to check: `footprint_for` says which ones there are.
+            let known = coppercraft_parts::generate::params_of(g);
+            if !known.is_empty() {
+                refuse_unknown("library.create_part", "footprint.", &v, &[known, &["generator"]].concat())?;
+            }
             let mut fp = coppercraft_parts::generate::footprint_for(g, &v).map_err(Error::Refused)?;
             super::part_3d::add_estimated_body(&mut fp);
             fp
