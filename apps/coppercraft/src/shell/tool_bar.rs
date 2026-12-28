@@ -164,7 +164,7 @@ fn cell(ui: &mut Ui, r: Rect, c: &Cell, look: &Look, font: &FontId) -> Option<(R
         ui.painter().vline(r.center().x, r.top()..=r.bottom(), Stroke::new(1.0, look.split));
         return None;
     }
-    let id = ui.id().with((c.list.unwrap_or(c.name), "tool"));
+    let id = ui.scope_id().with((c.list.unwrap_or(c.name), "tool"));
     let (left, right) = r.split_left_right_at_x(r.right() - CORNER);
     let button = ui.interact(if c.list.is_some() { left } else { r }, id, Sense::click());
     let corner = c.list.map(|_| ui.interact(right, id.with("corner"), Sense::click()));
