@@ -76,6 +76,11 @@ impl Shell {
     /// its first board. The Projects tree opens the others.
     pub(in crate::shell) fn pn_show_first(&mut self) {
         self.pn_opened();
+        self.pn_open_first();
+    }
+
+    /// Show the project's first schematic, or its first board.
+    pub(in crate::shell) fn pn_open_first(&mut self) {
         let kind = if self.session.project.sheets.is_empty() { DocKind::Pcb } else { DocKind::Schematic };
         self.pn_open_doc(kind, 0);
     }

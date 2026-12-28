@@ -1100,6 +1100,51 @@ fn a_missing_sheet_file_is_ours_when_the_autosave_knows_nothing() {
     assert_eq!(open(&header).unwrap(), p);
 }
 
+/// #1246: somebody else's entry whose file is missing, with the id of a new document here and
+/// another name, keeps its place in the list when the autosave knows nothing.
+#[test]
+fn a_missing_file_of_another_name_is_not_ours_when_the_autosave_knows_nothing() {
+    for sheet in [true, false] {
+        let dir = scratch(if sheet { "recovered-ghost-sheet" } else { "recovered-ghost-board" });
+        let (mut p, header, _) = saved_project(&dir);
+        let id = p.new_id();
+        let (kind, ext) = if sheet { ("sheet", SHEET_EXT) } else { ("board", BOARD_EXT) };
+        let ghost = format!("Theirs.{ext}");
+        let text = std::fs::read_to_string(&header).unwrap();
+        std::fs::write(&header, format!("{text}{{\"{kind}\":{{\"id\":{},\"path\":\"{ghost}\"}}}}\n", id.0)).unwrap();
+        if sheet {
+            p.sheets.push(sch::Sheet::new(id, "Mine", "Mine.ccsch".into()).into());
+        } else {
+            p.boards.push(pcb::Board::new(id, "Mine").into());
+        }
+        let (known, _) = guess_known(&p, &header, &dir.join("autosave.ccprj"));
+        assert!(known.iter().all(|e| e.rel != ghost), "{known:?}");
+        p.left.knew(&header, known);
+        let saved = save_own(&p, &header, &|_| panic!("nothing was to be deleted")).unwrap();
+        assert!(saved.warnings.iter().any(|w| w.contains(&ghost) && w.contains("is missing")), "{:?}", saved.warnings);
+        let now = std::fs::read_to_string(&header).unwrap();
+        assert!(now.contains(&format!("\"path\":\"{ghost}\"")) && now.contains(&format!("\"path\":\"Mine.{ext}\"")), "{now}");
+        assert!(dir.join(format!("Mine.{ext}")).is_file() && !dir.join(&ghost).exists());
+    }
+}
+
+/// A document whose name was taken has its id in its file's name, which is still its own.
+#[test]
+fn a_missing_file_is_known_by_each_name_a_save_gives() {
+    let dir = scratch("recovered-numbered");
+    let (mut p, header, _) = saved_project(&dir);
+    let id = p.new_id();
+    p.sheets.push(sch::Sheet::new(id, "A/B", "A.ccsch".into()).into());
+    let text = std::fs::read_to_string(&header).unwrap();
+    let n = id.0;
+    for (file, ours) in [("A_B".into(), true), ("a_b".into(), true), (format!("A_B-{n}"), true), (format!("A_B-{n}-2"), true), ("A_B-7".into(), false), (format!("A_B-{n}5"), false), ("A_Bus".into(), false), ("A".into(), false)] {
+        let file: String = file;
+        std::fs::write(&header, format!("{text}{{\"sheet\":{{\"id\":{n},\"path\":\"{file}.ccsch\"}}}}\n")).unwrap();
+        let (known, _) = guess_known(&p, &header, &dir.join("autosave.ccprj"));
+        assert_eq!(known.iter().any(|e| e.id == id), ours, "{file}");
+    }
+}
+
 #[test]
 fn a_save_to_a_new_folder_avoids_a_file_of_its_name() {
     let mut p = Project::new("Demo");
