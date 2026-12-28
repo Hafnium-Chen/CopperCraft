@@ -19,6 +19,7 @@ use std::rc::Rc;
 /// What a click asked for, run after the panel is drawn.
 enum Do {
     Open(DocKind, usize),
+    Stack(usize),
     Rename(DocKind, usize, String),
     Close(DocKind, usize),
     Remove(DocKind, usize),
@@ -250,6 +251,7 @@ impl Shell {
     fn pt_do(&mut self, what: Do) {
         match what {
             Do::Open(kind, i) => self.pn_open_doc(kind, i),
+            Do::Stack(i) => self.st_open(i),
             Do::Rename(DocKind::Schematic, i, name) => drop(self.engine("sch.sheet.set", json!({"sheet": i, "name": name}))),
             Do::Rename(DocKind::Pcb, i, name) => drop(self.engine("pcb.board.set", json!({"board": i, "name": name}))),
             Do::Close(kind, i) => {
@@ -429,6 +431,8 @@ impl List<'_> {
             }
             open = self.shell.pn_doc_id(kind, i).is_some_and(|id| !self.shell.pn.closed.contains(&id));
             selected = open && self.front().is_some_and(|d| d.kind == kind && d.page == Page::Design(i));
+        } else if let What::Stack(i) = n.what {
+            selected = self.front().is_some_and(|d| self.shell.st_board_of(d.page) == Some(i));
         }
         // An open library shows its parts, not how many.
         let note = if line.fold == Fold::Open && matches!(n.what, What::Lib(_)) { "" } else if line.outside { "Changed" } else { &n.note };
@@ -466,6 +470,7 @@ impl List<'_> {
             What::Project => format!("{}\n{}\nRight-click for the project's menu", n.file, self.status),
             What::Sources => "The project's sheets, boards and panels".into(),
             What::Doc(..) => format!("{}{unsaved}{}", n.file, if open { "" } else { "\nClosed: click to open" }),
+            What::Stack(_) => "The board's layers, materials and thicknesses\nClick to open".into(),
             What::Missing => format!("{} is missing", n.file),
             What::Libraries => "The project's own library, and the ones added to it".into(),
             What::Lib(i) if self.libs[*i].remove.is_some() && self.libs[*i].parts.is_empty() && self.libs[*i].footprints.is_empty() => format!("{}\nNothing in it: the library file is missing or empty", n.file),
@@ -483,6 +488,7 @@ impl List<'_> {
     fn click(&self, n: &Node, fold: Fold, arrow: bool) -> Option<Do> {
         match &n.what {
             What::Doc(kind, i) if !arrow => Some(Do::Open(*kind, *i)),
+            What::Stack(i) if !arrow => Some(Do::Stack(*i)),
             What::Missing => None,
             What::Variant(v) => n.note.is_empty().then(|| Do::Variant(v.clone())),
             What::Job(j) => Some(Do::OutJob(j.clone())),
@@ -508,6 +514,12 @@ impl List<'_> {
                 entry(ui, "Add Existing to Project...", "A sheet, a board or a .cclib library from disk", "project.add_existing_to_project", self.todo);
             }
             What::Doc(kind, i) => self.doc_menu(ui, *kind, *i, open),
+            What::Stack(i) => {
+                if ui.button("Open").clicked() {
+                    *self.todo = Some(Do::Stack(*i));
+                    ui.close();
+                }
+            }
             What::Missing => {}
             What::Libraries => project_libs::library_menu(ui, None, &mut ask),
             What::Lib(i) => project_libs::lib_menu(ui, &self.libs[*i], &mut ask),
