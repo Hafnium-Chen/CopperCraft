@@ -68,6 +68,7 @@ mod sheet_panel;
 mod prop_rows;
 mod props;
 mod route_props;
+mod tool_rows;
 mod soon;
 #[cfg(test)]
 mod dead_buttons;
@@ -215,6 +216,16 @@ impl Doc {
     fn new(key: DocKey, name: String, kind: DocKind, index: usize) -> Self {
         let fit = if kind == DocKind::Pcb { Fit::Board } else { Fit::Objects };
         Self { key, name, kind, index, zoom: 0.12, fit: Some(fit), centre: pos2(5500.0, 4250.0), drawn: None }
+    }
+
+    /// The project sheet this tab shows; None for a board, a part, a report or any other page.
+    pub fn sheet(&self) -> Option<usize> {
+        (self.kind == DocKind::Schematic && self.index < panels::PART_DOC).then_some(self.index)
+    }
+
+    /// The project board this tab shows; None for a sheet, a part, a report or any other page.
+    pub fn board(&self) -> Option<usize> {
+        (self.kind == DocKind::Pcb && self.index < panels::PART_DOC).then_some(self.index)
     }
 
     /// Centre on `r` with some of what is round it.
@@ -392,6 +403,7 @@ pub struct Shell {
     /// State of the panels in shell/panels.rs.
     pn: panels::State,
     bom: bom_doc::State,
+    oj: outjob_doc::State,
     /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
     st: sch_tools::State,
     ssnap: sch_snap::State,
@@ -531,6 +543,7 @@ impl Shell {
             clean: None,
             pn: Default::default(),
             bom: Default::default(),
+            oj: Default::default(),
             st: Default::default(),
             ssnap: Default::default(),
             bar: Default::default(),
@@ -891,29 +904,6 @@ impl Shell {
             }
             return;
         }
-        ui.label(if schematic { "Document Options" } else { "Board" });
-        egui::Grid::new("props").num_columns(2).show(ui, |ui| {
-            ui.label("Units");
-            ui.label(if self.units_mm { "mm" } else { "mils" });
-            ui.end_row();
-            ui.label("Snap Grid");
-            ui.label(prefs::grid_label(if doc.kind == DocKind::Schematic { prefs::sheet_grid() } else { prefs::board_grid() }));
-            ui.end_row();
-            if doc.kind == DocKind::Schematic {
-                ui.label("Visible Grid");
-                let mut on = prefs::sheet_grid_visible();
-                if ui.checkbox(&mut on, "").changed() {
-                    let _ = prefs::set_sheet_grid_visible(on);
-                }
-                ui.end_row();
-            }
-            if doc.kind == DocKind::Pcb {
-                ui.label("Current Layer");
-                ui.label(self.layers[self.active_layer].name);
-                ui.end_row();
-            }
-        });
-        ui.add_space(8.0);
         if !self.sch_tool_props(ui) && !self.pn_place_props(ui) {
             self.tool_properties(ui);
         }

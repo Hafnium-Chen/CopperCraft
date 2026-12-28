@@ -2,7 +2,7 @@
 //! Output Job's own generator into the project's output folder, like Altium's.
 
 use super::msgs::{Kind, Sev};
-use super::{DocKind, Shell};
+use super::Shell;
 use serde_json::{Value, json};
 
 impl Shell {
@@ -18,7 +18,7 @@ impl Shell {
             _ => return false,
         };
         let needs_board = id != "export.netlist";
-        let board = self.board_index().or_else(|| self.docs.iter().find(|d| d.kind == DocKind::Pcb).map(|d| d.index));
+        let board = self.board_index().or_else(|| self.docs.iter().find_map(|d| d.board()));
         if needs_board && (board.is_none() || self.session.project.boards.is_empty()) {
             self.messages.push("open a PCB document first (File > New > PCB, or open the project's board)".into());
             return true;

@@ -393,11 +393,11 @@ impl Shell {
     // ---- helpers shared by the panels
 
     fn pn_board(&self) -> Option<usize> {
-        self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index)
+        self.board_index()
     }
 
     fn pn_sheet(&self) -> Option<usize> {
-        self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| d.index)
+        self.sheet_index()
     }
 
     /// A typed length: a bare number is in the current units.
@@ -449,8 +449,11 @@ fn cell_as(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &
 }
 
 /// [`cell`] for text of several lines: Enter starts a new line, and clicking away commits.
-pub(super) fn cell_lines(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
-    cell_as(ui, cells, key, now, |buf| egui::TextEdit::multiline(buf).desired_rows(3).desired_width(width))
+pub(super) fn cell_lines(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str) -> Option<String> {
+    // Only a cell being typed in keeps its text from one frame to the next.
+    let focused = cells.contains_key(&super::prop_rows::window_key(ui, key.clone()));
+    let (size, width) = (super::prop_rows::text_size(ui), ui.available_width());
+    cell_as(ui, cells, key, now, |buf| super::prop_rows::lines_box(buf, "", focused, size, width))
 }
 
 /// A small coloured square, as the layer swatches.

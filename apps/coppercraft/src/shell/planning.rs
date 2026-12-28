@@ -8,13 +8,16 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use super::board_edit::Edit;
+use super::prop_rows as rows;
+use super::tool_rows;
 use super::tools::{Click, Tool};
-use super::{DocKind, Shell};
+use super::Shell;
 use crate::view;
 use coppercraft_model::geom::{Point, ring_area};
 use coppercraft_model::{pcb, planning};
 use egui::{Align2, Color32, FontId, Shape, Stroke, vec2};
 use serde_json::json;
+use solidcraft_theme::Tokens;
 
 /// A Board Planning Mode tool, as it stands between clicks.
 #[derive(Clone, Debug, PartialEq)]
@@ -152,7 +155,7 @@ impl Shell {
     }
 
     fn plan_board(&self) -> Option<usize> {
-        self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index).filter(|_| self.board_index().is_some())
+        self.board_index()
     }
 
     /// Whether the active board document is in Board Planning Mode.
@@ -278,12 +281,14 @@ impl Shell {
         if !matches!(self.tool, Tool::Select | Tool::Plan(_)) || !self.session.selection.is_empty() {
             return false;
         }
-        if let Tool::Plan(t) = &self.tool {
-            ui.strong(t.name());
-            ui.label(t.hint());
-            ui.add_space(8.0);
-        }
-        let Some(b) = self.session.project.boards.get(bi) else { return true };
+        let (title, next) = match &self.tool {
+            Tool::Plan(t) => (t.name(), t.hint()),
+            _ => ("Board Planning Mode", "Click a region to select it."),
+        };
+        let Some(b) = self.session.project.boards.get(bi) else {
+            tool_rows::panel(ui, title, next, |_| {});
+            return true;
+        };
         let regions = planning::regions(b);
         let names: Vec<String> = (0..regions.len()).map(|i| planning::region_name(b, &regions, i)).collect();
         let layers = b.stack.copper_count();
@@ -291,41 +296,41 @@ impl Shell {
         let lit = selected.and_then(|q| planning::region_at(&regions, q));
         let mut rename: Option<(Point, String)> = None;
         let mut pick: Option<Option<Point>> = None;
-        if let (Some(i), Some(q)) = (lit, selected) {
-            ui.strong("Region");
-            let mut s = st();
-            if !matches!(&s.name, Some((b2, q2, _)) if *b2 == bi && *q2 == q) {
-                s.name = Some((bi, q, names[i].clone()));
+        tool_rows::panel(ui, title, next, |ui| {
+            if let (Some(i), Some(q)) = (lit, selected) {
+                rows::section(ui, |ui| {
+                    rows::heading(ui, "Region");
+                    let mut s = st();
+                    if !matches!(&s.name, Some((b2, q2, _)) if *b2 == bi && *q2 == q) {
+                        s.name = Some((bi, q, names[i].clone()));
+                    }
+                    if let Some((_, _, buf)) = s.name.as_mut() {
+                        rows::row(ui, "Name", "The name shown on the region", |ui| {
+                            let r = rows::entry(ui, vec2(ui.available_width(), rows::CONTROL), buf, "", false);
+                            if r.lost_focus() && *buf != names[i] {
+                                rename = Some((q, buf.clone()));
+                            }
+                        });
+                    }
+                    drop(s);
+                    rows::say(ui, "Area", "The area of the region", &format!("{:.1} mm²", ring_area(&regions[i]).abs() / 1e12), Tokens::get().text);
+                    rows::say(ui, "Layer Stack", "The stack of layers every region uses", &format!("Board Layer Stack ({layers} layers)"), Tokens::get().text);
+                    super::soon::field_row(ui, "Sub-Stack for this region (rigid-flex)");
+                });
             }
-            let Some((_, _, buf)) = s.name.as_mut() else { return true };
-            egui::Grid::new("plan_region").num_columns(2).show(ui, |ui| {
-                ui.label("Name");
-                let r = ui.text_edit_singleline(buf);
-                if r.lost_focus() && *buf != names[i] {
-                    rename = Some((q, buf.clone()));
+            rows::section(ui, |ui| {
+                rows::heading(ui, &format!("Board Regions ({})", regions.len()));
+                for (i, r) in regions.iter().enumerate() {
+                    let text = format!("{}  ·  {:.1} mm²", names[i], ring_area(r).abs() / 1e12);
+                    if ui.selectable_label(lit == Some(i), text).clicked() {
+                        pick = Some(Some(planning::label_point(r)));
+                    }
                 }
-                ui.end_row();
-                ui.label("Area");
-                ui.label(format!("{:.1} mm²", ring_area(&regions[i]).abs() / 1e12));
-                ui.end_row();
-                ui.label("Layer Stack");
-                ui.label(format!("Board Layer Stack ({layers} layers)"));
-                ui.end_row();
+                if regions.len() < 2 {
+                    rows::note(ui, "Split the board into regions with Define Split Line.");
+                }
             });
-            drop(s);
-            super::soon::field_row(ui, "Sub-Stack for this region (rigid-flex)");
-            ui.add_space(8.0);
-        }
-        ui.strong(format!("Board Regions ({})", regions.len()));
-        for (i, r) in regions.iter().enumerate() {
-            let text = format!("{}  ·  {:.1} mm²", names[i], ring_area(r).abs() / 1e12);
-            if ui.selectable_label(lit == Some(i), text).clicked() {
-                pick = Some(Some(planning::label_point(r)));
-            }
-        }
-        if regions.len() < 2 {
-            ui.label(egui::RichText::new("Split the board into regions with Define Split Line.").weak());
-        }
+        });
         if let Some(q) = pick {
             st().on.insert(bi, q);
         }
@@ -346,7 +351,7 @@ mod tests {
     #[test]
     fn planning_mode_splits_and_selects_regions() {
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        shell.active = shell.docs.iter().position(|d| d.board().is_some()).expect("the new project has a board");
         let bi = shell.board_index().unwrap();
         shell.session.run("pcb.outline.rect", json!({"board": bi, "a": [0, 0], "b": ["60mm", "30mm"]})).unwrap();
         assert!(!shell.plan_on());
@@ -374,7 +379,7 @@ mod tests {
     fn planning_mode_leaves_components_and_copper_alone() {
         use coppercraft_model::geom::{mm, pt};
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        shell.active = shell.docs.iter().position(|d| d.board().is_some()).expect("the new project has a board");
         let bi = shell.board_index().unwrap();
         shell.session.run("pcb.outline.rect", json!({"board": bi, "a": [0, 0], "b": ["60mm", "30mm"]})).unwrap();
         shell.session.run("pcb.place.footprint", json!({"board": bi, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R7"})).unwrap();
