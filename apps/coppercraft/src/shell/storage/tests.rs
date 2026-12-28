@@ -116,10 +116,10 @@ fn the_history_is_one_list_newest_first_by_kind_and_by_words() {
     (undone.id, undone.undone, undone.direction) = (300_000_000, true, Direction::ToSchematic);
     let all = rows(Some(&h), &[order, undone], jiff::civil::date(2026, 12, 19));
     // The release stands for the revision it made; an order of a revision's second is under it.
-    assert_eq!(all.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["v1", "c2", "Change Order 2", "Change Order 1", "c1"]);
+    assert_eq!(all.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["v1", "c2", "#2", "#1", "c1"]);
     assert_eq!((all[0].what.as_str(), all[2].size.as_str(), all[2].undone), ("v1, First order", "Undone", true));
     let of = |kind, find: &str| all.iter().filter(|r| shown(r, kind, find)).map(|r| r.id.as_str()).collect::<Vec<_>>();
-    assert_eq!(of(Kind::Order, ""), ["Change Order 2", "Change Order 1"]);
+    assert_eq!(of(Kind::Order, ""), ["#2", "#1"]);
     assert_eq!(of(Kind::Revision, ""), ["c2", "c1"]);
     assert_eq!(of(Kind::Release, ""), ["v1"]);
     assert_eq!(of(Kind::All, "BIGGER ana"), ["c2"]);

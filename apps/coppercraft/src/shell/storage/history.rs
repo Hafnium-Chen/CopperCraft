@@ -196,7 +196,7 @@ pub fn rows(history: Option<&History>, orders: &[ChangeOrder], today: Date) -> V
             size: if o.undone { "Undone".into() } else { count(o.changes.len(), "change") },
             who: o.by.clone(),
             when: when(o.time(), today),
-            id: format!("Change Order {}", i + 1),
+            id: format!("#{}", i + 1),
             undone: o.undone,
             time: o.time(),
         })
