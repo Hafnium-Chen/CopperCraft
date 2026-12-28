@@ -224,7 +224,7 @@ impl Shell {
             let mut net = self.opts.pour_net.clone();
             tool_rows::panel(ui, "Polygon Pour", "Click each corner; click the first again or right click to pour", |ui| {
                 rows::section(ui, |ui| {
-                    super::areas::net_row(ui, "pour_net", "The net it is on", &mut net, &nets);
+                    super::areas::net_row(ui, "pour_net", "The net it is on", "No Net", &mut net, &nets);
                     // A pour goes on a copper layer, or the top layer when the active layer is not copper (board_finish).
                     self.tool_layer(ui, "The copper layer the pour goes on", |l| matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_)));
                 });

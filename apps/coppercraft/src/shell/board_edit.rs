@@ -604,26 +604,7 @@ impl Shell {
                         }
                     });
                 });
-                rows::row(ui, "Net", "The net the pad joins; leave it blank to take the net under it", |ui| {
-                    let shown = s.pad_net.clone().unwrap_or_else(|| "From copper under it".into());
-                    let mut picked: Option<Option<String>> = None;
-                    rows::dropdown(ui, (ui.available_width() - 30.0).max(60.0), &shown, |ui| {
-                        if ui.selectable_label(s.pad_net.is_none(), "From copper under it").clicked() {
-                            picked = Some(None);
-                        }
-                        for n in &nets {
-                            if ui.selectable_label(s.pad_net.as_deref() == Some(n.as_str()), n).clicked() {
-                                picked = Some(Some(n.clone()));
-                            }
-                        }
-                    });
-                    if picked.is_none() {
-                        picked = super::net_pick::button(ui, "be_pad_net").map(Some);
-                    }
-                    if let Some(n) = picked {
-                        s.pad_net = n;
-                    }
-                });
+                super::areas::net_row(ui, "be_pad_net", "The net the pad joins", "From copper under it", &mut s.pad_net, &nets);
             }),
             Edit::Draw { .. } | Edit::Arc { .. } => rows::section(ui, |ui| {
                 tool_rows::length(ui, "Width", "The width of the line drawn", &mut s.arc_width, "", mm);

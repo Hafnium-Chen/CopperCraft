@@ -36,12 +36,20 @@ pub(super) fn text(ui: &mut Ui, label: &str, tip: &str, value: &mut String, hint
 /// A length the tool uses as it is typed, shown in millimetres or mils. A bare number is in that
 /// unit; the edge is red while the text is no length. `hint` is what an empty box means.
 pub(super) fn length(ui: &mut Ui, label: &str, tip: &str, value: &mut String, hint: &str, mm: bool) -> bool {
+    length_focus(ui, label, tip, value, hint, mm, false)
+}
+
+/// A [`length`] that takes the keyboard when `focus` is set.
+pub(super) fn length_focus(ui: &mut Ui, label: &str, tip: &str, value: &mut String, hint: &str, mm: bool, focus: bool) -> bool {
     rows::row(ui, label, tip, |ui| {
         let id = rows::window_id(ui, Id::unique(("tool-length", label)));
         let shown = || tools::len(value).map_or_else(|| value.clone(), |l| len_text(l, mm));
         let mut typed = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(shown);
         let wrong = !typed.trim().is_empty() && tools::len(&with_unit(&typed, mm)).is_none();
         let r = rows::entry(ui, vec2(ui.available_width(), rows::CONTROL), &mut typed, hint, wrong);
+        if focus {
+            r.request_focus();
+        }
         if r.changed() {
             *value = with_unit(&typed, mm);
         }

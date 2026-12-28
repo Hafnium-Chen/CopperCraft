@@ -370,7 +370,7 @@ impl Shell {
     pub(super) fn tune_props(&mut self, ui: &mut egui::Ui) -> bool {
         let Tool::Tune(t) = &self.tool else { return false };
         let mut t = (**t).clone();
-        let _ = std::mem::take(&mut self.opts.focus);
+        let focus = std::mem::take(&mut self.opts.focus);
         let mm = self.units_mm;
         let name = t.name();
         let next = if t.start.is_some() {
@@ -404,7 +404,7 @@ impl Shell {
             if t.mode != Mode::Skew {
                 rows::section(ui, |ui| {
                     rows::heading(ui, "Length");
-                    tool_rows::length(ui, "Target", "The length to reach", &mut t.target, "From rules", mm);
+                    tool_rows::length_focus(ui, "Target", "The length to reach", &mut t.target, "From rules", mm, focus);
                     rows::note(ui, "Leave empty to match the longest net of the same rule.");
                 });
             }

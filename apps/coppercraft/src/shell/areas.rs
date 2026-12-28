@@ -127,12 +127,12 @@ pub fn layer_arg(l: pcb::Layer, copper: &[pcb::Layer]) -> Value {
 
 const CONNECT: [(&str, &str); 4] = [("relief", "Relief"), ("relief45", "Relief, 45 degrees"), ("direct", "Direct"), ("none", "No Connect")];
 
-/// A Net row of `nets` with No Net and the eyedropper that picks one from the canvas.
-pub(super) fn net_row(ui: &mut egui::Ui, salt: &str, tip: &str, net: &mut Option<String>, nets: &[String]) {
+/// A Net row of `nets`, with `none` for no choice and the eyedropper that picks one from the canvas.
+pub(super) fn net_row(ui: &mut egui::Ui, salt: &str, tip: &str, none: &str, net: &mut Option<String>, nets: &[String]) {
     let mut picked = None;
     rows::row(ui, "Net", tip, |ui| {
-        let shown = net.as_deref().unwrap_or("No Net");
-        let choices = std::iter::once(("No Net", net.is_none(), None)).chain(nets.iter().map(|n| (n.as_str(), net.as_deref() == Some(n.as_str()), Some(n.clone()))));
+        let shown = net.as_deref().unwrap_or(none);
+        let choices = std::iter::once((none, net.is_none(), None)).chain(nets.iter().map(|n| (n.as_str(), net.as_deref() == Some(n.as_str()), Some(n.clone()))));
         if let Some(choice) = super::props::choose(ui, ui.available_width() - 30.0, shown, choices) {
             picked = Some(choice);
         }
@@ -341,7 +341,7 @@ impl Shell {
             if has_net || has_width {
                 rows::section(ui, |ui| {
                     if has_net {
-                        net_row(ui, "area_net", "The net it is on", &mut net, &nets);
+                        net_row(ui, "area_net", "The net it is on", "No Net", &mut net, &nets);
                     }
                     if has_width {
                         let tip = match kind {
