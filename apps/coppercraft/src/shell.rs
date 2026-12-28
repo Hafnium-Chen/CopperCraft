@@ -731,6 +731,7 @@ impl Shell {
         if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.fpm_command(command) || self.usym_command(command) || self.sx_command(command) || self.component_command(command) || self.schlib_command(command) || self.help_command(command) || self.tiles_command(command) || self.pn_command(command) {
             return;
         }
+        self.v3_fit(command);
         if self.plan_command(command) || self.tool_command(command) || self.view_cmd(command) || self.v3_command(command) {
             return;
         }
