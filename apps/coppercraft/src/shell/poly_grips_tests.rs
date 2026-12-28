@@ -259,7 +259,7 @@ fn properties_says_the_shape_changed_until_it_is_repoured() {
     let (mut s, id) = shell();
     let says = |s: &mut Shell, what: &str| panel(&ctx, s, vec![]).into_iter().find(|t| t.0.contains(what));
     assert!(says(&mut s, "Out of date").is_none());
-    assert!(says(&mut s, "Corners").is_some() && says(&mut s, "Round grip").is_some());
+    assert!(says(&mut s, "Corners").is_some() && says(&mut s, "Editing corners").is_some());
     s.drag_begin(at(30.0, 15.0), TOL);
     s.drag_preview(at(34.0, 15.0));
     assert!(says(&mut s, "The shape changed").is_some(), "already while it is held");

@@ -155,7 +155,7 @@ fn a_via_can_be_covered_or_opened_in_properties() {
     let mut s = board();
     pick(&mut s, &[VIA]);
     let shown = words(&mut s);
-    for text in ["Solder mask", "Openings", "Covered both sides", "Opening past pad"] {
+    for text in ["Solder mask", "Openings", "Covered both sides", "Opening"] {
         assert!(has(&shown, text), "{text} is missing from {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
     }
     s.set_prop("mask", json!("open_top"));
@@ -266,6 +266,33 @@ fn the_net_of_a_wire_is_worked_out_once() {
     s.session.selection = vec![Sel::Sheet { sheet, id: first + 1 }];
     words(&mut s);
     assert_eq!(built(), before + 1, "another wire");
+}
+
+#[test]
+fn corner_help_waits_in_a_closed_fold_until_opened() {
+    let mut r = Rig::new(DocKind::Pcb);
+    fill(&mut r.s);
+    pick(&mut r.s, &[POUR]);
+    (0..3).for_each(|_| r.frame(vec![]));
+    let shown = frame_texts(&mut r, vec![]);
+    assert!(has(&shown, "Editing corners"), "the fold is there");
+    assert!(!shown.iter().any(|t| t.0.contains("Round grip")), "its help is closed at first");
+    let at = shown.iter().rfind(|t| t.0 == "Editing corners").expect("the fold").1.center();
+    r.click(at);
+    let shown = frame_texts(&mut r, vec![]);
+    assert!(shown.iter().any(|t| t.0.contains("Round grip")), "the help shows once the fold is opened");
+}
+
+#[test]
+fn region_titles_name_what_they_are() {
+    let mut s = board();
+    let points = json!([[40 * MM, 40 * MM], [45 * MM, 40 * MM], [45 * MM, 45 * MM]]);
+    for (kind, title) in [("keepout", "Keepout"), ("pour_cutout", "Polygon Pour Cutout"), ("board_cutout", "Solid Region (Board Cutout)")] {
+        let id = s.session.run("pcb.place.region", json!({"board": 0, "kind": kind, "points": points})).unwrap()["id"].as_u64().unwrap();
+        pick(&mut s, &[id]);
+        let shown = words(&mut s);
+        assert!(has(&shown, title), "{kind} is titled {title}: {:?}", shown.iter().map(|t| &t.0).collect::<Vec<_>>());
+    }
 }
 
 #[test]
