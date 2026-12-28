@@ -519,8 +519,7 @@ mod tests {
         let files = list(project_dir(Some(&dir.join("P.ccprj"))).as_deref());
         let names: Vec<String> = files.iter().map(|p| stem(p)).collect();
         assert_eq!(names, ["A", "B"]);
-        let mut st = State::default();
-        st.open = vec![files[1].clone(), PathBuf::from("/elsewhere/C.ccoutjob")];
+        let mut st = State { open: vec![files[1].clone(), PathBuf::from("/elsewhere/C.ccoutjob")], ..State::default() };
         let tabs: Vec<(String, usize)> = st.docs(Some(&dir)).into_iter().map(|(n, _, i)| (n, i)).collect();
         assert_eq!(tabs, [("B".to_string(), OUTJOB_DOC)]);
         std::fs::remove_file(&files[1]).unwrap();
