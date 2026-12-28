@@ -422,6 +422,13 @@ pub fn png(b: &Board3d, view: &str, w: usize, h: usize) -> Result<Vec<u8>, Strin
     solidcraft_viewport::render_png(&scene(b), &cam, w.max(1), h.max(1)).ok_or_else(|| "could not encode the 3D picture".into())
 }
 
+/// The board alone on a clear background, from a named view ([`camera`]), in straight RGBA.
+pub fn cutout(b: &Board3d, view: &str, w: usize, h: usize) -> Result<solidcraft_viewport::Canvas, String> {
+    let (w, h) = (w.clamp(1, MAX_SIDE), h.clamp(1, MAX_SIDE));
+    let cam = camera(b, view, w as f64 / h as f64)?;
+    Ok(solidcraft_viewport::render_transparent(&scene(b), &cam, w, h))
+}
+
 /// The radius the camera's clip planes keep in view.
 pub fn radius(b: &Board3d) -> f64 {
     (b.bounds.diagonal() * 0.5).max(1.0) * 4.0

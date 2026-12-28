@@ -45,6 +45,14 @@ fn component(id: u64, designator: &str, x: i64) -> pcb::Component {
     }
 }
 
+fn tag(t: &str) -> String {
+    t.split('"').nth(3).unwrap().to_string()
+}
+
+fn test_via(mask: pcb::ViaMask) -> pcb::Item {
+    pcb::Item { id: Id(900), origin: None, net: None, kind: pcb::Kind::Via(pcb::Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask }) }
+}
+
 pub fn sample() -> Project {
     let mut p = Project::new("Demo");
     p.params.push(Param { name: "Revision".into(), value: "A".into() });
@@ -400,20 +408,18 @@ fn newer_files_are_refused_plainly() {
 /// the file (#936). Anything else keeps the number they read.
 #[test]
 fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
-    let tag = |t: &str| t.split('"').nth(3).unwrap().to_string();
     let p = sample();
     let (sheet, board) = (&*p.sheets[0], &*p.boards[0]);
     assert_eq!((tag(&sheet_text(sheet).unwrap()), tag(&board_text(board).unwrap())), ("ccsch 1".into(), "ccpcb 1".into()));
 
-    let via = |mask| pcb::Item { id: Id(900), origin: None, net: None, kind: pcb::Kind::Via(pcb::Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask }) };
     let body = |file: &str, scale| pcb::Body { model: None, layer: pcb::Layer::TopOverlay, outline: vec![], standoff: 0, height: 0, params: vec![], placement: Some(pcb::ModelPlacement { offset: pt(0, 0), angle: 0.0, rotation: [0.0; 3], dz: 0, scale }), file: file.into(), origin: None };
     let sides = pcb::Sides { top: true, bottom: false };
     let waiver = pcb::DrcWaiver { kind: "clearance".into(), items: vec![], message: "m".into(), reason: "r".into() };
     type Edit<'a> = &'a dyn Fn(&mut pcb::Board);
-    let kept: [Edit; 2] = [&|b| b.items.push(via(Default::default()).into()), &|b| b.components[0].footprint.bodies.push(body("", [1.0; 3]))];
+    let kept: [Edit; 2] = [&|b| b.items.push(test_via(Default::default()).into()), &|b| b.components[0].footprint.bodies.push(body("", [1.0; 3]))];
     let lost: [Edit; 14] = [
-        &|b| b.items.push(via(pcb::ViaMask { open: sides, expansion: None, protection: None }).into()),
-        &|b| b.shelved.push(via(pcb::ViaMask { open: sides, expansion: None, protection: None }).into()),
+        &|b| b.items.push(test_via(pcb::ViaMask { open: sides, expansion: None, protection: None }).into()),
+        &|b| b.shelved.push(test_via(pcb::ViaMask { open: sides, expansion: None, protection: None }).into()),
         &|b| if let pcb::Kind::Pad(p) = &mut b.components[0].footprint.items[0].kind { p.expansion.tented = sides },
         &|b| b.components[0].footprint.bodies.push(body("${LIB}/a.step", [1.0; 3])),
         &|b| b.components[0].footprint.bodies.push(body("", [2.0; 3])),
@@ -429,7 +435,7 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
     ];
     let newest: [Edit; 2] = [
         &|b| { b.not_held.push("w".into()); b.own_settings.push(pcb::OwnSettings { id: Id(900) }) },
-        &|b| b.items.push(via(pcb::ViaMask { protection: Some(pcb::ViaProtection::VII), ..Default::default() }).into()),
+        &|b| b.items.push(test_via(pcb::ViaMask { protection: Some(pcb::ViaProtection::VII), ..Default::default() }).into()),
     ];
     for (k, (edit, want)) in kept.iter().map(|e| (e, "ccpcb 1")).chain(lost.iter().map(|e| (e, "ccpcb 2"))).chain(newest.iter().map(|e| (e, "ccpcb 4"))).enumerate() {
         let mut b = board.clone();
@@ -478,6 +484,20 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         let text = sheet_text(&s).unwrap();
         assert_eq!((tag(&text), sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap()), ("ccsch 3".into(), text), "part {k}");
     }
+}
+
+#[test]
+fn a_via_closed_inside_a_footprint_needs_the_newest_board_number() {
+    let board = |protection| {
+        let mut c = component(2, "U1", 0);
+        c.footprint.items = vec![test_via(pcb::ViaMask { protection, ..Default::default() })];
+        let b = pcb::Board { id: Id(1), name: "B".into(), file: "B.ccpcb".into(), components: vec![c.into()], ..Default::default() };
+        board_text(&b).unwrap()
+    };
+    let text = board(Some(pcb::ViaProtection::VII));
+    assert_eq!(tag(&text), "ccpcb 4");
+    assert_eq!(board_text(&parse_board(&text, "b").unwrap()).unwrap(), text);
+    assert_eq!(tag(&board(None)), "ccpcb 1");
 }
 
 #[test]
