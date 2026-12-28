@@ -82,12 +82,12 @@ fn one_tree_holds_the_documents_libraries_variants_and_outputs() {
     let depth = |r: &String| (r.len() - r.trim_start().len()) / 2;
     let sheets = s.session.project.sheets.len();
     assert_eq!(depth(&rows[0]), 0);
-    assert_eq!(rows[1], "  Source Documents");
+    assert_eq!(rows[1], "  Documents");
     assert_eq!(depth(&rows[2]), 2);
     assert!(sheets > 2 && rows[3..2 + sheets].iter().all(|r| depth(r) == 3), "sheets sit under the sheet that uses them: {rows:?}");
     assert_eq!(depth(&rows[2 + sheets]), 2, "the board is beside the top sheet: {rows:?}");
     let folders: Vec<&str> = rows.iter().filter(|r| depth(r) == 1).map(|r| r.trim()).collect();
-    assert_eq!(folders, ["Source Documents", "Component Libraries", "Variants", "Outputs"]);
+    assert_eq!(folders, ["Documents", "Libraries", "Variants", "Outputs"]);
     assert!(rows.iter().all(|r| !r.contains(".cc")), "no file endings: {rows:?}");
     let doc = s.pn.tree.nodes.iter().find(|n| matches!(n.what, What::Doc(DocKind::Pcb, 0))).unwrap();
     assert!(doc.file.ends_with(".ccpcb"), "the full name is in the hover text");
@@ -289,7 +289,7 @@ fn search_keeps_the_way_to_a_match_and_lists_parts_and_nets() {
     s.pn.tree.folds.insert("src".into(), false);
     s.pn.find = board.to_lowercase();
     let found = rows(&mut s);
-    assert_eq!(found[1], "  Source Documents", "a folded row opens for a match: {found:?}");
+    assert_eq!(found[1], "  Documents", "a folded row opens for a match: {found:?}");
     assert!(found.iter().any(|r| r.trim().trim_end_matches(" *") == board));
     s.pn.find = "gnd".into();
     let found = rows(&mut s);
@@ -311,9 +311,9 @@ fn clicks_open_fold_and_ask_as_the_rows_say() {
     assert!(s.docs.get(s.active).is_some_and(|d| d.kind == DocKind::Pcb));
     // A folder folds and opens again.
     let sheet = s.session.project.sheets[0].name.clone();
-    let folded = click(&ctx, &mut s, at(&texts, "Source Documents"), egui::PointerButton::Primary);
+    let folded = click(&ctx, &mut s, at(&texts, "Documents"), egui::PointerButton::Primary);
     assert!(!folded.iter().any(|t| t.0 == sheet));
-    let open = click(&ctx, &mut s, at(&folded, "Source Documents"), egui::PointerButton::Primary);
+    let open = click(&ctx, &mut s, at(&folded, "Documents"), egui::PointerButton::Primary);
     // Close, from its menu, then a click opens it again.
     let menu = click(&ctx, &mut s, at(&open, &sheet), egui::PointerButton::Secondary);
     click(&ctx, &mut s, at(&menu, "Close"), egui::PointerButton::Primary);
@@ -331,7 +331,7 @@ fn clicks_open_fold_and_ask_as_the_rows_say() {
     let name = &s.session.project.sheets[0].name;
     assert!(name.contains('X') && *name != sheet, "renamed to {name}");
     // Every row's menu has its entries.
-    for (row, want) in [("Component Libraries", "New Component"), ("Variants", "Variant Management..."), ("Outputs", "New Output Job File")] {
+    for (row, want) in [("Libraries", "New Component"), ("Variants", "Variant Management..."), ("Outputs", "New Export Set")] {
         let texts = click(&ctx, &mut s, pos2(299.0, 699.0), egui::PointerButton::Primary);
         let menu = click(&ctx, &mut s, at(&texts, row), egui::PointerButton::Secondary);
         assert!(menu.iter().any(|t| t.0 == want), "{row}: {menu:?}");

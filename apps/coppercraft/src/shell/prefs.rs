@@ -72,7 +72,7 @@ pub struct Prefs {
     /// Auto-Increment During Placement: Primary steps net labels, ports and sheet entries, Secondary steps pin numbers in the part editor. Negative counts down.
     pub auto_primary: i64,
     pub auto_secondary: i64,
-    /// File > Page Setup for schematic printing and Smart PDF.
+    /// File > Page Setup for schematic printing and Schematic PDF.
     pub page: coppercraft_outjob::SchematicPdfSettings,
     /// Folders Device Sheet Symbol looks in (Data Management > Device Sheets), besides the
     /// `Device Sheets` folder beside the project.
