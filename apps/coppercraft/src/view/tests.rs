@@ -1027,3 +1027,38 @@ fn a_text_frames_underline_is_below_the_words_it_was_drawn_with() {
     });
     out.textures_delta.clear();
 }
+
+/// A mirrored, turned part's primitives land as the renderer places them: `seen_kind` adds only
+/// the pad side swap, and both flip a blind via's layers on the bottom side.
+#[test]
+fn seen_kind_matches_render_placed_for_every_footprint_primitive() {
+    let mm = 1_000_000;
+    let kinds = [
+        pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(-mm, 0), b: pt(mm, 0), width: mm / 4 },
+        pcb::Kind::Arc { layer: pcb::Layer::Copper(0), arc: coppercraft_model::geom::Arc::from_angles(pt(0, 0), mm, 10.0, 80.0), width: mm / 4 },
+        pcb::Kind::Fill { layer: pcb::Layer::Copper(0), a: pt(-mm, -mm), b: pt(mm, mm), angle: 15.0 },
+        pcb::Kind::Region { layer: pcb::Layer::Copper(0), polygon: coppercraft_model::geom::Polygon::new(vec![pt(0, 0), pt(mm, 0), pt(0, mm)]), kind: pcb::RegionKind::Copper },
+        pcb::Kind::Pad(pcb::Pad {
+            name: "1".into(), at: pt(0, 0), angle: 20.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect,
+            size: pt(mm, mm / 2), bottom: Some((pcb::PadShape::Round, pt(mm / 2, mm))), mid: None,
+            expansion: Default::default(), hole: None, net: None,
+        }),
+        pcb::Kind::Text(pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(mm, mm), text: "TOP".into(), height: mm / 2, stroke: mm / 20, angle: 10.0, mirror: false, font: Default::default(), text_box: None }),
+        pcb::Kind::Via(pcb::Via { at: pt(mm, -mm), diameter: mm / 2, hole: mm / 4, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask: Default::default() }),
+    ];
+    let items = kinds.into_iter().enumerate().map(|(n, kind)| pcb::Item { id: coppercraft_model::Id(n as u64 + 1), origin: None, net: None, kind }).collect();
+    let c = pcb::Component {
+        part: Default::default(), id: coppercraft_model::Id(9), origin: None, designator: "U9".into(),
+        placement: coppercraft_model::geom::BoardPlacement { at: pt(3 * mm, 4 * mm), rotation: 30.0, mirror: true },
+        footprint: pcb::Footprint { items, ..Default::default() }, params: vec![], unique_id: String::new(), locked: false,
+    };
+    // Four copper layers, so the blind via's inner end flips too.
+    let flip = Flip::new(4, &[]);
+    let placed = coppercraft_render::placed(&c, flip);
+    for (i, item) in c.footprint.items.iter().enumerate() {
+        let seen = seen_kind(&c, &item.kind, flip, false);
+        // `Place::text` fills special strings and `placed_text` does not; this text is plain, so
+        // `special = false` leaves both as typed.
+        assert_eq!(seen, placed[i], "item {i}");
+    }
+}
