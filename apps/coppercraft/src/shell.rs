@@ -131,6 +131,7 @@ mod whats_new;
 mod new_project;
 pub(crate) mod prefs;
 mod presets;
+mod tool_bar;
 mod tools;
 mod turn;
 mod two_points;
@@ -376,6 +377,7 @@ pub struct Shell {
     /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
     st: sch_tools::State,
     ssnap: sch_snap::State,
+    bar: tool_bar::State,
     lining: lining::State,
     poly: poly_grips::State,
     /// The press of a two-point tool's drag (shell/two_points.rs).
@@ -505,6 +507,7 @@ impl Shell {
             bom: Default::default(),
             st: Default::default(),
             ssnap: Default::default(),
+            bar: Default::default(),
             lining: Default::default(),
             poly: Default::default(),
             two: Default::default(),
@@ -729,9 +732,14 @@ impl Shell {
         self.docs.get(self.active).map(|d| d.kind).unwrap_or(DocKind::Schematic)
     }
 
-    /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
-    /// logged until the engine (day 8) owns them.
+    /// Every menu item, tool and shortcut ends here.
     pub fn dispatch(&mut self, command: &str) {
+        self.run_command(command);
+        self.bar_started(command);
+    }
+
+    /// Shell-level commands run now; the rest are logged until the engine (day 8) owns them.
+    fn run_command(&mut self, command: &str) {
         // The project on screen is about to be replaced: a menu or shortcut must not change it.
         if self.job_running() && command != "app.exit" {
             return;
@@ -1203,162 +1211,6 @@ impl Shell {
         self.chord_hint(ui.ctx(), rect.min + vec2(12.0, 44.0));
         self.key_toast(ui.ctx(), rect);
     }
-
-    fn active_bar_overlay(&mut self, ui: &mut egui::Ui, canvas: Rect) {
-        let mut chosen: Option<String> = None;
-        let (name, bar) = if self.kind() == DocKind::Schematic {
-            ("schematic", &self.ui.sch_bar)
-        } else if self.plan_on() {
-            ("planning", &self.ui.plan_bar)
-        } else {
-            ("pcb", &self.ui.pcb_bar)
-        };
-        let (keys, context) = (&self.keys, self.context());
-        // Over the part of the document no panel covers, on more rows when that is narrow.
-        let free = docking::bar_area(canvas);
-        let (rows, width) = bar_rows(bar, free.width() - 10.0);
-        egui::Area::new(egui::Id::unique(("active_bar", name)))
-            .fixed_pos(pos2(free.center().x - width / 2.0, free.top() + 6.0))
-            .constrain(false)
-            .fade_in(false)
-            .order(egui::Order::Foreground)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).inner_margin(3.0).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    let bar_id = ui.scope_id();
-                    for row in rows {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 3.0;
-                            for group in row {
-                                let tools: Vec<&outline::Node> = if group.children.is_empty() { vec![group] } else { group.children.iter().filter(|n| !n.separator).collect() };
-                                let Some(first) = tools.first() else { continue };
-                                let saved_id = bar_id.with(("primary_tool", &group.label));
-                                let saved = ui.data(|data| data.get_temp::<String>(saved_id));
-                                let primary = tools.iter().find(|tool| saved.is_some() && tool.command == saved).unwrap_or(first);
-                                let cmd = primary.command.clone().unwrap_or_default();
-                                let built = soon::is_built_in(&cmd, context);
-                                let r = icons::button(ui, primary.attr("icon").unwrap_or("box"), 26.0);
-                                if !built {
-                                    // A dot marks a group whose tool is not built yet.
-                                    ui.painter().circle_filled(r.rect.right_top() + vec2(-4.0, 4.0), 2.5, solidcraft_theme::Tokens::get().accent);
-                                }
-                                let tip = format!("{}{}", primary.label, if built { "" } else { " (Soon)" });
-                                let r = r.on_hover_text(tip);
-                                if tools.len() < 2 {
-                                    if r.clicked() {
-                                        chosen = Some(cmd);
-                                    }
-                                    continue;
-                                }
-                                let (held, just_held) = active_bar_hold(ui, &r);
-                                if r.clicked() && !held {
-                                    chosen = Some(cmd);
-                                }
-                                let arrow = icons::chevron_button(ui).on_hover_text(format!("{} tools", group.label));
-                                let open = if r.secondary_clicked() || just_held {
-                                    Some(egui::SetOpenCommand::Bool(true))
-                                } else if arrow.clicked() {
-                                    Some(egui::SetOpenCommand::Toggle)
-                                } else {
-                                    None
-                                };
-                                let close = if held { egui::PopupCloseBehavior::IgnoreClicks } else { egui::PopupCloseBehavior::CloseOnClickOutside };
-                                egui::Popup::menu(&arrow).open_memory(open).close_behavior(close).show(|ui| {
-                                    soon_heading(ui, &group.label);
-                                    for t in &tools {
-                                        let c = t.command.as_deref().unwrap_or_default();
-                                        let ready = soon::is_built_in(c, context);
-                                        if soon::menu_row(ui, 240.0, t.attr("icon"), &t.label, None, keys.shortcut(c, context).as_deref(), ready).clicked() {
-                                            if ready {
-                                                ui.data_mut(|data| data.insert_temp(saved_id, c.to_string()));
-                                            }
-                                            chosen = Some(c.to_string());
-                                            ui.close();
-                                        }
-                                    }
-                                });
-                            }
-                        });
-                    }
-                });
-            });
-        if let Some(c) = chosen {
-            self.dispatch(&c);
-        }
-    }
-}
-
-/// The Active Bar's groups in rows no wider than `room`, and how wide the bar then is. A tool
-/// takes 29 with its gap; the arrow of a group with more tools takes 15.
-fn bar_rows(bar: &[outline::Node], room: f32) -> (Vec<Vec<&outline::Node>>, f32) {
-    const EDGES: f32 = 5.0;
-    let (mut rows, mut width, mut widest) = (vec![Vec::new()], EDGES, 0.0f32);
-    for group in bar.iter().filter(|n| !n.separator) {
-        let w = if group.children.iter().filter(|n| !n.separator).count() < 2 { 29.0 } else { 44.0 };
-        if width + w > room && width > EDGES {
-            rows.push(Vec::new());
-            width = EDGES;
-        }
-        width += w;
-        widest = widest.max(width);
-        rows.last_mut().unwrap().push(group);
-    }
-    (rows, widest)
-}
-
-/// Open the group once after a hold. The subsequent release belongs to the popup,
-/// so it must not dispatch the primary tool or dismiss the menu.
-fn active_bar_hold(ui: &egui::Ui, response: &egui::Response) -> (bool, bool) {
-    const HOLD_SECONDS: f64 = 0.6;
-    let id = response.id.with("tool_hold");
-    let prior = ui.data(|data| data.get_temp::<(f64, bool)>(id));
-    let (down, now) = ui.input(|input| {
-        // Egui can stop tracking a potential click after its timeout while the
-        // button is still held. Once acquired, track the physical button state.
-        let owned = prior.is_some() || response.is_pointer_button_down_on();
-        (owned && input.pointer.primary_down(), input.time)
-    });
-    if !down {
-        ui.data_mut(|data| data.remove::<(f64, bool)>(id));
-        return (prior.is_some_and(|(_, held)| held), false);
-    }
-    let (start, held) = prior.unwrap_or((now, false));
-    let left = start + HOLD_SECONDS - now;
-    let just_held = !held && left <= 0.0;
-    if !held && !just_held {
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
-    }
-    ui.data_mut(|data| data.insert_temp(id, (start, held || just_held)));
-    (held || just_held, just_held)
-}
-
-#[cfg(test)]
-mod active_bar_tests {
-    use super::*;
-
-    #[test]
-    fn a_delayed_repaint_still_opens_the_held_dropdown() {
-        let ctx = egui::Context::default();
-        let frame = |time, events| {
-            let mut result = (false, false);
-            let mut centre = Pos2::ZERO;
-            ctx.run_ui(egui::RawInput { time: Some(time), events, ..Default::default() }, |ui| {
-                let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-                centre = rect.center();
-                let (held, opened) = active_bar_hold(ui, &response);
-                result = (result.0 || held, result.1 || opened);
-            }).drop_without_applying_deltas();
-            (centre, result)
-        };
-        let (at, _) = frame(0.0, vec![]);
-        let button = |pressed| egui::Event::PointerButton {
-            pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
-        };
-        assert_eq!(frame(0.1, vec![egui::Event::PointerMoved(at), button(true)]).1, (false, false));
-        assert_eq!(frame(1.2, vec![]).1, (true, true));
-        assert_eq!(frame(1.3, vec![button(false)]).1, (true, false));
-        assert_eq!(frame(1.4, vec![]).1, (false, false));
-    }
 }
 
 /// What a board's drawing was made from: anything that changes when the drawing does.
@@ -1414,10 +1266,6 @@ fn grid(p: &egui::Painter, rect: Rect, doc: &Doc, step: f32, color: Color32) {
         p.hline(rect.x_range(), s.y, Stroke::new(1.0, color));
         y += step;
     }
-}
-
-fn soon_heading(ui: &mut egui::Ui, label: &str) {
-    ui.label(egui::RichText::new(label).small().color(solidcraft_theme::Tokens::get().form_dim));
 }
 
 /// The rows of a menu, for the editor `context` stands for. The panels in `open` have a tick.

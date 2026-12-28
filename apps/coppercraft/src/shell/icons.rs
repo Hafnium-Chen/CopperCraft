@@ -72,18 +72,27 @@ impl Step {
 
 /// Paint icon `name`; a plain box stands for a name with no drawing.
 pub fn paint(p: &Painter, r: Rect, name: &str, ink: Color32) {
+    draw(p, r, name, ink, 1.0);
+}
+
+/// The same with slightly thinner lines, for the bigger icons of the tool bar.
+pub fn paint_thin(p: &Painter, r: Rect, name: &str, ink: Color32) {
+    draw(p, r, name, ink, 0.92);
+}
+
+fn draw(p: &Painter, r: Rect, name: &str, ink: Color32, weight: f32) {
     let s = r.width() / 16.0;
     if let Some(style) = power_style(name) {
-        return power(p, r, style, ink);
+        return power(p, r, style, ink, weight);
     }
     let Some(steps) = ICONS.get(name) else {
         p.rect_stroke(Rect::from_center_size(r.center(), r.size() * 0.6), 2.0, Stroke::new(1.2 * s.max(1.0), ink), StrokeKind::Middle);
         return;
     };
-    let mut width = 1.2;
+    let mut width = 1.2 * weight;
     for step in steps {
         match step.draw {
-            'w' => width = step.numbers[0],
+            'w' => width = step.numbers[0] * weight,
             _ => step.paint(p, r.min, s, width, ink),
         }
     }
@@ -102,9 +111,9 @@ fn power_style(name: &str) -> Option<PowerStyle> {
 }
 
 /// A power port as the sheet draws it.
-fn power(p: &Painter, r: Rect, style: PowerStyle, ink: Color32) {
+fn power(p: &Painter, r: Rect, style: PowerStyle, ink: Color32, weight: f32) {
     let s = r.width() / 16.0;
-    let thin = Stroke::new(1.2 * s.max(1.0), ink);
+    let thin = Stroke::new(1.2 * weight * s.max(1.0), ink);
     let ground = matches!(style, PowerStyle::SignalGround | PowerStyle::Earth);
     let port = PowerPort { style, angle: if ground { 270.0 } else { 90.0 }, ..Default::default() };
     let geometry = coppercraft_model::sch_look::power_port(&port);
@@ -189,33 +198,6 @@ static KIT: kit::IconSet = kit::IconSet::new(kit::IconData {
 /// Give the shared controls their drawings, before the first frame.
 pub fn install() {
     kit::install(&KIT);
-}
-
-/// A square tool button with a painted icon.
-pub fn button(ui: &mut egui::Ui, name: &str, size: f32) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::click());
-    let v = ui.style().interact(&resp);
-    if resp.hovered() {
-        ui.painter().rect_filled(r, 3.0, v.bg_fill);
-    }
-    paint(ui.painter(), r.shrink(size * 0.18), name, v.fg_stroke.color);
-    resp
-}
-
-/// A vector chevron, independent of the UI font's supported characters.
-pub fn chevron_button(ui: &mut egui::Ui) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(12.0, 26.0), egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "More tools"));
-    let visuals = ui.style().interact(&response);
-    if response.hovered() {
-        ui.painter().rect_filled(rect, 3.0, visuals.bg_fill);
-    }
-    let centre = rect.center();
-    ui.painter().add(Shape::line(
-        vec![centre + vec2(-3.0, -1.5), centre + vec2(0.0, 1.5), centre + vec2(3.0, -1.5)],
-        Stroke::new(1.5, visuals.fg_stroke.color),
-    ));
-    response
 }
 
 #[cfg(test)]
