@@ -143,11 +143,6 @@ const SIDE_CHOICES: [(usize, &str, &str); 4] = [
     (2, "Top", "Exit on the top"),
     (3, "Bottom", "Exit on the bottom"),
 ];
-const ARRAY_DIR_CHOICES: [(usize, &str, &str); 3] = [
-    (0, "Vertical", "Vertical first: numbers count down before moving across"),
-    (1, "Across", "Horizontal first: numbers count across before moving down"),
-    (2, "None", "Numbers do not count up"),
-];
 
 /// Edit > Select and Deselect by area: the engine command, the status bar name and how it is picked
 /// (a box, a line, or a click on one object).
@@ -1196,14 +1191,7 @@ fn paste_array_props(ui: &mut Ui, st: &mut State, fit: Option<([i64; 2], i64)>, 
         if (st.step, st.col_step) != before {
             st.fit = false;
         }
-        rows::row(ui, "Increment", "How much the trailing number of each copy counts up", |ui| {
-            ui.add(egui::DragValue::new(&mut st.increment));
-        });
-        rows::row(ui, "Direction", "Which way the trailing number counts when the array repeats", |ui| {
-            if let Some(i) = rows::segmented(ui, ui.available_width(), st.direction.min(2), &ARRAY_DIR_CHOICES) {
-                st.direction = i;
-            }
-        });
+        array::increment_ui(ui, &mut st.increment, &mut st.direction);
     });
 }
 
