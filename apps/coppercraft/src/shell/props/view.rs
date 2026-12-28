@@ -92,6 +92,8 @@ pub struct View {
     pub note: Option<(&'static str, String)>,
     /// A few words below everything.
     pub foot: String,
+    /// The help behind the closed Editing corners fold.
+    pub corner_help: String,
     pub extra: Extra,
     pub(super) soon: Option<&'static str>,
     /// The pour can never fill.
@@ -230,6 +232,11 @@ impl Shell {
             }
             if let Some(kind) = v.soon {
                 coming_soon(ui, kind);
+            }
+            if !v.corner_help.is_empty() {
+                fold(ui, ("corners", "Editing corners"), ("", dim()), false, None, |ui| {
+                    v.corner_help.lines().for_each(|l| rows::note(ui, l));
+                });
             }
         }
         out
