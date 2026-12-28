@@ -15,6 +15,10 @@ use i_overlay::core::overlay_rule::OverlayRule;
 const PARTS: f64 = 64.0;
 /// Points nearer than this to the line between their neighbours are left out, in nanometres.
 const FLAT: f64 = 1.0;
+/// Edges that run nearer than this to each other, for at least this far, are on each other as far as
+/// rounding can tell, in nanometres.
+const ON: f64 = 2.0;
+const ALONG: f64 = 1000.0;
 
 /// How often the rings of either set wind round a place.
 type Winding = [i32; 2];
@@ -51,6 +55,12 @@ struct Edge {
     b: At,
     lo: At,
     hi: At,
+}
+
+impl Edge {
+    fn of(a: At, b: At) -> Edge {
+        Edge { a, b, lo: At { x: a.x.min(b.x), y: a.y.min(b.y) }, hi: At { x: a.x.max(b.x), y: a.y.max(b.y) } }
+    }
 }
 
 struct Ring {
@@ -94,6 +104,51 @@ fn side(a: At, b: At, p: At) -> Option<f64> {
     (d != 0).then_some(d as f64)
 }
 
+/// Whether `e` and `f` run on each other, for corners in parts of a nanometre that `unit` make one of.
+fn on_each_other(e: &Edge, f: &Edge, unit: f64) -> bool {
+    let run = |e: &Edge| (e.b.x - e.a.x, e.b.y - e.a.y);
+    let ((ex, ey), (fx, fy)) = (run(e), run(f));
+    let (ee, ff, turn) = (ex * ex + ey * ey, fx * fx + fy * fy, ex * fy - ey * fx);
+    // Most are too short, or drift apart by more than that on the way.
+    let (least, steep) = (ALONG * unit, 2.0 * ON / ALONG);
+    if ee.min(ff) < least * least || turn * turn > steep * steep * ee * ff {
+        return false;
+    }
+    let (e, f, len) = if ee >= ff { (e, f, ee.sqrt()) } else { (f, e, ff.sqrt()) };
+    let (x, y) = ((e.b.x - e.a.x) / len, (e.b.y - e.a.y) / len);
+    // How far along `e` an end of `f` is, and how far off it.
+    let at = |p: At| ((p.x - e.a.x) * x + (p.y - e.a.y) * y, (p.y - e.a.y) * x - (p.x - e.a.x) * y);
+    let ((u, c), (v, d)) = (at(f.a), at(f.b));
+    let (from, to) = (u.min(v).max(0.0), u.max(v).min(len));
+    if to - from < ALONG * unit {
+        return false;
+    }
+    let off = |t: f64| (c + (d - c) * (t - u) / (v - u)).abs();
+    off(from).max(off(to)) <= ON * unit
+}
+
+/// Whether `e` runs far enough inside the box from 0 to `hi` to be on another edge there. What is on
+/// each other outside it, as the parts of what blanks out the rest of the board are, is cut off later.
+fn inside(e: &Edge, hi: At) -> bool {
+    let by = ON * PARTS;
+    let (x, y) = (e.hi.x.min(hi.x + by) - e.lo.x.max(-by), e.hi.y.min(hi.y + by) - e.lo.y.max(-by));
+    x >= 0.0 && y >= 0.0 && x.max(y) > ALONG / 2.0 * PARTS
+}
+
+/// Whether two edges of the `rings` run on each other: a sliver of copper or a gap of no width
+/// between them, that is there or not by how the corners were moved. That is only where edges they
+/// were made from did, in one of the boxes `on`.
+fn slivers(rings: &[Contour], on: &[Bounds]) -> bool {
+    let Some(all) = on.iter().copied().reduce(|a, b| a.join(&b)) else { return false };
+    let at = |p: Ip| At { x: (p.x - all.lo.x) as f64, y: (p.y - all.lo.y) as f64 };
+    let mut edges: Vec<Edge> = rings.iter().flat_map(|c| (0..c.len()).map(|i| (c[i], c[(i + 1) % c.len()]))).filter(|(a, b)| {
+        let b = Bounds { lo: Ip::new(a.x.min(b.x), a.y.min(b.y)), hi: Ip::new(a.x.max(b.x), a.y.max(b.y)) };
+        all.meets(&b) && on.iter().any(|o| o.meets(&b))
+    }).map(|(a, b)| Edge::of(at(a), at(b))).collect();
+    edges.sort_unstable_by(|e, f| e.lo.x.total_cmp(&f.lo.x));
+    edges.iter().enumerate().any(|(i, e)| edges[i + 1..].iter().take_while(|f| f.lo.x <= e.hi.x + ON).any(|f| f.lo.y <= e.hi.y + ON && e.lo.y <= f.hi.y + ON && on_each_other(e, f, 1.0)))
+}
+
 /// The same few parts of a nanometre each time for a pour of the same things.
 struct Shake(u64);
 
@@ -110,6 +165,8 @@ struct Grid {
     size: At,
     /// Squares to the part of a nanometre.
     per: At,
+    /// How near an edge must come to a square to count as in it.
+    pad: f64,
     n: usize,
     /// Where each square's edges start in `edges`.
     start: Vec<u32>,
@@ -117,10 +174,10 @@ struct Grid {
 }
 
 impl Grid {
-    fn of(edges: &[Edge], lo: At, hi: At) -> Grid {
+    fn of(edges: &[Edge], lo: At, hi: At, pad: f64) -> Grid {
         let n = ((edges.len() as f64).sqrt() as usize).clamp(1, 512);
         let size = At { x: ((hi.x - lo.x) / n as f64).max(1.0), y: ((hi.y - lo.y) / n as f64).max(1.0) };
-        let mut g = Grid { lo, size, per: At { x: 1.0 / size.x, y: 1.0 / size.y }, n, start: vec![0; n * n + 1], edges: vec![] };
+        let mut g = Grid { lo, size, per: At { x: 1.0 / size.x, y: 1.0 / size.y }, pad, n, start: vec![0; n * n + 1], edges: vec![] };
         for e in edges {
             g.squares(e, |i, g| g.start[i + 1] += 1);
         }
@@ -145,18 +202,18 @@ impl Grid {
 
     /// Each square that `e` passes through, or nearly.
     fn squares(&mut self, e: &Edge, mut each: impl FnMut(usize, &mut Grid)) {
-        let (r0, r1) = (self.index(e.lo.y, self.lo.y, self.per.y), self.index(e.hi.y, self.lo.y, self.per.y));
-        let (c0, c1) = (self.index(e.lo.x, self.lo.x, self.per.x), self.index(e.hi.x, self.lo.x, self.per.x));
+        let (r0, r1) = (self.index(e.lo.y - self.pad, self.lo.y, self.per.y), self.index(e.hi.y + self.pad, self.lo.y, self.per.y));
+        let (c0, c1) = (self.index(e.lo.x - self.pad, self.lo.x, self.per.x), self.index(e.hi.x + self.pad, self.lo.x, self.per.x));
         let slope = (e.b.x - e.a.x) / (e.b.y - e.a.y);
         for r in r0..=r1 {
             let (mut c, mut d) = (c0, c1);
-            if r0 != r1 && c0 != c1 {
+            if r0 != r1 && c0 != c1 && e.hi.y - e.lo.y > 2.0 * self.pad {
                 // Where it enters and leaves the row. The outermost rows go on for ever.
                 let y = |k: usize| self.lo.y + k as f64 * self.size.y;
-                let from = if r == 0 { e.lo.y } else { e.lo.y.max(y(r)) };
-                let to = if r == self.n - 1 { e.hi.y } else { e.hi.y.min(y(r + 1)) };
+                let from = if r == 0 { e.lo.y } else { e.lo.y.max(y(r) - self.pad) };
+                let to = if r == self.n - 1 { e.hi.y } else { e.hi.y.min(y(r + 1) + self.pad) };
                 let (u, v) = (e.a.x + (from - e.a.y) * slope, e.a.x + (to - e.a.y) * slope);
-                let off = self.size.x * 1e-3;
+                let off = self.size.x * 1e-3 + self.pad;
                 c = c.max(self.index(u.min(v) - off, self.lo.x, self.per.x));
                 d = d.min(self.index(u.max(v) + off, self.lo.x, self.per.x));
             }
@@ -171,14 +228,21 @@ impl Grid {
 /// corners of `b` stay where they are if it is `fixed`, and so do the points on its level and
 /// upright edges. `near` is where most of them are.
 pub fn outlines<'a>(a: impl IntoIterator<Item = &'a Contour>, b: &[Contour], keep: Keep, fixed: bool, near: &Bounds) -> Option<Vec<Contour>> {
+    let a: Vec<&Contour> = a.into_iter().collect();
+    // What is too close to call for one way of moving the corners seldom is for another.
+    let (out, close) = [0x9e37_79b9_7f4a_7c15, 0x2545_f491_4f6c_dd1d].into_iter().find_map(|seed| shaken(&a, b, keep, fixed, near, Shake(seed)))?;
+    (!slivers(&out, &close)).then_some(out)
+}
+
+/// [`outlines`] for one way of moving the corners, and where edges run on each other.
+fn shaken(a: &[&Contour], b: &[Contour], keep: Keep, fixed: bool, near: &Bounds, mut shake: Shake) -> Option<(Vec<Contour>, Vec<Bounds>)> {
     let from = near.lo;
-    let mut shake = Shake(0x9e37_79b9_7f4a_7c15);
     let (mut edges, mut points, mut rings): (Vec<Edge>, Vec<Ip>, Vec<Ring>) = (vec![], vec![], vec![]);
-    let (a, mut moved): (Vec<&Contour>, Vec<At>) = (a.into_iter().collect(), vec![]);
+    let mut moved: Vec<At> = vec![];
     let n = a.iter().copied().chain(b).map(Vec::len).sum();
     edges.reserve(n);
     points.reserve(n);
-    for (set, c) in a.into_iter().map(|c| (0, c)).chain(b.iter().map(|c| (1, c))) {
+    for (set, c) in a.iter().map(|c| (0, *c)).chain(b.iter().map(|c| (1, c))) {
         moved.clear();
         let first = edges.len();
         let mut last = c.last().copied();
@@ -196,13 +260,11 @@ pub fn outlines<'a>(a: impl IntoIterator<Item = &'a Contour>, b: &[Contour], kee
         moved.rotate_left(left);
         points[first..].rotate_left(left);
         for i in 0..n {
-            let (a, b) = (moved[i], moved[(i + 1) % n]);
-            let e = Edge { a, b, lo: At { x: a.x.min(b.x), y: a.y.min(b.y) }, hi: At { x: a.x.max(b.x), y: a.y.max(b.y) } };
-            edges.push(e);
+            edges.push(Edge::of(moved[i], moved[(i + 1) % n]));
         }
         rings.push(Ring { first, end: edges.len(), set });
     }
-    let (crosses, mut passes, grid) = crossings(&edges, near)?;
+    let (crosses, mut passes, grid, close) = crossings(&edges, near)?;
     let mut of: Vec<u32> = vec![0; edges.len()];
     rings.iter().enumerate().for_each(|(i, r)| of[r.first..r.end].fill(i as u32));
     let mut all = All { edges: &edges, rings: &rings, seen: vec![u32::MAX; edges.len()], of, grid };
@@ -226,7 +288,7 @@ pub fn outlines<'a>(a: impl IntoIterator<Item = &'a Contour>, b: &[Contour], kee
     trace(&all, &points, &crosses, &passes, keep, &mut out)?;
     out.iter_mut().for_each(flatten);
     out.retain(|c| c.len() > 2 && !thin(c));
-    Some(out)
+    Some((out, close))
 }
 
 /// The winding on the right of a ring of `set` that has `left` on its left.
@@ -239,14 +301,27 @@ fn plus(a: Winding, b: Winding) -> Winding {
     [a[0] + b[0], a[1] + b[1]]
 }
 
-/// All crossings, each edge's in the order it passes them, and the grid they were found with.
-fn crossings(edges: &[Edge], near: &Bounds) -> Option<(Vec<Cross>, Vec<Pass>, Grid)> {
+/// All crossings, each edge's in the order it passes them, the grid they were found with, and where
+/// edges run on each other.
+type Crossings = (Vec<Cross>, Vec<Pass>, Grid, Vec<Bounds>);
+
+fn crossings(edges: &[Edge], near: &Bounds) -> Option<Crossings> {
     let hi = At { x: (near.hi.x - near.lo.x) as f64 * PARTS, y: (near.hi.y - near.lo.y) as f64 * PARTS };
-    let grid = Grid::of(edges, At { x: 0.0, y: 0.0 }, hi);
+    let grid = Grid::of(edges, At { x: 0.0, y: 0.0 }, hi, ON * PARTS);
     let mut seen = vec![u32::MAX; edges.len()];
     let (mut crosses, mut passes): (Vec<Cross>, Vec<Pass>) = (Vec::with_capacity(edges.len()), Vec::with_capacity(2 * edges.len()));
     let mut squares = grid;
     let mut near_it: Vec<u32> = vec![];
+    let mut close: Vec<Bounds> = vec![];
+    let mut look = |e: &Edge, f: &Edge| {
+        if on_each_other(e, f, PARTS) && inside(e, hi) && inside(f, hi) {
+            let part = |v: f64, lo: i64, by: f64| lo + (v / PARTS + by).round() as i64;
+            let by = ON + 1.0;
+            let lo = Ip::new(part(e.lo.x.max(f.lo.x), near.lo.x, -by), part(e.lo.y.max(f.lo.y), near.lo.y, -by));
+            let hi = Ip::new(part(e.hi.x.min(f.hi.x), near.lo.x, by), part(e.hi.y.min(f.hi.y), near.lo.y, by));
+            close.push(Bounds { lo, hi });
+        }
+    };
     for (i, e) in edges.iter().enumerate() {
         near_it.clear();
         squares.squares(e, |s, g| {
@@ -257,16 +332,27 @@ fn crossings(edges: &[Edge], near: &Bounds) -> Option<(Vec<Cross>, Vec<Pass>, Gr
                 }
             }
         });
+        let len = ((e.b.x - e.a.x).powi(2) + (e.b.y - e.a.y).powi(2)).sqrt();
         for &j in &near_it {
             let f = &edges[j as usize];
-            // An edge shares its ends with the ones next to it.
-            if (e.lo.x > f.hi.x) | (f.lo.x > e.hi.x) | (e.lo.y > f.hi.y) | (f.lo.y > e.hi.y) || e.b == f.a || f.b == e.a {
+            let apart = |by: f64| (e.lo.x > f.hi.x + by) | (f.lo.x > e.hi.x + by) | (e.lo.y > f.hi.y + by) | (f.lo.y > e.hi.y + by);
+            if apart(ON * PARTS) {
+                continue;
+            }
+            // An edge shares its ends with the ones next to it, and one of those can only run back.
+            if apart(0.0) || e.b == f.a || f.b == e.a {
+                look(e, f);
                 continue;
             }
             let (p, q) = (side(e.a, e.b, f.a)?, side(e.a, e.b, f.b)?);
+            // Of one that runs along `e`, an end is near its line or the ends are on either side.
             if (p > 0.0) == (q > 0.0) {
+                if p.abs().min(q.abs()) <= ON * PARTS * len {
+                    look(e, f);
+                }
                 continue;
             }
+            look(e, f);
             let (r, s) = (side(f.a, f.b, e.a)?, side(f.a, f.b, e.b)?);
             if (r > 0.0) == (s > 0.0) {
                 continue;
@@ -287,7 +373,7 @@ fn crossings(edges: &[Edge], near: &Bounds) -> Option<(Vec<Cross>, Vec<Pass>, Gr
     for (k, p) in passes.iter().enumerate() {
         crosses[p.cross].pass[usize::from(p.second)] = k;
     }
-    Some((crosses, passes, squares))
+    Some((crosses, passes, squares, close))
 }
 
 /// The passes edge by edge, each edge's in the order it goes through them.
@@ -465,16 +551,29 @@ fn trace(&All { rings, ref of, .. }: &All, points: &[Ip], crosses: &[Cross], pas
     Some(())
 }
 
-/// Drops points that make no difference.
+/// Drops points that make no difference: all those dropped in a row, not only each, are within
+/// [`FLAT`] of the edge that is left.
 fn flatten(c: &mut Contour) {
     c.dedup();
     let mut out: Contour = Vec::with_capacity(c.len());
+    // How far off those since the last to stay can be, and those before the first.
+    let (mut off, mut start) = (0.0, 0.0);
     for (i, p) in c.iter().enumerate() {
         // The first and last to stay are next to each other, whatever was dropped between them.
         let (Some(last), Some(next)) = (out.last().or(c.last()), c.get(i + 1).or(out.first())) else { break };
-        if p != last && !geo::on_line(*last, *p, *next, FLAT) {
-            out.push(*p);
+        if p == last {
+            continue;
         }
+        let by = off + geo::apart(*last, *next, *p) + if i + 1 == c.len() { start } else { 0.0 };
+        if by <= FLAT && geo::on_line(*last, *p, *next, FLAT) {
+            off = by;
+            continue;
+        }
+        if out.is_empty() {
+            start = off;
+        }
+        off = 0.0;
+        out.push(*p);
     }
     *c = out;
 }
@@ -495,7 +594,8 @@ pub fn sure<'a>(a: impl IntoIterator<Item = &'a Contour> + Clone, b: &[Contour],
 }
 
 /// `rings` as shapes, each outline with the holes in it. Next to a hole on its left is copper, so the
-/// first ring there bounds the same shape: its outline, or another hole of it.
+/// first ring there bounds the same shape: its outline, or another hole of it. Where a hole touches
+/// another ring, rounding can put that on either side of it, and the general engine sorts them.
 pub fn shapes(rings: Vec<Contour>) -> Shapes {
     let (outer, holes): (Vec<Contour>, Vec<Contour>) = rings.into_iter().partition(|c| geo::signed_area(c) > 0.0);
     let mut out: Shapes = outer.into_iter().map(|c| vec![c]).collect();
@@ -520,23 +620,33 @@ pub fn shapes(rings: Vec<Contour>) -> Shapes {
             }
         }
     }
+    let whole = |outer: Shapes, holes: Vec<Contour>| geo::union(&outer.into_iter().flatten().chain(holes).collect::<Vec<_>>());
+    let touches = holes.iter().enumerate().any(|(h, c)| c.iter().min_by_key(|p| p.x).is_some_and(|p| {
+        let rows = row((p.y - 2).max(at.lo.y))..=row((p.y + 2).min(at.hi.y));
+        edges[rows].iter().flatten().any(|(n, a, b)| *n != out.len() + h && geo::apart(*a, *b, *p) <= ON)
+    }));
+    if touches {
+        return whole(out, holes);
+    }
     let left: Vec<Option<usize>> = holes.iter().enumerate().map(|(h, c)| {
         let p = c.iter().min_by_key(|p| p.x)?;
         let x = |a: Ip, b: Ip| (a.x - p.x) as f64 + (b.x - a.x) as f64 * ((p.y - a.y) as f64 / (b.y - a.y) as f64);
         let to_left = edges[row(p.y)].iter().filter(|(n, a, b)| *n != out.len() + h && (a.y > p.y) != (b.y > p.y) && a.x.min(b.x) <= p.x);
         to_left.map(|(n, a, b)| (x(*a, *b), *n)).filter(|(x, _)| *x <= 0.0).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, n)| n)
     }).collect();
-    for (h, c) in holes.into_iter().enumerate() {
-        let mut home = left[h];
-        for _ in 0..left.len() {
-            match home {
-                Some(n) if n >= out.len() => home = left[n - out.len()],
-                _ => break,
+    let home = |h: usize| {
+        let mut home = left[h]?;
+        for _ in 0..=left.len() {
+            if home < out.len() {
+                return Some(home);
             }
+            home = left[home - out.len()]?;
         }
-        if let Some(sh) = home.and_then(|n| out.get_mut(n)) {
-            sh.push(c);
-        }
+        None
+    };
+    let Some(homes) = (0..holes.len()).map(home).collect::<Option<Vec<usize>>>() else { return whole(out, holes) };
+    for (home, c) in homes.into_iter().zip(holes) {
+        out[home].push(c);
     }
     out
 }
@@ -583,6 +693,29 @@ mod tests {
     }
 
     #[test]
+    fn edges_on_each_other_leave_no_slivers() {
+        let near = Bounds { lo: Ip::new(0, 0), hi: Ip::new(1_000_000, 1_000_000) };
+        let mut done = 0;
+        for seed in 1..200 {
+            let mut r = Shake(seed);
+            let mut at = |to: i64| (r.next() + 31.0) as i64 * to / 63;
+            // Cuts on a coarse grid share edges with each other and with those of the plate.
+            let cuts: Vec<Contour> = (0..1 + seed as usize % 9).map(|_| {
+                let (x, y) = (at(9) * 100_000, at(9) * 100_000);
+                let (w, h) = (100_000 * (1 + at(3)), 100_000 * (1 + at(3)));
+                Bounds { lo: Ip::new(x, y), hi: Ip::new((x + w).min(1_000_000), (y + h).min(1_000_000)) }.contour()
+            }).collect();
+            for (keep, rule) in [(Keep::Less, OverlayRule::Difference), (Keep::Both, OverlayRule::Intersect)] {
+                done += usize::from(outlines(&[near.contour()], &cuts, keep, false, &near).is_some());
+                let got = sure(&[near.contour()], &cuts, keep, false, &near);
+                assert!(!slivers(&got, &[near]), "seed {seed}: {got:?}");
+                assert!(differ(&got, &geo::combine(&[near.contour()], &cuts, rule, FillRule::Positive)) < 1e7, "seed {seed}");
+            }
+        }
+        assert!(done > 20, "only {done} were not too close to call");
+    }
+
+    #[test]
     fn a_ring_cut_on_one_edge_goes_all_the_way_round() {
         let square = |x: i64, y: i64, w: i64, h: i64| vec![Ip::new(x, y), Ip::new(x + w, y), Ip::new(x + w, y + h), Ip::new(x, y + h)];
         let near = Bounds { lo: Ip::new(-1000, -1000), hi: Ip::new(11_000, 11_000) };
@@ -608,5 +741,39 @@ mod tests {
         let sh = shapes(vec![square(0, 100, false), square(20, 70, true), square(40, 40, false), square(60, 5, true), row, square(200, 10, false)]);
         assert_eq!(sh.iter().map(Vec::len).collect::<Vec<_>>(), [2, 3, 1]);
         assert_eq!(sh[0][1], square(20, 70, true));
+    }
+
+    #[test]
+    fn a_hole_that_touches_its_outline_is_kept() {
+        let ring = |p: &[(i64, i64)]| -> Contour { p.iter().map(|(x, y)| Ip::new(*x, *y)).collect() };
+        let far = ring(&[(5000, 0), (6000, 0), (6000, 1000), (5000, 1000)]);
+        // The hole's furthest corner to the left is on a corner of the outline, or on an edge of it.
+        for left in [&[(0, 1000), (400, 500), (0, 0)][..], &[(0, 1000), (0, 0)], &[(400, 1000), (400, 500), (0, 0)], &[(0, 1000), (400, 500), (400, 0)]] {
+            let mut plate = vec![(1000, 0), (1000, 1000)];
+            plate.extend(left);
+            // Rounding can put it a nanometre outside, too.
+            for off in [0, 1] {
+                let hole = ring(&[(if left.len() == 2 { 0 } else { 400 } - off, 500), (700, 700), (700, 300)]);
+                for rings in [vec![ring(&plate), hole.clone(), far.clone()], vec![far.clone(), ring(&plate), hole.clone()]] {
+                    let all: f64 = rings.iter().map(|c| geo::signed_area(c)).sum();
+                    let got = shapes(rings);
+                    assert!((got.iter().map(geo::area).sum::<f64>() - all).abs() < 1000.0, "{left:?} {off}: {got:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn many_small_steps_do_not_drift() {
+        let r = 5_000_000.0;
+        for step in [1000.0, 100.0] {
+            let n = (std::f64::consts::FRAC_PI_4 * r / step) as usize;
+            let mut c: Contour = (0..=n).map(|i| { let a = i as f64 * step / r; Ip::new((r * a.cos()).round() as i64, (r * a.sin()).round() as i64) }).collect();
+            c.push(Ip::new(0, 0));
+            flatten(&mut c);
+            let off = c.windows(2).filter(|w| w.iter().all(|p| *p != Ip::new(0, 0))).map(|w| r - ((w[0].x + w[1].x) as f64 / 2.0).hypot((w[0].y + w[1].y) as f64 / 2.0)).fold(0.0, f64::max);
+            // What rounding does to the points comes on top.
+            assert!(off < FLAT + 1.5, "{off} nm in steps of {step} nm");
+        }
     }
 }

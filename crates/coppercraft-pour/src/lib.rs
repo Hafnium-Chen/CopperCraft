@@ -392,6 +392,12 @@ impl Watch {
 fn repour_layer(book: &Book, was: Option<&Before>, (layer, pours, mut cu): Job, s: &Settings, changed: bool, watch: &Watch) -> Vec<Poured> {
     let board = book.board;
     let mut filled: Vec<(usize, Vec<Polygon>)> = vec![];
+    if !changed {
+        // An old fill can lie where the pour's outline was before, near others that do not wait for it.
+        let mut old = vec![false; board.items.len()];
+        pours.iter().for_each(|i| old[*i] = true);
+        cu.retain(|c| c.item.is_none_or(|i| !old[i]));
+    }
     for wave in waves(book, &pours, s, changed) {
         let done: Vec<(usize, Vec<Polygon>)> = wave.into_par_iter().filter(|i| watch.begin(board, *i)).filter_map(|idx| {
             watch.done.fetch_add(1, Relaxed);
