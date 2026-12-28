@@ -163,6 +163,18 @@ pub fn guess_known(project: &Project, header: &Path, autosave: &Path) -> (BTreeS
     (docs, seen)
 }
 
+/// The name a listed sheet or board is shown by: its file's name, without its folder.
+pub fn listed_name(rel: &str) -> String {
+    Path::new(rel).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| rel.to_string())
+}
+
+/// The sheets and boards that the `.ccprj` at `path` lists whose files were not there when `project` was opened.
+pub fn missing_documents(project: &Project, path: &Path) -> Vec<Entry> {
+    let Ok(header) = locate(path) else { return vec![] };
+    let dir = dir_of(&header);
+    read_previous(&header).order.into_iter().filter(|e| !super::relative(&e.rel).is_ok_and(|r| dir.join(r).exists())).filter(|e| project.left.path(&dir, e.id) == Some(e.rel.as_str())).collect()
+}
+
 /// What a save of `project` to `path`, its own file, keeps of others' work.
 pub fn keeps(project: &Project, path: &Path) -> Keeps {
     let Ok(header) = locate(path) else { return Keeps::default() };
