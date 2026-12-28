@@ -269,21 +269,6 @@ fn the_net_of_a_wire_is_worked_out_once() {
 }
 
 #[test]
-fn corner_help_waits_in_a_closed_fold_until_opened() {
-    let mut r = Rig::new(DocKind::Pcb);
-    fill(&mut r.s);
-    pick(&mut r.s, &[POUR]);
-    (0..3).for_each(|_| r.frame(vec![]));
-    let shown = frame_texts(&mut r, vec![]);
-    assert!(has(&shown, "Editing corners"), "the fold is there");
-    assert!(!shown.iter().any(|t| t.0.contains("Round grip")), "its help is closed at first");
-    let at = shown.iter().rfind(|t| t.0 == "Editing corners").expect("the fold").1.center();
-    r.click(at);
-    let shown = frame_texts(&mut r, vec![]);
-    assert!(shown.iter().any(|t| t.0.contains("Round grip")), "the help shows once the fold is opened");
-}
-
-#[test]
 fn region_titles_name_what_they_are() {
     let mut s = board();
     let points = json!([[40 * MM, 40 * MM], [45 * MM, 40 * MM], [45 * MM, 45 * MM]]);

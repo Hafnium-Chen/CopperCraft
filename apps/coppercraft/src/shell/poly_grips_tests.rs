@@ -254,6 +254,18 @@ fn panel(ctx: &egui::Context, s: &mut Shell, events: Vec<egui::Event>) -> Vec<(S
 }
 
 #[test]
+fn corner_help_waits_in_a_closed_fold_until_opened() {
+    let ctx = egui::Context::default();
+    let (mut s, _) = shell();
+    let find = |shown: Vec<(String, egui::Rect)>, what: &str| shown.into_iter().find(|t| t.0.contains(what)).map(|t| t.1.center());
+    let shown = panel(&ctx, &mut s, vec![]);
+    assert!(find(shown.clone(), "Round grip").is_none(), "its help is closed at first");
+    let at = find(shown, "Editing corners").expect("the fold is there");
+    fake::click(at).into_iter().for_each(|events| drop(panel(&ctx, &mut s, events)));
+    assert!(find(panel(&ctx, &mut s, vec![]), "Round grip").is_some(), "the help shows once the fold is opened");
+}
+
+#[test]
 fn properties_says_the_shape_changed_until_it_is_repoured() {
     let ctx = egui::Context::default();
     let (mut s, id) = shell();
