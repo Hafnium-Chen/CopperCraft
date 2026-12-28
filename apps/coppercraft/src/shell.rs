@@ -68,6 +68,7 @@ mod sheet_panel;
 mod prop_rows;
 mod props;
 mod route_props;
+mod tool_rows;
 mod soon;
 #[cfg(test)]
 mod dead_buttons;
@@ -868,29 +869,6 @@ impl Shell {
             }
             return;
         }
-        ui.label(if schematic { "Document Options" } else { "Board" });
-        egui::Grid::new("props").num_columns(2).show(ui, |ui| {
-            ui.label("Units");
-            ui.label(if self.units_mm { "mm" } else { "mils" });
-            ui.end_row();
-            ui.label("Snap Grid");
-            ui.label(prefs::grid_label(if doc.kind == DocKind::Schematic { prefs::sheet_grid() } else { prefs::board_grid() }));
-            ui.end_row();
-            if doc.kind == DocKind::Schematic {
-                ui.label("Visible Grid");
-                let mut on = prefs::sheet_grid_visible();
-                if ui.checkbox(&mut on, "").changed() {
-                    let _ = prefs::set_sheet_grid_visible(on);
-                }
-                ui.end_row();
-            }
-            if doc.kind == DocKind::Pcb {
-                ui.label("Current Layer");
-                ui.label(self.layers[self.active_layer].name);
-                ui.end_row();
-            }
-        });
-        ui.add_space(8.0);
         if !self.sch_tool_props(ui) && !self.pn_place_props(ui) {
             self.tool_properties(ui);
         }
