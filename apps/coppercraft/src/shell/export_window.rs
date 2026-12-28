@@ -571,10 +571,24 @@ fn folder_path(ui: &mut egui::Ui, folder: &Path) {
     ui.add(egui::Label::new(short_path(folder, home.as_deref())).truncate()).on_hover_text(full);
 }
 
+/// `path` as a person writes it: without the `\\?\` Windows puts before a full path, and from the
+/// home folder on as `~`.
+pub(super) fn tilde(path: &Path, home: Option<&Path>) -> String {
+    let text = path.display().to_string();
+    let plain = match text.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_string(),
+    };
+    let inside = home.filter(|h| h.components().count() > 1).and_then(|h| Path::new(&plain).strip_prefix(h).ok());
+    match inside {
+        Some(rest) => Path::new("~").join(rest).display().to_string(),
+        None => plain,
+    }
+}
+
 /// `path` from the home folder on, and without its middle when it is long.
 fn short_path(path: &Path, home: Option<&Path>) -> String {
-    let inside = home.filter(|h| h.components().count() > 1).and_then(|h| path.strip_prefix(h).ok());
-    let text = inside.map_or_else(|| path.display().to_string(), |p| Path::new("~").join(p).display().to_string());
+    let text = tilde(path, home);
     let n = text.chars().count();
     if n <= 60 {
         return text;
