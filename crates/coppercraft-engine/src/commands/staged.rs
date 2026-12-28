@@ -3,6 +3,7 @@
 
 use crate::{Error, Result};
 use serde_json::{Value, json};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -81,17 +82,143 @@ pub(super) fn export<T>(target: &Path, keep: &[&str], preview: bool, write: impl
     written.sort_by(|a, b| a.0.cmp(&b.0));
     let list: Vec<Value> = written.iter().map(|(name, rel, bytes)| json!({"name": name, "bytes": bytes, "replaces": target.join(rel).is_file()})).collect();
     if !preview {
-        std::fs::create_dir_all(target).map_err(|e| Error::Refused(format!("could not make {}: {e}", target.display())))?;
-        check_writable(target)?;
-        for (name, rel, _) in &written {
-            let to = target.join(rel);
-            if let Some(parent) = to.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| Error::Refused(format!("could not make {}: {e}", parent.display())))?;
-            }
-            std::fs::copy(temp.0.join(rel), &to).map_err(|e| Error::Refused(format!("could not write {name} into {}: {e}", target.display())))?;
-        }
+        install(target, &temp.0, &written)?;
     }
     Ok((made, list))
+}
+
+struct Swap {
+    name: String,
+    to: PathBuf,
+    new: PathBuf,
+    old: PathBuf,
+    had_old: bool,
+    moved_old: bool,
+    installed: bool,
+}
+
+fn hidden(path: &Path, tag: &str) -> PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    path.with_file_name(format!(".{name}.{tag}{}", std::process::id()))
+}
+
+/// Copy every new file beside its target, then rename them into place. If any step fails, remove
+/// what this run made and put the old files back.
+fn install(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)]) -> Result<()> {
+    std::fs::create_dir_all(target).map_err(|e| Error::Refused(format!("could not make {}: {e}", target.display())))?;
+    check_writable(target)?;
+    let mut swaps: Vec<Swap> = Vec::with_capacity(written.len());
+    for (name, rel, _) in written {
+        let to = target.join(rel);
+        let new = hidden(&to, "new");
+        if let Some(parent) = to.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            for s in &swaps {
+                let _ = std::fs::remove_file(&s.new);
+            }
+            let _ = std::fs::remove_file(&new);
+            return Err(Error::Refused(format!("could not make {}: {e}", parent.display())));
+        }
+        if let Err(e) = std::fs::copy(temp.join(rel), &new) {
+            for s in &swaps {
+                let _ = std::fs::remove_file(&s.new);
+            }
+            let _ = std::fs::remove_file(&new);
+            return Err(Error::Refused(format!("could not write {name} into {}: {e}", target.display())));
+        }
+        let had_old = to.is_file();
+        swaps.push(Swap { name: name.as_str().to_string(), old: hidden(&to, "old"), had_old, moved_old: false, installed: false, to, new });
+    }
+    let mut failure: Option<String> = None;
+    for s in &mut swaps {
+        if s.had_old {
+            if let Err(e) = std::fs::rename(&s.to, &s.old) {
+                failure = Some(format!("could not write {} into {}: {e}", s.name, target.display()));
+                break;
+            }
+            s.moved_old = true;
+        }
+        if let Err(e) = std::fs::rename(&s.new, &s.to) {
+            failure = Some(format!("could not write {} into {}: {e}", s.name, target.display()));
+            break;
+        }
+        s.installed = true;
+    }
+    if let Some(message) = failure {
+        let mut stuck = vec![];
+        for s in swaps.iter().rev() {
+            if s.installed {
+                let removed = match std::fs::remove_file(&s.to) {
+                    Ok(()) => true,
+                    Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+                };
+                if !removed && !s.moved_old {
+                    stuck.push(s.name.clone());
+                }
+            }
+            if s.moved_old && std::fs::rename(&s.old, &s.to).is_err() {
+                stuck.push(s.name.clone());
+            }
+            if let Err(e) = std::fs::remove_file(&s.new)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                stuck.push(s.name.clone());
+            }
+        }
+        stuck.sort();
+        stuck.dedup();
+        return Err(Error::Refused(if stuck.is_empty() { message } else { format!("{message}; could not put {} back", stuck.join(", ")) }));
+    }
+    for s in &swaps {
+        if s.moved_old {
+            let _ = std::fs::remove_file(&s.old);
+        }
+    }
+    Ok(())
+}
+
+/// Names of files directly in `target` that an earlier Gerber export wrote and this run no longer
+/// writes: they start with its stem and a separator, end like a Gerber or drill file, and carry our
+/// writer's header. A file that does not clearly look like ours is left alone.
+pub(super) fn stale(target: &Path, written: &[String]) -> Vec<String> {
+    let Some(stem) = written.iter().find_map(|n| n.strip_suffix("-job.gbrjob")) else { return vec![] };
+    let Ok(entries) = std::fs::read_dir(target) else { return vec![] };
+    let mut out = vec![];
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if !kind.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if written.iter().any(|w| w == &name) {
+            continue;
+        }
+        let Some(rest) = name.strip_prefix(stem) else { continue };
+        if !rest.starts_with(['-', '.', '_']) {
+            continue;
+        }
+        if !(name.ends_with(".drl") || name.ends_with(".gbr") || name.ends_with(".gbrjob")) {
+            continue;
+        }
+        let mut head = vec![];
+        if std::fs::File::open(entry.path()).and_then(|f| f.take(2048).read_to_end(&mut head)).is_err() {
+            continue;
+        }
+        let head = String::from_utf8_lossy(&head);
+        let ours = if name.ends_with(".drl") {
+            head.contains("CopperCraft")
+        } else if name.ends_with(".gbr") {
+            head.contains("GenerationSoftware,CopperCraft")
+        } else {
+            head.contains("GenerationSoftware") && head.contains("CopperCraft")
+        };
+        if ours {
+            out.push(name);
+        }
+    }
+    out.sort();
+    out
 }
 
 #[cfg(test)]
@@ -112,6 +239,12 @@ mod tests {
 
     fn files(dir: &Path) -> BTreeMap<String, String> {
         std::fs::read_dir(dir).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).unwrap())).collect()
+    }
+
+    fn to_folder(file: &Path) -> Result<(), String> {
+        let trash = file.parent().unwrap().join("trash");
+        std::fs::create_dir_all(&trash).map_err(|e| e.to_string())?;
+        std::fs::rename(file, trash.join(file.file_name().unwrap())).map_err(|e| e.to_string())
     }
 
     #[test]
@@ -241,6 +374,82 @@ mod tests {
             assert_eq!((&s.project, s.undo.len()), (&before, undo), "{cmd} changed something");
         }
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_replace_puts_the_old_files_back_and_removes_new_ones() {
+        let root = scratch("rollback");
+        let target = root.join("out");
+        std::fs::create_dir_all(target.join("b.txt")).unwrap();
+        std::fs::write(target.join("a.txt"), "old a").unwrap();
+        let e = super::export(&target, &[], false, |out| {
+            std::fs::write(out.join("a.txt"), "new a").unwrap();
+            std::fs::write(out.join("b.txt"), "new b").unwrap();
+            std::fs::write(out.join("c.txt"), "new c").unwrap();
+            Ok(())
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("b.txt"), "{e}");
+        assert_eq!(std::fs::read_to_string(target.join("a.txt")).unwrap(), "old a");
+        assert!(target.join("b.txt").is_dir());
+        assert!(!target.join("c.txt").exists());
+        let names: Vec<String> = std::fs::read_dir(&target).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(!names.iter().any(|n| n.starts_with('.')), "{names:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_export_moves_old_files_it_no_longer_writes_to_the_trash() {
+        use coppercraft_model::geom::{mm, pt};
+        use coppercraft_model::pcb::{Edge, Item, Kind, Layer, Via};
+        let root = scratch("stale");
+        let target = root.join("out");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("notes.drl"), "my notes").unwrap();
+        std::fs::write(target.join("B-L2-L3.drl.txt"), "keep").unwrap();
+        let mut s = crate::session();
+        s.trash = to_folder;
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.stackup", json!({"layers": 4})).unwrap();
+        let id = s.project.new_id();
+        let b = &mut s.project.boards[0];
+        let c = [pt(0, 0), pt(mm(30.0), 0), pt(mm(30.0), mm(20.0)), pt(0, mm(20.0))];
+        b.outline = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+        let via = Via { at: pt(mm(8.0), mm(3.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(1), to: Layer::Copper(2), mask: Default::default() };
+        b.items.push(Item { id, origin: None, net: None, kind: Kind::Via(via) }.into());
+        let first = s.run("export.gerbers", json!({"dir": target})).unwrap();
+        assert!(target.join("B-L2-L3.drl").is_file());
+        assert_eq!(first["removed"], json!([]));
+        s.project.boards[0].items.retain(|i| !matches!(i.kind, Kind::Via(_)));
+        let preview = s.run("export.gerbers", json!({"dir": target, "preview": true})).unwrap();
+        assert_eq!(preview["removed"], json!(["B-L2-L3.drl"]));
+        assert!(target.join("B-L2-L3.drl").is_file(), "the preview moved a file");
+        let second = s.run("export.gerbers", json!({"dir": target})).unwrap();
+        assert_eq!(second["removed"], json!(["B-L2-L3.drl"]));
+        assert!(!target.join("B-L2-L3.drl").exists());
+        assert!(target.join("trash/B-L2-L3.drl").is_file());
+        assert_eq!(std::fs::read_to_string(target.join("notes.drl")).unwrap(), "my notes");
+        assert_eq!(std::fs::read_to_string(target.join("B-L2-L3.drl.txt")).unwrap(), "keep");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_stale_file_the_trash_refuses_stays_and_is_named() {
+        let root = scratch("stale-refused");
+        let target = root.join("out");
+        std::fs::create_dir_all(&target).unwrap();
+        let old = target.join("B-L2-L3.drl");
+        std::fs::write(&old, "M48\n; DRILL file {CopperCraft}\n").unwrap();
+        let mut s = crate::session();
+        s.trash = |_| Err("there is no Trash on this disk".into());
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
+        let r = s.run("export.gerbers", json!({"dir": target})).unwrap();
+        assert_eq!(r["removed"], json!([]));
+        assert!(old.is_file());
+        assert!(r["warnings"].to_string().contains("B-L2-L3.drl"), "{r}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
