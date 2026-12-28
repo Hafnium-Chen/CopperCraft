@@ -83,9 +83,13 @@ impl Ctx<'_> {
         let clearances = Clearances::of(self.rules);
         // One violation per keepout and object, at their closest pieces.
         let mut seen: HashMap<(ItemRef, ItemRef), (usize, f64)> = HashMap::new();
+        let copper = if zones.is_empty() { Near(HashMap::new()) } else { self.near(|_| true) };
         for Zone { layers, geos, line, key, part, net, only } in &zones {
             let reach = if line.is_some() { clearances.reach() } else { 0 };
-            for o in self.objs.iter().filter(|o| layers.contains(&o.layer)) {
+            let mut around: Vec<usize> = layers.iter().flat_map(|&l| geos.iter().map(move |g| (l, g.bbox.inflate(reach)))).flat_map(|(l, r)| copper.at(l, r)).collect();
+            around.sort_unstable();
+            around.dedup();
+            for o in around.into_iter().map(|i| &self.objs[i]) {
                 let info = &self.infos[o.info];
                 // A footprint's own keepout does not apply to its own copper.
                 let own = matches!((&o.key, part), (ItemRef::Pad { designator: d, .. } | ItemRef::Part { designator: d, .. }, Some(k)) if d == k);
