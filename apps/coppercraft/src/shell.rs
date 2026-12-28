@@ -584,6 +584,12 @@ impl Shell {
         shell
     }
 
+    /// Whether a document tab is open. With none, the editor keeps a hidden sheet or board behind
+    /// the empty page, so clicks and commands must leave it alone.
+    pub(super) fn doc_open(&self) -> bool {
+        !self.pn_none_open()
+    }
+
     /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
     /// logged until the engine (day 8) owns them.
     pub fn dispatch(&mut self, command: &str) {
@@ -593,6 +599,10 @@ impl Shell {
         }
         if command == "app.search_tools" {
             return self.search_open();
+        }
+        // Without a tab open the hidden document must not change: project commands still run.
+        if !self.doc_open() && document_command(command) {
+            return self.messages.push("No document is open; open one from the Projects panel".into());
         }
         self.note_recent(command);
         // Another command ends Align's wait for its reference point; zooming and changing layer do not.
@@ -760,15 +770,15 @@ impl Shell {
         match command {
             "view.toggle_units" => self.units_mm = !self.units_mm,
             // A project can have no document open (a new project with no sheet or board yet).
-            "view.fit_document" | "view.zoom_fit" | "view.fit_board" | "view.zoom_in" | "view.zoom_out" if self.docs.is_empty() => self.messages.push("No document is open; open one from the Projects panel".into()),
+            "view.fit_document" | "view.zoom_fit" | "view.fit_board" | "view.zoom_in" | "view.zoom_out" if !self.doc_open() => self.messages.push("No document is open; open one from the Projects panel".into()),
             "view.fit_document" => self.docs[self.active].fit = Some(Fit::Document),
             "view.zoom_fit" => self.docs[self.active].fit = Some(Fit::Objects),
             "view.fit_board" => self.docs[self.active].fit = Some(if self.kind() == DocKind::Pcb { Fit::Board } else { Fit::Document }),
             "view.zoom_in" => self.docs[self.active].zoom *= 1.25,
             "view.zoom_out" => self.docs[self.active].zoom /= 1.25,
             "pcb.layer.next_signal" if self.kind() == DocKind::Pcb => self.active_layer = (self.active_layer + 1) % self.layers.len(),
-            "window.next_document" if !self.docs.is_empty() => self.active = (self.active + 1) % self.docs.len(),
-            "window.previous_document" if !self.docs.is_empty() => self.active = (self.active + self.docs.len() - 1) % self.docs.len(),
+            "window.next_document" if self.doc_open() => self.active = (self.active + 1) % self.docs.len(),
+            "window.previous_document" if self.doc_open() => self.active = (self.active + self.docs.len() - 1) % self.docs.len(),
             // Cmd+Q, File > Exit and the Dock's Quit close the window as its red button does.
             "app.exit" => self.guard(recovery::After::Window),
             // Shift+C, Clear Filter: lift the SCH Filter or Find Similar mask, the net highlight and the selection.
@@ -820,6 +830,10 @@ impl Shell {
     }
 
     fn properties(&mut self, ui: &mut egui::Ui) {
+        if !self.doc_open() {
+            ui.weak("No document is open. Open a sheet or board from the Projects panel.");
+            return;
+        }
         // Board Planning Mode shows its regions, not the copper options.
         if self.plan_props(ui) {
             return;
@@ -925,6 +939,12 @@ mod active_bar_tests {
         assert_eq!(frame(1.3, vec![button(false)]).1, (true, false));
         assert_eq!(frame(1.4, vec![]).1, (false, false));
     }
+}
+
+/// Commands that edit the open sheet or board by hand. Checks, Update PCB, output files and the
+/// rest of the project's commands need no open tab.
+fn document_command(command: &str) -> bool {
+    ["edit.", "sch.place.", "pcb.place.", "pcb.route."].iter().any(|p| command.starts_with(p))
 }
 
 /// What a board's drawing was made from: anything that changes when the drawing does.
