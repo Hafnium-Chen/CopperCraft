@@ -118,7 +118,7 @@ pub(super) fn draw(p: &egui::Painter, xf: &view::Xf, bi: usize, b: &pcb::Board) 
         ring_line(p, xf, r, Stroke::new(2.0, Color32::WHITE));
     }
     for s in b.options.iter().flat_map(|o| &o.splits) {
-        p.extend(Shape::dashed_line(&[xf.p(s.a), xf.p(s.b)], Stroke::new(2.0, SPLIT), 10.0, 5.0));
+        p.extend(view::dashes(p.clip_rect(), &[xf.p(s.a), xf.p(s.b)], Stroke::new(2.0, SPLIT), 10.0, 5.0));
     }
     for (i, r) in regions.iter().enumerate() {
         let at = xf.p(planning::label_point(r));

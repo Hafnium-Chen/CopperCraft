@@ -404,7 +404,7 @@ impl Shell {
 
     /// Where the change was, what it lines up with, and how far it went.
     fn poly_change_draw(&self, p: &egui::Painter, xf: &Xf, was: &[Point], h: &Held, (change, new, guides): &(Change, Reshaped, Vec<Lined>)) {
-        let dashes = |a: Point, b: Point| Shape::dashed_line(&[xf.p(a), xf.p(b)], Stroke::new(2.0, Color32::WHITE), 6.0, 6.0);
+        let dashes = |a: Point, b: Point| crate::view::dashes(p.clip_rect(), &[xf.p(a), xf.p(b)], Stroke::new(2.0, Color32::WHITE), 6.0, 6.0);
         let plain: Vec<Guide> = guides.iter().map(|g| g.0).collect();
         self.draw_lines_up(p, xf, &plain);
         for (g, name) in guides {

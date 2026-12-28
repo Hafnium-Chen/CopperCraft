@@ -838,6 +838,30 @@ fn a_zoomed_out_outline_stays_inside_its_own_bounds() {
 }
 
 #[test]
+fn only_the_dashes_in_view_are_drawn_and_they_stay_put() {
+    let stroke = Stroke::new(1.0, Color32::WHITE);
+    let ends = |shapes: Vec<Shape>| -> Vec<[Pos2; 2]> {
+        shapes.into_iter().map(|s| if let Shape::LineSegment { points, .. } = s { points } else { panic!("a dash is a line") }).collect()
+    };
+    let view = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 50.0));
+    // A square with only its top side in view, a million pixels long.
+    let side = 1_000_000.0;
+    let ring = |x: f32| [(x, 10.0), (x + side, 10.0), (x + side, 10.0 + side), (x, 10.0 + side), (x, 10.0)].map(|(x, y)| egui::pos2(x, y));
+    let close = ends(dashes(view, &ring(-500_000.0), stroke, 6.0, 4.0));
+    assert!((10..=12).contains(&close.len()), "{} dashes", close.len());
+    assert!(close.iter().flatten().all(|q| q.y == 10.0 && view.expand(2.0).contains(*q)));
+    assert!(close.contains(&[egui::pos2(20.0, 10.0), egui::pos2(26.0, 10.0)]));
+    // Panned by 3 px, each dash moves by 3 px.
+    let panned = ends(dashes(view, &ring(-499_997.0), stroke, 6.0, 4.0));
+    assert!(panned.contains(&[egui::pos2(23.0, 10.0), egui::pos2(29.0, 10.0)]));
+    // All in view, they go round the corners.
+    let small = [(10.0, 10.0), (18.0, 10.0), (18.0, 20.0)].map(|(x, y)| egui::pos2(x, y));
+    let expect = [[(10.0, 10.0), (16.0, 10.0)], [(18.0, 12.0), (18.0, 18.0)]].map(|l| l.map(|(x, y)| egui::pos2(x, y)));
+    assert_eq!(ends(dashes(view, &small, stroke, 6.0, 4.0)), expect);
+    assert!(dashes(view, &[egui::pos2(-9.0, -9.0), egui::pos2(300.0, -9.0)], stroke, 6.0, 4.0).is_empty());
+}
+
+#[test]
 fn what_is_lit_is_a_net_a_part_or_one_of_its_pads() {
     let item = |id, kind| pcb::Item { id: coppercraft_model::Id(id), origin: None, net: None, kind };
     let track = pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(1_000_000, 0), width: 200_000 };
