@@ -16,6 +16,7 @@ pub use schematic::{Show, break_gap, break_show, reset_designators};
 #[cfg(test)]
 pub use schematic::{Cut, set_break_wire, set_reset_designators};
 
+use super::accent;
 use super::dialog::{Part, Popup, Size, button, button_when, main_button, problem};
 use super::presets::{self, Preset};
 use super::Shell;
@@ -647,7 +648,7 @@ impl Shell {
         }
         self.units_mm = p.units_mm;
         let switched = p.update_channel != get().update_channel;
-        solidcraft_theme::set_dark(p.dark);
+        accent::set_dark(p.dark);
         if let Err(e) = self.session.run("preferences.device_sheets", json!({"folders": p.device_sheets})) {
             self.messages.push(e.to_string());
         }
@@ -1098,7 +1099,7 @@ mod tests {
     #[test]
     fn buttons_and_boxes_show_on_shaded_rows() {
         for dark in [false, true] {
-            solidcraft_theme::set_dark(dark);
+            accent::set_dark(dark);
             let ctx = egui::Context::default();
             apply_theme(&ctx);
             let v = ctx.global_style().visuals.clone();

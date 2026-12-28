@@ -36,6 +36,7 @@ pub enum Glyph {
     Symbol,
     Footprint,
     Net,
+    Stack,
     Job,
     Variant,
     Save,
@@ -59,6 +60,7 @@ impl Glyph {
             Glyph::Symbol => "symbol",
             Glyph::Footprint => "footprint",
             Glyph::Net => "net-row",
+            Glyph::Stack => "layer-stack",
             Glyph::Job => "job",
             Glyph::Variant => "variant",
             Glyph::Save => "save",
@@ -78,7 +80,7 @@ impl Glyph {
             Glyph::Sheet => (ink, t.accent),
             Glyph::Board | Glyph::Panel | Glyph::Footprint => (ink, t.sketch_ink),
             Glyph::Library | Glyph::Part | Glyph::Symbol => (ink, t.form_tab_ink),
-            Glyph::Net | Glyph::Job | Glyph::Variant => (ink, icons::copper()),
+            Glyph::Net | Glyph::Stack | Glyph::Job | Glyph::Variant => (ink, icons::copper()),
             Glyph::Save | Glyph::Plus | Glyph::Tick | Glyph::Folds | Glyph::Search => (ink, ink),
         }
     }
