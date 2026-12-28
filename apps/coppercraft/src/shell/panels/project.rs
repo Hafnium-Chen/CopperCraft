@@ -37,7 +37,8 @@ impl Shell {
         docs.extend(self.st_docs());
         docs.extend(self.bom_docs());
         docs.extend(crate::shell::gerber_doc::docs());
-        docs.extend(crate::shell::outjob_doc::docs(crate::shell::outjob_doc::project_dir(self.session.path.as_deref()).as_deref()));
+        let dir = crate::shell::outjob_doc::project_dir(self.session.path.as_deref());
+        docs.extend(self.oj.docs(dir.as_deref()));
         // Keep a backing document when there are no actual tabs.
         if docs.is_empty() {
             docs.extend(all.into_iter().take(1).map(|d| (d.0, d.1, d.2)));

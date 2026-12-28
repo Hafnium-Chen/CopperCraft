@@ -330,10 +330,16 @@ pub fn entry(ui: &mut Ui, size: egui::Vec2, text: &mut String, hint: &str, wrong
 /// A box of several lines, the width of its row.
 pub fn lines(ui: &mut Ui, text: &mut String, hint: &str) -> Response {
     let id = ui.next_auto_id().with("lines");
-    let mut frame = box_frame(ui.memory(|m| m.has_focus(id)), false, 10);
+    let focused = ui.memory(|m| m.has_focus(id));
+    let (size, width) = (text_size(ui), ui.available_width());
+    ui.add(lines_box(text, hint, focused, size, width).id(id))
+}
+
+/// The box of [`lines`], its text `size` high.
+pub fn lines_box<'a>(text: &'a mut String, hint: &str, focused: bool, size: f32, width: f32) -> egui::TextEdit<'a> {
+    let mut frame = box_frame(focused, false, 10);
     (frame.inner_margin.top, frame.inner_margin.bottom) = (7, 7);
-    let width = ui.available_width();
-    ui.add(egui::TextEdit::multiline(text).id(id).hint_text(hint.to_string()).font(FontId::proportional(text_size(ui))).frame(frame).desired_rows(3).desired_width(width))
+    egui::TextEdit::multiline(text).hint_text(hint.to_string()).font(FontId::proportional(size)).frame(frame).desired_rows(3).desired_width(width)
 }
 
 /// A number that is dragged or typed, in a box the width of its row.

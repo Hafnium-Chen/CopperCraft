@@ -121,9 +121,9 @@ impl Shell {
                         ui.label("Margins");
                         ui.add(egui::DragValue::new(&mut s.margin_mm).range(0.0..=100.0).suffix(" mm"));
                         ui.end_row();
-                        ui.label("Colour set");
+                        ui.label("Color set");
                         ui.horizontal(|ui| {
-                            ui.radio_value(&mut s.colour_set, ColourSet::Colour, "Colour");
+                            ui.radio_value(&mut s.colour_set, ColourSet::Colour, "Color");
                             ui.radio_value(&mut s.colour_set, ColourSet::Gray, "Gray");
                             ui.radio_value(&mut s.colour_set, ColourSet::Mono, "Mono");
                         });

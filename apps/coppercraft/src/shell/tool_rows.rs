@@ -76,11 +76,17 @@ fn with_unit(typed: &str, mm: bool) -> String {
 /// A color as #RRGGBB beside a swatch of it; empty is `default`, which the swatch then shows.
 pub(super) fn color(ui: &mut Ui, label: &str, tip: &str, value: &mut String, default: Color32) -> bool {
     rows::row(ui, label, tip, |ui| {
-        let set = parse_hex6(value);
-        let [_, r, g, b] = set.unwrap_or_default().to_be_bytes();
-        swatch(ui, if set.is_some() { Color32::from_rgb(r, g, b) } else { default });
-        rows::entry(ui, vec2(ui.available_width(), rows::CONTROL), value, "Default", set.is_none() && !value.trim().is_empty()).changed()
+        let wrong = color_swatch(ui, value, default);
+        rows::entry(ui, vec2(ui.available_width(), rows::CONTROL), value, "Default", wrong).changed()
     })
+}
+
+/// The swatch of a color box: the color `value` names, or `default` while empty or not a color.
+/// True when `value` is not empty and not a color.
+pub(super) fn color_swatch(ui: &mut Ui, value: &str, default: Color32) -> bool {
+    let set = parse_hex6(value);
+    swatch(ui, set.map_or(default, view::rgb));
+    set.is_none() && !value.trim().is_empty()
 }
 
 /// A small square of `color`.

@@ -139,10 +139,10 @@ fn line<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// A layer's colour, small as in the layer tabs; a click opens the picker.
 fn colour(ui: &mut Ui, now: &mut Color32) {
     let (r, resp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Layer colour"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Layer color"));
     let t = Tokens::get();
     ui.painter().rect(r.shrink(1.0), 2.0, *now, Stroke::new(1.0, if resp.hovered() || resp.has_focus() { t.accent } else { t.control_border }), StrokeKind::Outside);
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Change the colour");
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Change the color");
     egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         egui::color_picker::color_picker_color32(ui, now, egui::color_picker::Alpha::Opaque);
     });
@@ -179,7 +179,7 @@ impl Shell {
         if self.kind() != DocKind::Pcb {
             return empty(ui, "", "Open a schematic or PCB document", |_| {});
         }
-        let tabs = [(0, "Layers & Colors", "Which layers show, and in what colour"), (1, "View Options", "Single layer mode, objects and net names")];
+        let tabs = [(0, "Layers & Colors", "Which layers show, and in what color"), (1, "View Options", "Single layer mode, objects and net names")];
         if let Some(tab) = segmented_in(ui, vec2(ui.available_width(), CONTROL), self.pn.show.tab, &tabs) {
             self.pn.show.tab = tab;
         }
@@ -205,7 +205,7 @@ impl Shell {
             (&view::SHOW_DIRECTIVES, "Directives", "Parameter sets, blankets and compile masks"),
             (&view::SHOW_COMPILE_MASKS, "Compile Masks", "The boxes that keep part of a sheet out of the netlist, with Directives on"),
             (&view::SHOW_DIFF_PAIRS, "Differential Pairs", "The marks that make two nets a differential pair, with Directives on"),
-            (&view::SHOW_NET_COLORS, "Net Colors", "Colour each net's wires"),
+            (&view::SHOW_NET_COLORS, "Net Colors", "Color each net's wires"),
         ]);
         ui.weak("This changes the screen only, not exports or checks.");
     }
