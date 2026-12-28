@@ -1,6 +1,6 @@
 //! Design > Navigate Hierarchy and Synchronize Sheet Entries and Ports: go down from a sheet
 //! symbol to its sheet, up from a sheet to the symbol that stands for it, and make the entries
-//! and ports agree. Tools > Cross Probe: from the selected parts to their footprints on the board.
+//! and ports agree. Also Select PCB Components: from the selected parts to their footprints on the board.
 
 use super::super::{DocKind, Shell};
 use crate::view;
@@ -63,7 +63,7 @@ impl Shell {
                 }
             }
             "sch.design.synchronize_sheet_entries_and_ports" => self.sheet_sync_open(None),
-            "sch.tools.cross_probe" | "sch.tools.cross_probe_to_pcb" | "sch.tools.select_pcb_components" => self.nav_to_board(),
+            "sch.tools.select_pcb_components" => self.nav_to_board(),
             _ => return false,
         }
         true
@@ -73,12 +73,12 @@ impl Shell {
     fn nav_to_board(&mut self) {
         let parts: Vec<Sel> = super::super::cross::counterparts(&self.session.project, &self.session.selection).into_iter().filter(|s| matches!(s, Sel::Board { .. })).collect();
         let Some(&Sel::Board { board, id }) = parts.first() else {
-            self.messages.push("Cross Probe: select parts on the sheet first; their footprints are found on the board by designator (Update PCB if they are not there yet)".into());
+            self.messages.push("Show in Editor: select parts on the sheet first; their footprints are found on the board by designator (Update PCB if they are not there yet)".into());
             return;
         };
         self.engine("edit.select", json!({"items": parts}));
         let Some(d) = self.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == board) else {
-            self.messages.push("Cross Probe: the board is closed; open it from the Projects panel".into());
+            self.messages.push("Show in Editor: the board is closed; open it from the Projects panel".into());
             return;
         };
         self.active = d;
@@ -88,7 +88,7 @@ impl Shell {
             doc.centre = pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL);
             doc.fit = None;
         }
-        self.messages.push(format!("Cross Probe: {} footprint{} selected on the board", parts.len(), if parts.len() == 1 { "" } else { "s" }));
+        self.messages.push(format!("Show in Editor: {} footprint{} selected on the board", parts.len(), if parts.len() == 1 { "" } else { "s" }));
     }
 
     fn nav_down(&mut self, sheet: usize) {

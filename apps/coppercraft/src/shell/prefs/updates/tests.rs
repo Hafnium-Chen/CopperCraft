@@ -54,7 +54,7 @@ fn shown(view: &str) -> String {
 
 #[test]
 fn every_state_says_what_happens_next_and_only_offers_what_works() {
-    let all = ["Check Now", "Restart to Update", "Copy Command to Switch to Staging", "Copy Command to Switch to Main", "Copy Command to Add It"];
+    let all = ["Check Now", "Restart to Update", "Update", "Restart", "Try Again", "Copy Command to Switch to Staging", "Copy Command to Switch to Main", "Copy Command to Add It"];
     let cases: &[(&str, &[&str], &[&str])] = &[
         ("itself,current,staging,beta", &["Every change, as soon as it lands", "Beta 2026.12.24.3410", "Up to date. Last checked today at ", "every hour"], &["Check Now"]),
         ("itself,current,main,release", &["Finished releases only.\n", "0.1.2", "Up to date."], &["Check Now"]),
@@ -65,7 +65,11 @@ fn every_state_says_what_happens_next_and_only_offers_what_works() {
         ("itself,offered,staging,beta", &["2026.12.24.3412 is available."], &["Check Now"]),
         ("itself,checking,main,release", &["Checking for updates."], &[]),
         ("itself,failed,main,release", &["Could not check: no connection. Last checked yesterday at "], &["Check Now"]),
-        ("system,offered,main,release", &["This follows the software source", "0.1.3 is available.", UPGRADE], &["Check Now", "Copy Command to Switch to Staging"]),
+        ("system,offered,main,release", &["This follows the software source", "0.1.3 is available.", "It asks for your password."], &["Update", "Copy Command to Switch to Staging"]),
+        ("system,installing,main,release", &["Installing 0.1.3.", "You can keep working."], &["Copy Command to Switch to Staging"]),
+        ("system,installed,main,release", &["0.1.3 is installed.", "Restart to use it."], &["Restart", "Copy Command to Switch to Staging"]),
+        ("system,not-installed,main,release", &["Could not install 0.1.3: another program", UPGRADE], &["Try Again", "Copy Command to Switch to Staging"]),
+        ("system-manual,offered,main,release", &["0.1.3 is available.", UPGRADE], &["Check Now", "Copy Command to Switch to Staging"]),
         ("system,current,staging,beta", &["Up to date."], &["Check Now", "Copy Command to Switch to Main"]),
         ("system-no-source,current,main,release", &["software source is not on this computer"], &["Copy Command to Add It"]),
         ("never,current,main,release", &["0.1.2", "does not update itself"], &[]),
@@ -122,6 +126,22 @@ fn restart_to_update_asks_about_unsaved_work_and_cancel_keeps_it_waiting() {
 
     let (ctx, mut shell) = open("itself,ready,staging,beta");
     assert!(click(&ctx, &mut shell, "Restart to Update").contains(&ViewportCommand::Close), "nothing to save, nothing to ask");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_switch_command_changes_the_channel_of_both_forms_of_the_source_and_nothing_else() {
+    let run = |script: String, text: &str| {
+        let mut sed = std::process::Command::new("sed").args(["-E", &script]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut sed.stdin.take().unwrap(), text.as_bytes()).unwrap();
+        String::from_utf8(sed.wait_with_output().unwrap().stdout).unwrap()
+    };
+    for suites in ["main/", "raw/branch/main/apt/main/"] {
+        let source = format!("# For the other channel, write staging or main in the Suites line.\nURIs: https://x/main/\nSuites: {suites}\nSigned-By: /k/main\n");
+        let staging = source.replace(&format!("Suites: {suites}"), &format!("Suites: {}staging/", suites.strip_suffix("main/").unwrap()));
+        assert_eq!(run(switch(Channel::Main, Channel::Staging), &source), staging);
+        assert_eq!(run(switch(Channel::Staging, Channel::Main), &staging), source);
+    }
 }
 
 #[test]

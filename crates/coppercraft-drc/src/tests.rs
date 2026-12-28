@@ -230,11 +230,105 @@ fn ratsnest_is_a_spanning_tree_of_islands() {
     assert!(ratsnest(&b).is_empty());
 }
 
+/// Pads of one net, 1 mm across, this many nanometres apart to the right, above and below, meet in
+/// the ratsnest and for `cut_off` as they do for the rule check.
+#[test]
+fn copper_a_nanometre_apart_is_joined() {
+    for (gap, open) in [(0, false), (1, false), (2, true)] {
+        let far = mm(1.0) + gap;
+        for at in [pt(far, 0), pt(0, far), pt(0, -far)] {
+            let mut b = board();
+            let mut other = pad(2, "2", n(0), (0.0, 0.0));
+            let pcb::Kind::Pad(p) = &mut other.kind else { unreachable!() };
+            p.at = at;
+            b.items = vec![pad(1, "1", n(0), (0.0, 0.0)).into(), other.into()];
+            assert_eq!(ratsnest(&b).len(), usize::from(open), "gap {gap}, {at:?}");
+            assert_eq!(kinds(&run(&b)).contains(&Kind::Unrouted), open, "the rule check: gap {gap}, {at:?}");
+            let to = rats::joined(&b);
+            assert_eq!(to[0].unwrap().group != to[1].unwrap().group, open, "joined: gap {gap}, {at:?}");
+        }
+    }
+}
+
+/// The rule check finds them joined with no Clearance rule too, or one of no gap.
+#[test]
+fn copper_a_nanometre_apart_is_joined_without_a_clearance() {
+    let mut none = Rule::new(RuleKind::Clearance, "None", 1);
+    none.set("GAP", "0mm");
+    for rules in [vec![], vec![none]] {
+        for (gap, open) in [(0, false), (1, false), (2, true)] {
+            let far = mm(1.0) + gap;
+            for at in [pt(far, 0), pt(0, far), pt(0, -far)] {
+                let mut b = board();
+                b.rules = rules.clone();
+                let mut other = pad(2, "2", n(0), (0.0, 0.0));
+                let pcb::Kind::Pad(p) = &mut other.kind else { unreachable!() };
+                p.at = at;
+                b.items = vec![pad(1, "1", n(0), (0.0, 0.0)).into(), other.into()];
+                assert_eq!(kinds(&run(&b)).contains(&Kind::Unrouted), open, "{} rules, gap {gap}, {at:?}", rules.len());
+                assert_eq!(ratsnest(&b).len(), usize::from(open), "{} rules, gap {gap}, {at:?}", rules.len());
+            }
+        }
+    }
+}
+
 #[test]
 fn led_example_has_no_ratsnest() {
     let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
     assert!(ratsnest(&s.project.boards[0]).is_empty());
+}
+
+#[test]
+fn join_matches_trying_every_pair() {
+    let old = |net: NetId, islands: &[(usize, Vec<Point>)], out: &mut Vec<Rat>| {
+        let mut joined = vec![false; islands.len()];
+        joined[0] = true;
+        for _ in 1..islands.len() {
+            let mut best: Option<(i128, usize, Point, Point)> = None;
+            for (_, ia) in islands.iter().enumerate().filter(|(a, _)| joined[*a]) {
+                for (b, ib) in islands.iter().enumerate().filter(|(b, _)| !joined[*b]) {
+                    for &pa in &ia.1 {
+                        for &pb in &ib.1 {
+                            let (dx, dy) = ((pa.x - pb.x) as i128, (pa.y - pb.y) as i128);
+                            let d = dx * dx + dy * dy;
+                            if best.is_none_or(|(bd, ..)| d < bd) {
+                                best = Some((d, b, pa, pb));
+                            }
+                        }
+                    }
+                }
+            }
+            let Some((_, b, pa, pb)) = best else { break };
+            joined[b] = true;
+            out.push(Rat { net, a: pa, b: pb });
+        }
+    };
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        ((seed >> 40) % 9) as Coord
+    };
+    // On a grid this coarse many distances are equal.
+    for k in 0..40u32 {
+        let net = NetId(k);
+        let islands: Vec<(usize, Vec<Point>)> = (0..(2 + k as usize))
+            .map(|i| (i, (0..(1 + (i + k as usize) % 4)).map(|_| pt(next(), next())).collect()))
+            .collect();
+        let (mut want, mut got) = (vec![], vec![]);
+        old(net, &islands, &mut want);
+        rats::join(net, &islands, &mut got);
+        let ends = |rats: &[Rat]| rats.iter().map(|r| (r.a, r.b)).collect::<Vec<_>>();
+        assert_eq!(ends(&got), ends(&want), "net {k}");
+    }
+}
+
+#[test]
+fn join_joins_two_thousand_islands() {
+    let islands: Vec<(usize, Vec<Point>)> = (0..2_000).map(|i| (i, vec![pt(i as Coord * 1000, (i % 17) as Coord * 1000)])).collect();
+    let mut out = vec![];
+    rats::join(NetId(0), &islands, &mut out);
+    assert_eq!(out.len(), 1_999);
 }
 
 #[test]
@@ -566,4 +660,75 @@ fn an_edge_rule_can_leave_out_the_pours_of_a_polygon_class() {
     b.polygon_classes = vec![pcb::PolygonClass { name: "ToEdge".into(), polygons: vec!["Edge_1".into()] }];
     let v: Vec<Violation> = run(&b).into_iter().filter(|v| matches!(v.kind, Kind::EdgeClearance | Kind::UncheckedScope)).collect();
     assert_eq!(v.iter().map(|v| v.items.clone()).collect::<Vec<_>>(), [vec![ItemRef::Item(Id(2))]], "{v:?}");
+}
+
+#[test]
+fn a_clearance_fault_has_the_area_between_its_tracks() {
+    let mut b = board();
+    b.items = vec![track(1, n(0), (0.0, 0.0), (5.0, 0.0), 0.2), track(2, n(1), (0.0, 0.3), (5.0, 0.3), 0.2)].into_iter().map(Into::into).collect();
+    let v = run(&b).into_iter().find(|v| v.kind == Kind::Clearance).expect("a clearance violation");
+    let polys = Areas::new(&b).of(&v);
+    assert_eq!(polys.len(), 1);
+    let p = &polys[0];
+    assert!(p.len() > 2, "{p:?}");
+    let (min, max) = p.iter().fold((p[0], p[0]), |(lo, hi), &q| (pt(lo.x.min(q.x), lo.y.min(q.y)), pt(hi.x.max(q.x), hi.y.max(q.y))));
+    let (x0, x1, y0, y1) = (mm(0.0), mm(5.0), mm(0.0), mm(0.3));
+    assert!(min.x >= x0 && max.x <= x1 && min.y >= y0 && max.y <= y1, "{p:?}");
+    assert!(p.iter().all(|q| q.y > y0 && q.y < y1), "the area lies between the two tracks: {p:?}");
+}
+
+#[test]
+fn an_unrouted_net_has_no_area() {
+    let mut b = board();
+    b.items = vec![pad(1, "1", n(0), (0.0, 0.0)), pad(2, "2", n(0), (5.0, 0.0))].into_iter().map(Into::into).collect();
+    let v = run(&b);
+    assert_eq!(kinds(&v), vec![Kind::Unrouted]);
+    assert!(Areas::new(&b).of(&v[0]).is_empty());
+}
+
+#[test]
+fn the_area_of_a_long_fault_is_only_where_the_tracks_come_close() {
+    let mut b = board();
+    b.items = vec![track(1, n(0), (0.0, 0.0), (50.0, 0.0), 0.2), track(2, n(1), (20.0, 0.3), (21.0, 0.3), 0.2)].into_iter().map(Into::into).collect();
+    let v = run(&b).into_iter().find(|v| v.kind == Kind::Clearance).expect("a clearance violation");
+    let polys = Areas::new(&b).of(&v);
+    assert_eq!(polys.len(), 1);
+    let p = &polys[0];
+    let (min, max) = p.iter().fold((p[0], p[0]), |(lo, hi), &q| (pt(lo.x.min(q.x), lo.y.min(q.y)), pt(hi.x.max(q.x), hi.y.max(q.y))));
+    assert!(max.x - min.x <= mm(2.0), "the area is local: {min:?}..{max:?}");
+}
+
+#[test]
+fn a_mask_sliver_has_the_area_between_its_pads() {
+    let mut b = board();
+    let pin = |id: u64, name: &str, x: f64| Item {
+        id: Id(id),
+        origin: None,
+        net: None,
+        kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(x), 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(0.3), mm(0.3)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }),
+    };
+    let footprint = pcb::Footprint { items: vec![pin(1, "1", 0.0), pin(2, "2", 0.5)], ..Default::default() };
+    b.components = vec![Component { id: Id(10), origin: None, designator: "U1".into(), placement: Default::default(), footprint, params: vec![], unique_id: String::new(), locked: false, part: String::new() }].into_iter().map(Into::into).collect();
+    let mut r = Rule::new(RuleKind::MinimumSolderMaskSliver, "R", 1);
+    r.set("MINSOLDERMASKWIDTH", coppercraft_rules::format_length(mm(0.254)));
+    b.rules.push(r);
+    let v = run(&b).into_iter().find(|v| v.kind == Kind::MaskSliver).expect("a mask sliver");
+    let polys = Areas::new(&b).of(&v);
+    assert!(!polys.is_empty());
+    let (lo, hi) = (pt(mm(-0.2), mm(-0.2)), pt(mm(0.7), mm(0.2)));
+    assert!(polys.iter().flatten().all(|&q| q.x >= lo.x && q.x <= hi.x && q.y >= lo.y && q.y <= hi.y), "{polys:?}");
+}
+
+#[test]
+fn too_close_holes_have_an_area() {
+    let mut b = board();
+    let via = |id: u64, x: f64| Item {
+        id: Id(id),
+        origin: None,
+        net: None,
+        kind: pcb::Kind::Via(Via { at: pt(mm(x), 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1), mask: Default::default() }),
+    };
+    b.items = vec![via(1, 0.0), via(2, 0.5)].into_iter().map(Into::into).collect();
+    let v = run(&b).into_iter().find(|v| v.kind == Kind::HoleToHole).expect("holes too close");
+    assert!(!Areas::new(&b).of(&v).is_empty());
 }

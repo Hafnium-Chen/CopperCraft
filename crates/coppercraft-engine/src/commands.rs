@@ -2,7 +2,7 @@
 //! ("100mil", "2.54mm", "0.1in"); points are `[x, y]` pairs of lengths.
 
 use coppercraft_commands_reports::{bom, navigator, netreports, schquery};
-use crate::{Command, Error, Result, Sel, Session, params};
+use crate::{no_params, Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{BoardPlacement, Coord, Point, pt};
 use coppercraft_model::{Id, pcb, sch};
 use serde::Deserialize;
@@ -21,10 +21,15 @@ impl<'de> Deserialize<'de> for Len {
             S(String),
         }
         match Raw::deserialize(d)? {
-            Raw::N(n) => Ok(Len(n.round() as Coord)),
-            Raw::S(s) => parse_len(&s).map(Len).ok_or_else(|| serde::de::Error::custom(format!("`{s}` is not a length (try \"100mil\" or \"2.54mm\")"))),
+            Raw::N(n) => whole(n).map(Len).ok_or_else(|| serde::de::Error::custom(format!("{n} nanometres is too far (100 m at most); a number is in nanometres, or give the unit, as in \"2.54mm\""))),
+            Raw::S(s) => parse_len(&s).map(Len).ok_or_else(|| serde::de::Error::custom(format!("`{s}` is not a length of at most 100 m (try \"100mil\" or \"2.54mm\")"))),
         }
     }
+}
+
+/// `nm` as a coordinate; none beyond 100 m, where sums of coordinates could overflow.
+fn whole(nm: f64) -> Option<Coord> {
+    (nm.abs() <= 1e11).then(|| nm.round() as Coord)
 }
 
 pub fn parse_len(s: &str) -> Option<Coord> {
@@ -40,7 +45,7 @@ pub fn parse_len(s: &str) -> Option<Coord> {
         "in" | "inch" => v * 25_400_000.0,
         _ => return None,
     };
-    Some(nm.round() as Coord)
+    whole(nm)
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -59,13 +64,14 @@ pub mod altium_reload;
 mod dimension_more;
 mod fab_table;
 mod impedance;
+mod impedance_suggest;
 pub(crate) mod areas;
 pub(crate) mod align;
 mod trackedit;
 mod selmore;
 mod boardshape;
 mod planning;
-mod routeclean;
+pub(crate) mod routeclean;
 pub mod libupdate;
 pub mod choosefp;
 pub mod contribute;
@@ -96,6 +102,7 @@ pub(crate) mod classes;
 mod editmenu;
 mod sheetfiles;
 mod comp_params;
+mod param_show;
 mod design;
 pub use bom_checks::{export_problems, unconfirmed_footprints};
 pub use design::{next_unit, schematic_part_params};
@@ -130,7 +137,9 @@ mod sch_more;
 mod netparams;
 mod edit2;
 pub use edit2::unannotated;
+mod imported;
 mod kicad;
+mod staged;
 mod find;
 mod labels;
 mod wire_vertex;
@@ -179,6 +188,7 @@ mod sheets;
 pub use sheets::file_name as sheet_file_name;
 mod top_sheet;
 mod break_wire;
+mod inline;
 pub use break_wire::{WireCut, cut_contacts, cut_ends, cut_pieces, wire_cut, wire_point};
 pub mod sheet_sync;
 mod select;
@@ -201,7 +211,7 @@ pub fn selection_extent(s: &Session) -> Option<coppercraft_model::geom::Rect> {
 
 pub fn all() -> Vec<&'static Command> {
     let mut v = vec![
-        &PROJECT_NEW, &PROJECT_OPEN, &PROJECT_SAVE, &PROJECT_SUMMARY, &EDIT_UNDO, &EDIT_REDO, &EDIT_SELECT, &EDIT_DELETE, &EDIT_MOVE, &EDIT_ROTATE,
+        &PROJECT_NEW, &PROJECT_OPEN, &PROJECT_SAVE, &PROJECT_SUMMARY, &PROJECT_FONT, &EDIT_UNDO, &EDIT_REDO, &EDIT_SELECT, &EDIT_DELETE, &EDIT_MOVE, &EDIT_ROTATE,
         &SCH_SHEET_ADD, &SCH_WIRE, &SCH_NET_LABEL, &SCH_POWER, &SCH_JUNCTION, &SCH_SET_PARAM, &SCH_ANNOTATE, &PCB_BOARD_ADD, &PCB_TRACK, &PCB_VIA, &PCB_MOVE_COMPONENT, &INSPECT_LIST,
     ];
     v.extend(altium::all());
@@ -228,6 +238,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(dimension_more::all());
     v.extend(fab_table::all());
     v.extend(impedance::all());
+    v.extend(impedance_suggest::all());
     v.extend(paste_special::all());
     v.extend(backanno::all());
     v.extend(back_annotate::all());
@@ -237,6 +248,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(check::all());
     v.extend(classes::all());
     v.extend(comp_params::all());
+    v.extend(param_show::all());
     v.extend(templates::all());
     v.extend(outjob_edit::all());
     v.extend(designators::all());
@@ -327,23 +339,29 @@ pub(crate) fn close_parts(s: &mut Session) -> Vec<String> {
     s.editing.drain(..).map(|p| p.id).collect()
 }
 
-cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the current one is closed without saving). Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the current one is closed without saving). Optional `font` is \"stroke\" or a bundled TrueType family (`bold`, `italic` style it): its sheets and new board text start with it. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"name": "Demo"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { name: String }
+        struct A { name: String, font: Option<String>, bold: Option<bool>, italic: Option<bool> }
         let a: A = params("project.new", v)?;
+        let font = board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?;
         let closed = close_parts(s);
-        s.replace(coppercraft_model::Project::new(&a.name), None);
+        let mut p = coppercraft_model::Project::new(&a.name);
+        p.font = font;
+        s.replace(p, None);
         Ok(if closed.is_empty() { json!({}) } else { json!({"parts_closed": closed}) })
     });
 
-cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave with work the project's files lack is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. With `older_than_files` in it, the files were saved after that work, by another window or git, and may have newer work. `warnings` names what could not be read, such as the missing file of a 3D model, whose parts then have a plain body. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
+cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave with work the project's files lack is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. With `older_than_files` in it, the files were saved by another window or git since that work was begun from them, and may have work it lacks. `warnings` names what could not be read, such as the missing file of a 3D model, whose parts then have a plain body, or of a logo or picture, which is then left out of the drawing. If a save that stopped halfway left the `.ccprj` as a hidden copy (like `.X.ccprj.old123`), opening refuses and names it; add `\"restore\": true` to put the newest copy back, which never replaces a file that is already there. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { path: std::path::PathBuf }
+        struct A { path: std::path::PathBuf, #[serde(default, alias = "restore_old")] restore: bool }
         let a: A = params("project.open", v)?;
+        if a.restore {
+            coppercraft_model::file::restore_old(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
+        }
         let mut p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
         let unmatched = coppercraft_connect::variants::load(&mut p);
         let recovery = crate::autosave::on_open(s, &a.path);
@@ -358,6 +376,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         }
         let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter()
             .chain(s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| coppercraft_model::change_order::load(&f).err().map(|e| format!("cannot read the change orders: {e}. The design is open without them: mend {} or move it elsewhere", coppercraft_model::change_order::path_of(&f).display()))))
+            .chain(coppercraft_model::file::missing_pictures(&s.project).into_iter().map(|(file, on)| missing_picture(&file, &on)))
             .chain(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry applies to nothing (design.check lists it)")))
             .chain(s.project.models.iter().filter(|m| m.missing()).map(|m| format!("the file of 3D model {} is missing (models/{}.step in the project's folder): its parts are drawn with a plain body. Put the file back and open the project again, or give the parts another model", m.name, m.sha256())))
             .collect();
@@ -368,7 +387,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program or git changed since the project was opened. The first save of a new project outside any git repository makes one there (see vcs.commit). A project of one sheet or one board can be saved as that document alone (a .ccsch or .ccpcb `path`); `warnings` says what such a file has no place for, as the link to the Altium file it came from. An autosave that project.open told of is kept until project.recover brings it back or discards it; the result then has `recovery`.", edits: false, effect: Files,
+cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true, and so is a save over files that another program, session or git changed since the project was opened: the refusal says what `overwrite` does to each. A sheet or board added on disk since then stays in the project (`kept` in the result; open the project again to see it), one changed there and here is `replaced`, and one removed here is `taken_out`; a new one here whose name is taken is renamed (`warnings`). The first save of a new project outside any git repository makes one there (see vcs.commit). A project of one sheet or one board can be saved as that document alone (a .ccsch or .ccpcb `path`); `warnings` says what such a file has no place for, as the link to the Altium file it came from. Files of sheets and boards removed with `delete_file` go to the system's Trash now; `warnings` names any that could not, which stay where they are. An autosave that project.open told of is kept until project.recover brings it back or discards it; the result then has `recovery`.", edits: false, effect: Files,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -385,18 +404,16 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
                 save_as::check_folder(s, &to, a.overwrite)?;
             }
             save_as::check_disk(s, &to, a.overwrite)?;
-            s.project_lib_parts(&to.with_extension(coppercraft_parts::cclib::EXT))
+            s.project_lib(&to.with_extension(coppercraft_parts::cclib::EXT))
         });
-        if let Err(e) = checked {
-            s.project.name = name;
-            return Err(e);
-        }
-        let path = save_as::save_to(s, &path)?;
+        let lib = checked.inspect_err(|_| s.project.name.clone_from(&name))?;
+        let fate = coppercraft_model::file::destination(&s.project, &path).ok().and_then(|to| save_as::over(s, &to));
+        let (path, kept) = save_as::save_to(s, &path, lib.as_ref()).inspect_err(|_| s.project.name = name)?;
         s.path = Some(path.clone());
-        let lib = save_project_lib(s, &path);
-        // The design files are written, whatever became of the library.
+        if let Some(lib) = lib {
+            s.wrote_project_lib(lib);
+        }
         s.see_disk();
-        lib?;
         let repo = if first {
             vcs::ensure_repo(&path)?
         } else {
@@ -406,7 +423,9 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         s.dirty = false;
         let waiting = crate::autosave::saved(s, old.as_deref());
         s.refresh_stamp();
-        let mut out = json!({"path": path, "new_repository": repo, "warnings": save_as::not_saved(s, &path)});
+        let warnings: Vec<String> = save_as::not_saved(s, &path).into_iter().chain(kept).collect();
+        let mut out = json!({"path": path, "new_repository": repo, "warnings": warnings});
+        save_as::tell(&mut out, fate);
         if let Some(waiting) = waiting {
             out["recovery"] = json!(waiting);
             out["next"] = json!(crate::autosave::get_back(s));
@@ -414,14 +433,10 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         Ok(out)
     });
 
-/// After a save: write `<project>.cclib` with the parts the design uses, and list it in the
-/// `.ccprj` (saved again when that adds the entry).
-pub(crate) fn save_project_lib(s: &mut Session, path: &std::path::Path) -> Result<()> {
-    let listed = s.project.libraries.len();
-    if s.write_project_lib()?.is_some() && s.project.libraries.len() != listed {
-        coppercraft_model::file::save(&s.project, path).map_err(|e| Error::Refused(e.to_string()))?;
-    }
-    Ok(())
+/// The warning for a logo or picture that the project was opened without. `on` are the sheets that show it.
+fn missing_picture(file: &str, on: &[String]) -> String {
+    let (what, or) = if on.is_empty() { ("the company logo is".into(), "choose it again with project.logo") } else { (format!("a picture on {} is", on.join(", ")), "delete the picture from the sheet") };
+    format!("{what} missing ({file} in the project's folder) and is not drawn. Put the file back and open the project again, or {or}. A save keeps its place")
 }
 
 /// An "Untitled" (or unnamed) project takes its name from where it is first saved: the file's
@@ -439,7 +454,8 @@ pub(crate) fn name_from_path(s: &mut Session, path: &std::path::Path) {
 
 cmd!(PROJECT_SUMMARY, "project.summary", "Summary", "Counts of everything in the project.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("project.summary", v)?;
         let p = &s.project;
         let sheets: Vec<Value> = p.sheets.iter().map(|sh| {
             let count = |f: fn(&sch::Kind) -> bool| sh.items.iter().filter(|i| f(&i.kind)).count();
@@ -451,6 +467,42 @@ cmd!(PROJECT_SUMMARY, "project.summary", "Summary", "Counts of everything in the
                    "arcs": count(|k| matches!(k, pcb::Kind::Arc{..})), "vias": count(|k| matches!(k, pcb::Kind::Via(_))), "copper_layers": b.stack.copper_count()})
         }).collect();
         Ok(json!({"name": p.name, "sheets": sheets, "boards": boards, "undo": s.can_undo(), "dirty": s.dirty}))
+    });
+
+cmd!(PROJECT_FONT, "project.font", "Project Font", "Set the project's font: `font` is \"stroke\" (none) or a bundled TrueType family, with `bold` and `italic`. New sheets and boards take it, and with `documents` (default true) every sheet and board too; text with a font of its own keeps it. With nothing given it shows the current font.", edits: true,
+    example: json!({"font": "Roboto"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { font: Option<String>, bold: Option<bool>, italic: Option<bool>, documents: Option<bool> }
+        let a: A = params("project.font", v)?;
+        let font = if a.font.is_some() || a.bold.is_some() || a.italic.is_some() {
+            board::font_arg(&s.project.font, a.font.as_deref(), a.bold, a.italic)?
+        } else {
+            s.project.font.clone()
+        };
+        s.project.font = font.clone();
+        let (mut sheets, mut boards) = (0, 0);
+        if a.documents.unwrap_or(true) {
+            for sh in s.project.sheets.iter_mut() {
+                if sh.system_font.face != font {
+                    sh.system_font.face = font.clone();
+                    sheets += 1;
+                }
+            }
+            for b in s.project.boards.iter_mut() {
+                let same = b.options.as_ref().map_or_else(|| font.is_default(), |o| o.text_font == font);
+                if !same {
+                    b.options.get_or_insert_with(Default::default).text_font = font.clone();
+                    boards += 1;
+                }
+            }
+        }
+        let (name, bold, italic) = match &font {
+            pcb::TextFont::Stroke => ("stroke".to_string(), false, false),
+            pcb::TextFont::StrokeAltium => (font.label("stroke"), false, false),
+            pcb::TextFont::TrueType { family, bold, italic } => (family.clone(), *bold, *italic),
+        };
+        Ok(json!({"font": name, "bold": bold, "italic": italic, "sheets": sheets, "boards": boards}))
     });
 
 // ---- edit
@@ -535,19 +587,23 @@ struct MoveArgs {
     t: Targets,
     dx: Len,
     dy: Len,
+    #[serde(default)]
+    inline: bool,
 }
 
-cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy. An embedded board array moves with all its copies; the panel's outline, rails, slots and tabs stay where they are (pcb.panel.auto lays them out again). A locked schematic part refuses to move (untick Locked in its Properties first).", edits: true,
+cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy. An embedded board array moves with all its copies; the panel's outline, rails, slots and tabs stay where they are (pcb.panel.auto lays them out again). A locked schematic part refuses to move (untick Locked in its Properties first). With `inline` true a two-pin part that lands on a wire with both pins sits in line with it, as in sch.place.part, and `wires_split` says which wire was cut.", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
         let a: MoveArgs = params("edit.move", v)?;
         let d = pt(a.dx.0, a.dy.0);
         let items = targets(s, a.t)?;
         drag::refuse_locked(s, &items)?;
-        for sel in bare::with_openings(s, items) {
+        let (before, mut out) = (s.project.clone(), json!({}));
+        for sel in bare::with_openings(s, items.clone()) {
             transform(s, sel, &|p| p + d, 0.0)?;
         }
-        Ok(json!({}))
+        inline::landed(s, &before, &items, a.inline, &mut out)?;
+        Ok(out)
     });
 
 #[derive(Deserialize)]
@@ -811,23 +867,28 @@ cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty sheet. Optional 
         struct A { name: String, #[serde(flatten)] f: sheets::SheetFields }
         let a: A = params("sch.sheet.add", v)?;
         let id = s.project.new_id();
-        let mut sheet = sch::Sheet { id, name: a.name.clone(), file: sheets::file_name(&s.project, &a.name), size: coppercraft_model::frame::paper_size(&coppercraft_model::frame::PAPERS[0], coppercraft_model::frame::Orientation::Landscape), template: coppercraft_model::frame::NEW.into(), ..Default::default() };
+        let mut sheet = sch::Sheet::new(id, &a.name, sheets::file_name(&s.project, &a.name));
+        if !s.project.font.is_default() {
+            sheet.system_font.face = s.project.font.clone();
+        }
         sheets::apply_sheet_fields(&coppercraft_model::frame::templates(&s.project), &mut sheet, a.f)?;
         s.project.sheets.push(sheet.into());
         Ok(json!({"sheet": s.project.sheets.len() - 1}))
     });
 
-cmd!(SCH_WIRE, "sch.place.wire", "Wire", "Place a wire through `points`. Optional `width` (Smallest, Small, Medium or Large) and `color` (#RRGGBB); a wire left at the defaults is drawn Small in the theme's wire colour.", edits: true,
+cmd!(SCH_WIRE, "sch.place.wire", "Wire", "Place a wire through `points`. Optional `width` (Smallest, Small, Medium or Large) and `color` (#RRGGBB); a wire left at the defaults is drawn Small in the theme's wire colour. With `inline` true a wire drawn right through a two-pin part along its pins stops at each pin and goes on from the other, unless something else joins it between them; `wires_split` says at which parts and the ids of the pieces. Without it the wire runs across the part and `warnings` says the part is shorted out.", edits: true,
     example: json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["1500mil", "1000mil"]]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, points: Vec<P>, width: Option<Value>, color: Option<Value> }
+        struct A { sheet: usize, points: Vec<P>, width: Option<Value>, color: Option<Value>, #[serde(default)] inline: bool }
         let a: A = params("sch.place.wire", v)?;
         let style = sheets::line_style(&a.width, &a.color)?;
         if a.points.len() < 2 {
             return Err(Error::Refused("a wire needs two points".into()));
         }
-        push_sch(s, a.sheet, sch::Kind::Wire { points: a.points.into_iter().map(P::pt).collect(), style })
+        let mut out = push_sch(s, a.sheet, sch::Kind::Wire { points: a.points.into_iter().map(P::pt).collect(), style })?;
+        if let Some(id) = out["id"].as_u64() { inline::drawn(s, a.sheet, Id(id), a.inline, &mut out)? }
+        Ok(out)
     });
 
 cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `text` names the net of the wire or pin end at `at`. `angle` (0, 90, 180 or 270, counter-clockwise) points the label away from that end: 0 reads to the right, 180 suits a pin on a part's left side and still reads left to right, ending at `at`. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`. `justify` says which point of the text sits on `at`: \"bottom_left\" (the default), \"bottom_centre\", \"middle_left\", \"top_right\" and so on. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`. The bar is drawn over the text; the net keeps the name as typed, so spell it the same way everywhere.", edits: true,
@@ -949,9 +1010,11 @@ cmd!(PCB_BOARD_ADD, "pcb.board.add", "Add Board", "Add an empty two-layer board,
         struct A { name: String }
         let a: A = params("pcb.board.add", v)?;
         let id = s.project.new_id();
-        let copper = |i: u8, name: &str| pcb::StackLayer { layer: Some(pcb::Layer::Copper(i)), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: "Copper".into(), dielectric_constant: None, ply: None, altium: None };
-        let core = pcb::StackLayer { layer: None, name: "Core".into(), kind: pcb::StackKind::Dielectric, thickness: 1_510_000, material: "FR-4".into(), dielectric_constant: Some(4.5), ply: None, altium: None };
-        s.project.boards.push(pcb::Board { id, name: a.name.clone(), file: format!("{}.PcbDoc", a.name), stack: pcb::LayerStack { layers: vec![copper(0, "Top Layer"), core, copper(1, "Bottom Layer")] }, rules: coppercraft_model::rules::RuleSet::starter().rules, ..Default::default() }.into());
+        let mut b = pcb::Board::new(id, &a.name);
+        if !s.project.font.is_default() {
+            b.options.get_or_insert_with(Default::default).text_font = s.project.font.clone();
+        }
+        s.project.boards.push(b.into());
         Ok(json!({"board": s.project.boards.len() - 1}))
     });
 
@@ -1058,6 +1121,8 @@ mod tests {
         assert_eq!(parse_len("2.54 mm"), Some(2_540_000));
         assert_eq!(parse_len("0.1in"), Some(2_540_000));
         assert_eq!(parse_len("12"), Some(12));
+        assert_eq!((parse_len("100m"), parse_len("99999mm"), parse_len("1e300"), parse_len("NaN")), (None, Some(99_999_000_000), None, None));
+        assert!(serde_json::from_value::<Len>(json!(1e19)).is_err() && serde_json::from_value::<Len>(json!(-254_000)).is_ok());
         assert_eq!(parse_len("3 furlongs"), None);
     }
 

@@ -1,11 +1,11 @@
 //! The Navigator: the documents, then the parts with their pins and the nets of the one that is
 //! open, all from `project.navigator` for a schematic; Interactive Navigation lists the net of the
-//! clicked object. Doc: https://www.altium.com/documentation/altium-designer/sch-pcb/navigator-panel
+//! clicked object.
 
 use super::{DocKind, Shell, Ui, pcb_panel, query, view};
 use crate::shell::dialog::Kept;
 use crate::shell::panel_parts::{CONTROL, dim, field, fold, height_left, list, section};
-use crate::shell::panel_rows::{Fold, Glyph, ROW, Row};
+use crate::shell::panel_rows::{Fold, Glyph, NOTE, ROW, Row};
 use crate::shell::prop_rows;
 use coppercraft_engine::Sel;
 use coppercraft_model::{pcb, sch};
@@ -601,7 +601,7 @@ impl Shell {
         let dim = solidcraft_theme::Tokens::get().form_dim;
         let end = |ui: &mut Ui| {
             ui.add_space(6.0);
-            ui.label(RichText::new(does).size(12.0).color(dim));
+            ui.label(RichText::new(does).size(NOTE).color(dim));
         };
         ui.add_space(4.0);
         fold(ui, "navigator click", "When I click an item", None, false, end, |ui| {

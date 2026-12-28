@@ -179,6 +179,11 @@ impl Col {
         }
     }
 
+    /// Whether a long text is cut short to keep its row one line high.
+    fn one_line(&self) -> bool {
+        self.title() == "Description"
+    }
+
     /// Whether the buyer misses what this column does not say.
     fn missing(&self, l: &Line) -> bool {
         let kind = match self.title() {
@@ -235,6 +240,17 @@ impl Table {
         if self.width(text) <= room { vec![text.to_string()] } else { wrap(text, |s| self.width(s) > room) }
     }
 
+    /// `text` on one line in a column `w` wide, ending in an ellipsis when it does not fit.
+    fn cut(&self, text: &str, w: f32) -> String {
+        let room = w - 2.0 * PAD.x;
+        if self.width(text) <= room {
+            return text.to_string();
+        }
+        let mut used = self.width("\u{2026}");
+        let kept: String = text.chars().take_while(|c| { used += self.glyphs.get(c).copied().unwrap_or(0.0); used <= room }).collect();
+        format!("{}\u{2026}", kept.trim_end())
+    }
+
     fn lay_out(&mut self, ui: &Ui, bill: &Rc<Bill>, filter: &Filter, cols: &[Col], font: &egui::FontId, line: f32) {
         let avail = (ui.available_width() - 12.0).max(200.0);
         let key = (filter.clone(), [avail.to_bits(), font.size.to_bits()], cols.to_vec());
@@ -245,17 +261,26 @@ impl Table {
         let texts: Vec<Vec<String>> = cols.iter().map(|c| std::iter::once(c.title().to_string()).chain(bill.lines.iter().map(|l| c.text(l))).collect()).collect();
         self.glyphs.clear();
         ui.fonts_mut(|f| {
-            for c in texts.iter().flatten().flat_map(|s| s.chars()) {
+            for c in texts.iter().flatten().flat_map(|s| s.chars()).chain(['\u{2026}']) {
                 self.glyphs.entry(c).or_insert_with(|| f.glyph_width(font, c));
             }
         });
         let marked = |c: &Col| matches!(c, Col::Cell(n, _) if bill.lines.iter().any(|l| l.looks.contains(&(*n, Look::Missing)) || l.looks.contains(&(*n, Look::Error))));
         let marks: Vec<f32> = cols.iter().map(|c| if marked(c) { MARK } else { 0.0 }).collect();
-        let widest = |of: &dyn Fn(&str) -> f32| texts.iter().zip(&marks).map(|(c, m)| c.iter().map(|s| of(s)).fold(0.0, f32::max) + 2.0 * PAD.x + 1.0 + m).collect::<Vec<f32>>();
-        let mut widths: Vec<f32> = widest(&|s| self.width(s)).into_iter().map(|w| w.min(avail * 0.5)).collect();
+        let pads: Vec<f32> = marks.iter().map(|m| 2.0 * PAD.x + 1.0 + m).collect();
+        let mut widths: Vec<f32> = texts.iter().zip(&pads).map(|(c, p)| (c.iter().map(|s| self.width(s)).fold(0.0, f32::max) + p).min(avail * 0.5)).collect();
         let spare = avail - widths.iter().sum::<f32>();
         if spare < 0.0 {
-            let least = widest(&|s| s.split(' ').map(|w| self.width(w)).fold(0.0, f32::max));
+            // What a column keeps: its title and a status whole, the words of the rest, and nothing
+            // of one that is cut short.
+            let least: Vec<f32> = cols.iter().zip(&texts).zip(&pads).map(|((c, t), p)| {
+                let of = |(i, s): (usize, &String)| match c {
+                    _ if i == 0 || *c == Col::Status => self.width(s),
+                    _ if c.one_line() => 0.0,
+                    _ => s.split(' ').map(|w| self.width(w)).fold(0.0, f32::max),
+                };
+                t.iter().enumerate().map(of).fold(0.0, f32::max) + p
+            }).collect();
             // Narrower than its words, the table scrolls sideways instead of breaking them.
             let floor: f32 = least.iter().zip(&widths).map(|(l, w)| l.min(*w)).sum();
             widths = share(&widths, &least, avail.max(floor + 1.0));
@@ -268,7 +293,7 @@ impl Table {
         }
         self.shown = bill.shown(filter);
         // The first text of every column is its title.
-        let height = |i: usize| texts.iter().zip(widths.iter().zip(&marks)).map(|(c, (w, m))| self.lines(&c[i], w - m).len()).max().unwrap_or(1) as f32 * line + 2.0 * PAD.y;
+        let height = |i: usize| cols.iter().zip(&texts).zip(widths.iter().zip(&marks)).filter(|((c, _), _)| i == 0 || !c.one_line()).map(|((_, t), (w, m))| self.lines(&t[i], w - m).len()).max().unwrap_or(1) as f32 * line + 2.0 * PAD.y;
         let head = height(0);
         let mut tops = vec![0.0];
         for &i in &self.shown {
@@ -334,6 +359,9 @@ impl Table {
                         square(ui, pos2(cell.left() + PAD.x + 6.0, r.top() + PAD.y + line / 2.0), color);
                         cell.min.x += MARK;
                     }
+                    if c.one_line() && self.cut(&c.text(l), cell.width()) != c.text(l) && resp.hover_pos().is_some_and(|p| cell.contains(p) && p.y > top + head) {
+                        resp = resp.on_hover_text(c.text(l));
+                    }
                     let color = if l.status == Status::NotFitted || look(Look::Dim) { t.text_dim } else if c.missing(l) { t.warning } else { t.text };
                     self.cell(ui, cell, &c.text(l), c, (color, look(Look::Changed) || look(Look::Error)), &font);
                 }
@@ -372,7 +400,8 @@ impl Table {
             return;
         }
         let right = matches!(col.title(), "Quantity" | "Qty");
-        let galley = ui.painter().layout_no_wrap(self.lines(text, r.width()).join("\n"), font.clone(), color);
+        let said = if col.one_line() { self.cut(text, r.width()) } else { self.lines(text, r.width()).join("\n") };
+        let galley = ui.painter().layout_no_wrap(said, font.clone(), color);
         let x = if right { r.right() - PAD.x - galley.size().x } else { r.left() + PAD.x };
         // The app has no bold font: drawn twice, a hair apart.
         for dx in if bold { &[0.0, 0.6][..] } else { &[0.0][..] } {

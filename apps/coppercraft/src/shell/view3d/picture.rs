@@ -27,11 +27,12 @@ pub(super) struct Draw<'a> {
     pub rev: u64,
     /// The selected parts.
     pub lit: &'a [usize],
+    /// Show the parts too, not only the board.
+    pub bodies: bool,
     /// The view moves: a quick picture will do.
     pub rough: bool,
-    /// Wait for the GPU to finish: every frame, and only for a new scene (timing runs).
+    /// Wait for the GPU to finish (timing runs).
     pub wait: bool,
-    pub wait_new: bool,
     /// Log what each stage costs, and the highlight.
     pub time: bool,
     pub reselect: bool,
@@ -64,7 +65,7 @@ impl Picture {
             let (w, h) = ((rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32);
             backdrop(&p, rect);
             // Drawn every frame: the texture is the GPU's own and a redraw costs microseconds.
-            let id = g.draw(d.b3, d.cam, w, h, d.wait || (d.wait_new && fresh));
+            let id = g.draw(d.b3, d.cam, [w, h], d.bodies, d.wait);
             p.image(id, rect, whole, Color32::WHITE);
             return ("gpu", fresh);
         }
@@ -72,7 +73,7 @@ impl Picture {
         let scene = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (d.rev, d.lit).hash(&mut h);
+            (d.rev, d.lit, d.bodies).hash(&mut h);
             h.finish()
         };
         let cam = d.cam;
@@ -82,7 +83,11 @@ impl Picture {
         let fresh = self.shown.as_ref().is_none_or(|(k, _)| *k != scene);
         if self.tex.is_none() || self.drawn.as_ref().is_none_or(|(k, r)| *k != key || (*r && !d.rough)) {
             if fresh {
-                self.shown = Some((scene, if d.lit.is_empty() { d.b3.clone() } else { Arc::new(coppercraft_3d::highlighted(d.b3, d.lit)) }));
+                self.shown = Some((scene, match (d.bodies, d.lit) {
+                    (false, _) => Arc::new(coppercraft_3d::without_bodies(d.b3)),
+                    (true, []) => d.b3.clone(),
+                    (true, lit) => Arc::new(coppercraft_3d::highlighted(d.b3, lit)),
+                }));
             }
             let shown = self.shown.as_ref().map_or(d.b3, |(_, b3)| b3);
             let canvas = coppercraft_3d::render(shown, cam, w, h);

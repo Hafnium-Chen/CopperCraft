@@ -245,34 +245,40 @@ cmd!(EDIT_COPY, "edit.copy", "Copy", "Copy `items` (or the selection) and return
         Ok(json!({"count": items.len(), "clipboard": clip}))
     });
 
-cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its middle lands on `at`. Everything gets a new id and the new objects become the selection. Schematic parts get the designator `R?` (annotate again); board footprints lose their schematic link; nets are kept by name, and added to the board if it has not got them. Goes to the sheet or board the objects came from unless `sheet` or `board` says otherwise.", edits: true,
+cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its middle lands on `at`. Everything gets a new id and the new objects become the selection. Schematic parts get the designator `R?` (annotate again); board footprints lose their schematic link; nets are kept by name, and added to the board if it has not got them. Goes to the sheet or board the objects came from unless `sheet` or `board` says otherwise. With `inline` true a two-pin part that lands on a wire with both pins sits in line with it, as in sch.place.part, and `wires_split` says which wire was cut.", edits: true,
     example: json!({"clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []}, "at": ["2000mil", "1000mil"], "sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { clipboard: Value, at: P, sheet: Option<usize>, board: Option<usize> }
+        struct A { clipboard: Value, at: P, sheet: Option<usize>, board: Option<usize>, #[serde(default)] inline: bool }
         let a: A = params("edit.paste", v)?;
         // `edit.copy`'s whole reply is accepted as well as its `clipboard` field.
         let raw = a.clipboard.get("clipboard").cloned().unwrap_or(a.clipboard);
         let clip: Clip = params("edit.paste", raw)?;
         let target = if clip.kind == "board" { a.board } else { a.sheet }.unwrap_or(0);
         let delta = a.at.pt() - clip.at;
+        let before = s.project.clone();
         let (new, warning) = insert(s, clip, delta, target)?;
         s.selection = new.clone();
-        Ok(pasted(json!({"pasted": new.len(), "items": new}), warning))
+        let mut out = pasted(json!({"pasted": new.len(), "items": new}), warning);
+        super::inline::landed(s, &before, &new, a.inline, &mut out)?;
+        Ok(out)
     });
 
-cmd!(EDIT_DUPLICATE, "edit.duplicate", "Duplicate", "Copy `items` (or the selection) and paste the copy `offset` away (default 100mil right and down). The copies become the selection.", edits: true,
+cmd!(EDIT_DUPLICATE, "edit.duplicate", "Duplicate", "Copy `items` (or the selection) and paste the copy `offset` away (default 100mil right and down). The copies become the selection. With `inline` true a two-pin part that lands on a wire with both pins sits in line with it, as in sch.place.part, and `wires_split` says which wire was cut.", edits: true,
     example: json!({"offset": ["100mil", "-100mil"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(flatten)] t: Targets, offset: Option<P> }
+        struct A { #[serde(flatten)] t: Targets, offset: Option<P>, #[serde(default)] inline: bool }
         let a: A = params("edit.duplicate", v)?;
         let items = targets(s, a.t)?;
         let clip = collect(s, &super::bare::with_openings(s, items.clone()))?;
         let delta = a.offset.map(P::pt).unwrap_or(pt(25_400 * 100, -25_400 * 100));
+        let before = s.project.clone();
         let (new, _) = insert(s, clip, delta, index_of(&items))?;
         s.selection = new.clone();
-        Ok(json!({"duplicated": new.len(), "items": new}))
+        let mut out = json!({"duplicated": new.len(), "items": new});
+        super::inline::landed(s, &before, &new, a.inline, &mut out)?;
+        Ok(out)
     });
 
 /// The box an object fills, for aligning. A board part is its footprint without its designator
@@ -339,16 +345,46 @@ enum Mode {
     DistributeV,
 }
 
-cmd!(EDIT_ALIGN, "edit.align", "Align", "Line up `items` (or the selection). `mode` is left, right, top, bottom, hcenter (same vertical centre line), vcenter (same horizontal centre line), distribute_h or distribute_v (equal gaps between the objects' edges, the two end objects stay put; needs 3 or more). Board objects use their real extent: a part its footprint box without the designator and comment; schematic parts and text use their anchor point.", edits: true,
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AlignTo {
+    Point(P),
+    Item(Sel),
+}
+
+/// Whether `sel` is the reference object `r`: the same object, or a part and one of its own items.
+fn same_object(sel: Sel, r: Sel) -> bool {
+    sel == r || match (sel, r) {
+        (Sel::Board { board, id }, Sel::Part { board: b, id: i, .. }) | (Sel::Part { board: b, id: i, .. }, Sel::Board { board, id }) => board == b && id == i,
+        _ => false,
+    }
+}
+
+cmd!(EDIT_ALIGN, "edit.align", "Align", "Line up `items` (or the selection). `mode` is left, right, top, bottom, hcenter (same vertical centre line), vcenter (same horizontal centre line), distribute_h or distribute_v (equal gaps between the objects' edges, the two end objects stay put; needs 3 or more). For hcenter and vcenter, `to` gives the reference point as [x, y] or an item, and then one object is enough; the reference object stays put. Board objects use their real extent: a part its footprint box without the designator and comment; schematic parts and text use their anchor point.", edits: true,
     example: json!({"mode": "left"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(flatten)] t: Targets, mode: Mode }
+        struct A { #[serde(flatten)] t: Targets, mode: Mode, to: Option<AlignTo> }
         let a: A = params("edit.align", v)?;
+        if a.to.is_some() && !matches!(a.mode, Mode::HCentre | Mode::VCentre) {
+            return Err(Error::Refused("align `to` works only with hcenter and vcenter".into()));
+        }
         let items = targets(s, a.t)?;
-        super::drag::refuse_locked(s, &items)?;
-        let boxes: Vec<(Sel, Rect)> = items.iter().filter_map(|&sel| extent(s, sel).map(|r| (sel, r))).collect();
-        if boxes.len() < 2 {
+        let (ref_sel, to) = match a.to {
+            None => (None, None),
+            Some(AlignTo::Point(p)) => (None, Some(p.pt())),
+            Some(AlignTo::Item(sel)) => {
+                let c = extent(s, sel).map(|r| r.centre()).ok_or_else(|| Error::Refused("the object named by `to` is not in the design; give an item or [x, y]".into()))?;
+                (Some(sel), Some(c))
+            }
+        };
+        let moving: Vec<Sel> = items.iter().copied().filter(|&sel| ref_sel.is_none_or(|r| !same_object(sel, r))).collect();
+        super::drag::refuse_locked(s, &moving)?;
+        let boxes: Vec<(Sel, Rect)> = moving.iter().filter_map(|&sel| extent(s, sel).map(|r| (sel, r))).collect();
+        if to.is_some() && boxes.is_empty() {
+            return Err(Error::Refused("only the reference object is selected; select what should line up with it".into()));
+        }
+        if to.is_none() && boxes.len() < 2 {
             return Err(Error::Refused("align needs two or more objects; select more first".into()));
         }
         let all = boxes.iter().fold(Rect::EMPTY, |acc, (_, r)| acc.union(*r));
@@ -375,14 +411,15 @@ cmd!(EDIT_ALIGN, "edit.align", "Align", "Line up `items` (or the selection). `mo
                 }
             }
             m => {
+                let centre = to.unwrap_or_else(|| all.centre());
                 for (sel, r) in &boxes {
                     let d = match m {
                         Mode::Left => pt(all.min.x - r.min.x, 0),
                         Mode::Right => pt(all.max.x - r.max.x, 0),
                         Mode::Bottom => pt(0, all.min.y - r.min.y),
                         Mode::Top => pt(0, all.max.y - r.max.y),
-                        Mode::HCentre => pt(all.centre().x - r.centre().x, 0),
-                        _ => pt(0, all.centre().y - r.centre().y),
+                        Mode::HCentre => pt(centre.x - r.centre().x, 0),
+                        _ => pt(0, centre.y - r.centre().y),
                     };
                     moves.push((*sel, d));
                 }
@@ -642,6 +679,52 @@ mod tests {
         assert_eq!(xs[1] - xs[0], xs[2] - xs[1]);
         assert!(s.run("edit.align", json!({"items": [ids[0]], "mode": "left"})).is_err());
         assert!(s.run("edit.align", json!({"items": ids, "mode": "sideways"})).is_err());
+    }
+
+    #[test]
+    fn align_centers_take_a_reference_point_or_item() {
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        let mm = coppercraft_model::geom::mm;
+        let via = |s: &mut Session, x: i64, y: i64| -> Sel {
+            let id = s.run("pcb.place.via", json!({"board": 0, "at": [x, y], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap()["id"].as_u64().unwrap();
+            Sel::Board { board: 0, id }
+        };
+        let pos = |s: &Session, sel: Sel| -> (i64, i64) {
+            let Sel::Board { id, .. } = sel else { unreachable!() };
+            match &s.project.boards[0].items.iter().find(|i| i.id == Id(id)).unwrap().kind {
+                pcb::Kind::Via(v) => (v.at.x, v.at.y),
+                _ => panic!(),
+            }
+        };
+        // `to` as a point, with one object selected and length strings.
+        let a = via(&mut s, mm(1.0), mm(2.0));
+        s.run("edit.align", json!({"items": [a], "mode": "hcenter", "to": ["10mm", 0]})).unwrap();
+        assert_eq!(pos(&s, a), (mm(10.0), mm(2.0)));
+        // `to` as an item outside the selection: that object is the reference and stays put.
+        let b = via(&mut s, mm(20.0), mm(5.0));
+        let c = via(&mut s, mm(30.0), mm(6.0));
+        s.run("edit.align", json!({"items": [b], "mode": "vcenter", "to": c})).unwrap();
+        assert_eq!((pos(&s, b), pos(&s, c)), ((mm(20.0), mm(6.0)), (mm(30.0), mm(6.0))));
+        // `to` as an item inside the selection: it does not move and the rest lines up on it.
+        let d = via(&mut s, mm(40.0), mm(7.0));
+        let r = s.run("edit.align", json!({"items": [c, d], "mode": "hcenter", "to": c})).unwrap();
+        assert_eq!(r["moved"], 1);
+        assert_eq!((pos(&s, c), pos(&s, d)), ((mm(30.0), mm(6.0)), (mm(30.0), mm(7.0))));
+        // A part's reference is the center of its footprint box, as Align measures it today.
+        let mut parts = board_with(&[("R1", 0, 0), ("R2", 20, 7)]);
+        let ids: Vec<Sel> = (0..2).map(|i| Sel::Board { board: 0, id: parts.project.boards[0].components[i].id.0 }).collect();
+        let r1 = super::extent(&parts, ids[0]).unwrap().centre();
+        parts.run("edit.align", json!({"items": ids, "mode": "vcenter", "to": ids[0]})).unwrap();
+        assert_eq!(super::extent(&parts, ids[0]).unwrap().centre(), r1);
+        assert_eq!(super::extent(&parts, ids[1]).unwrap().centre().y, r1.y);
+        // The reference alone has nothing to line up with it.
+        assert!(s.run("edit.align", json!({"items": [c], "mode": "hcenter", "to": c})).unwrap_err().to_string().contains("only the reference"));
+        // The other modes refuse `to` with a plain message.
+        for mode in ["left", "right", "top", "bottom", "distribute_h", "distribute_v"] {
+            let e = s.run("edit.align", json!({"items": [c, d], "mode": mode, "to": c})).unwrap_err().to_string();
+            assert!(e.contains("hcenter") && e.contains("vcenter"), "{mode}: {e}");
+        }
     }
 
     #[test]

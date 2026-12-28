@@ -200,6 +200,17 @@ pub fn install() {
     kit::install(&KIT);
 }
 
+/// A square tool button with a painted icon.
+pub fn button(ui: &mut egui::Ui, name: &str, size: f32) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::click());
+    let v = ui.style().interact(&resp);
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 3.0, v.bg_fill);
+    }
+    paint(ui.painter(), r.shrink(size * 0.18), name, v.fg_stroke.color);
+    resp
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

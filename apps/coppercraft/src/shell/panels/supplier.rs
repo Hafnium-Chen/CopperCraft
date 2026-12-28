@@ -399,7 +399,7 @@ fn offer_details(ui: &mut Ui, o: &Offer, at: usize, about: &mut About, target: O
     rows::section(ui, |ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.add(egui::Label::new(egui::RichText::new(&o.mpn).font(bold(ui, 14.0)).color(t.text)).wrap());
+            ui.add(egui::Label::new(egui::RichText::new(&o.mpn).font(bold(ui, panel_rows::TEXT)).color(t.text)).wrap());
             rows::note(ui, &o.description);
         });
         rows::say(ui, "Package", "", &o.package, t.text);
@@ -440,8 +440,8 @@ fn offer_details(ui: &mut Ui, o: &Offer, at: usize, about: &mut About, target: O
             }
         });
         match &about.out {
-            Some(Ok(done)) => drop(ui.add(egui::Label::new(egui::RichText::new(done).size(13.0).color(t.form_success)).wrap())),
-            Some(Err(e)) => drop(ui.add(egui::Label::new(egui::RichText::new(e).size(13.0).color(t.error)).wrap())),
+            Some(Ok(done)) => drop(ui.add(egui::Label::new(egui::RichText::new(done).size(panel_rows::TEXT).color(t.form_success)).wrap())),
+            Some(Err(e)) => drop(ui.add(egui::Label::new(egui::RichText::new(e).size(panel_rows::TEXT).color(t.error)).wrap())),
             None if makes => rows::note(ui, "It arrives as Not verified. Check it against the datasheet before you order boards."),
             None => {}
         }

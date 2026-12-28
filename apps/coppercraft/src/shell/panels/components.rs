@@ -6,7 +6,7 @@ use super::library::{PartDrag, default_value, fit, footprint_extent, passive, sy
 use super::project::trust_badge;
 use crate::shell::dialog::Kept;
 use crate::shell::eco::view::bold;
-use crate::shell::panel_rows::{self, Glyph, Row, line_text};
+use crate::shell::panel_rows::{self, Glyph, NOTE, Row, TEXT, line_text};
 use crate::shell::part_rows::{self, Drawing, PartRow};
 use crate::shell::{Shell, panel_parts, prop_rows as rows, tools::Tool};
 use crate::view;
@@ -171,8 +171,8 @@ fn folder(ui: &mut Ui, name: &str, count: usize, open: bool) -> Response {
     }
     rows::chevron(ui, pos2(r.left() + 17.0, r.center().y), open, t.text_dim);
     let from = |x: f32| Rect::from_min_max(pos2(x, r.top()), pos2(r.right() - 10.0, r.bottom()));
-    let end = r.left() + 32.0 + line_text(ui, from(r.left() + 32.0), Align::Min, name, bold(ui, 13.0), t.text);
-    line_text(ui, from(end + 8.0), Align::Min, &count.to_string(), FontId::proportional(13.0), t.text_dim);
+    let end = r.left() + 32.0 + line_text(ui, from(r.left() + 32.0), Align::Min, name, bold(ui, TEXT), t.text);
+    line_text(ui, from(end + 8.0), Align::Min, &count.to_string(), FontId::proportional(NOTE), t.text_dim);
     resp
 }
 
@@ -186,7 +186,7 @@ fn picture(ui: &mut Ui, wide: f32, fill: Color32, caption: &str, tip: &str, draw
     ui.painter().rect(at, 6.0, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
     draw(&ui.painter_at(at.shrink(1.0)), at.shrink(8.0));
     let galley = {
-        let mut job = egui::text::LayoutJob::simple_singleline(caption.into(), FontId::proportional(13.0), t.text_dim);
+        let mut job = egui::text::LayoutJob::simple_singleline(caption.into(), FontId::proportional(NOTE), t.text_dim);
         job.wrap = egui::text::TextWrapping::truncate_at_width(wide);
         ui.painter().layout_job(job)
     };
@@ -458,7 +458,7 @@ impl Shell {
         rows::section(ui, |ui| {
             if part_rows::beside(ui, |ui| rows::primary(ui, "Place", "Then click on the sheet to drop it. Space turns it, Esc stops."), |ui, wide| {
                 let (r, _) = ui.allocate_exact_size(vec2(wide, 32.0), Sense::hover());
-                rows::write_font(ui, r, r.left(), id, bold(ui, 14.0), Tokens::get().text, wide);
+                rows::write_font(ui, r, r.left(), id, bold(ui, TEXT), Tokens::get().text, wide);
             }) {
                 *act = Some(Do::Place(id.clone()));
             }

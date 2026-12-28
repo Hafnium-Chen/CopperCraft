@@ -19,6 +19,7 @@ pub(in crate::shell) use preview3d::{footprint_source, one_part_board};
 
 use crate::shell::dialog::{Kept, Part, Popup, Size, button, main_button};
 use super::super::boxsel::BoxSel;
+use super::super::tool_bar::{self, Cell, Face};
 use super::super::{DocKind, Shell, grid};
 use super::library::{footprint_extent, symbol_extent};
 use super::with_unit;

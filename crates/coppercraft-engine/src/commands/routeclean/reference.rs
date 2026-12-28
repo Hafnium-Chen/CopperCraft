@@ -2,10 +2,11 @@
 //! tests hold the fast code to its answers. Nothing else uses it. It takes a pad for its upright
 //! box, so it is right only where the pads are rectangles square to the board.
 
+use super::auto::{Cut, Cuts, cut_left, hits_arc, on_arc};
 use coppercraft_drc::ItemRef;
 use coppercraft_drc::world::{Shape, World};
-use coppercraft_model::geom::{Coord, Point, Rect, distance_to_segment};
-use coppercraft_model::{Id, copper, pcb};
+use coppercraft_model::geom::{Arc, Coord, Point, Rect, distance_to_segment};
+use coppercraft_model::{Id, pcb};
 use std::collections::{BTreeMap, BTreeSet};
 
 thread_local!(
@@ -108,6 +109,11 @@ impl Run {
         self.line.windows(2).map(|w| distance_to_segment(p, w[0], w[1])).fold(f64::MAX, f64::min)
     }
 
+    /// No longer than it is wide: what ends at one end of it also touches the other.
+    fn is_short(&self) -> bool {
+        self.line.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>() <= self.width as f64
+    }
+
     /// `p`, the end of a track `width` wide, lands on this one away from its own ends.
     fn joined_at(&self, p: Point, width: Coord) -> bool {
         let reach = (self.width + width) as f64 / 2.0;
@@ -186,7 +192,8 @@ fn part_way(b: &pcb::Board, world: &World, net: pcb::NetId, g: &mut Graph) -> Ve
         for (other, r) in runs.iter().enumerate().filter(|(o, r)| *o != e && r.layer == run.layer && r.bbox.intersects(&run.bbox)) {
             for (p, n) in [(r.line[0], g.edges[other].1[0]), (r.line[r.line.len() - 1], g.edges[other].1[1])] {
                 let least = || runs.iter().zip(&g.edges).filter(|(_, e)| e.1.contains(&n)).map(|(r, _)| r.width).min().unwrap_or(0);
-                if run.joined_at(p, r.width) && (OLD_LINKS.get() || matches!(g.nodes[n], Node::Free(..)) && run.distance(p) <= (run.width + least()) as f64 / 2.0) {
+                let short = || g.edges[e].1.iter().any(|&m| runs.iter().zip(&g.edges).any(|(r, e)| (e.1 == [m, n] || e.1 == [n, m]) && r.is_short()) && [m, n].iter().all(|k| matches!(g.nodes[*k], Node::Free(..)) && g.edges.iter().flat_map(|e| e.1).filter(|x| x == k).count() == 2));
+                if run.joined_at(p, r.width) && !short() && (OLD_LINKS.get() || matches!(g.nodes[n], Node::Free(..)) && run.distance(p) <= (run.width + least()) as f64 / 2.0) {
                     mids[e].push(n);
                 }
             }
@@ -276,8 +283,10 @@ impl Touching {
     }
 
     /// Whether all that track `e` touches still reaches `to`, a node it leads to, without it.
-    fn holds(&self, joins: &[Vec<usize>], gone: &[bool], e: usize, to: Option<usize>) -> bool {
+    fn holds(&self, joins: &[Vec<usize>], gone: &[bool], e: usize, to: Option<usize>, jog: &dyn Fn(usize) -> bool) -> bool {
         let edges = self.nodes;
+        // A jog where `e` leads that touches only what leads there too is held by the pad or via there.
+        let held = |x: usize| x < edges + joins.len() && jog(x - edges) && joins[e].contains(&joins[x - edges][0]) && self.of[x - edges].iter().all(|&y| y < edges + joins.len() && joins[y - edges].contains(&joins[x - edges][0]));
         let left = |x: usize| x < edges || x >= edges + joins.len() || x - edges != e && !gone[x - edges];
         let mut parent: Vec<usize> = (0..self.count).collect();
         let mut join = |a: usize, b: usize| {
@@ -288,7 +297,7 @@ impl Touching {
         for (k, j) in joins.iter().enumerate().filter(|(k, _)| left(edges + k)) {
             j.iter().chain(self.of[k].iter().filter(|&&x| left(x))).for_each(|&x| join(edges + k, x));
         }
-        self.of[e].iter().filter(|&&x| left(x)).all(|&x| to.is_some_and(|to| find(&mut parent, x) == find(&mut parent, to)))
+        self.of[e].iter().filter(|&&x| left(x) && !held(x)).all(|&x| to.is_some_and(|to| find(&mut parent, x) == find(&mut parent, to)))
     }
 }
 
@@ -315,7 +324,7 @@ pub(super) fn loops(b: &pcb::Board, world: &World, net: pcb::NetId) -> Vec<u64> 
     let touching = std::cell::LazyCell::new(|| Touching::new(b, world, net, &g));
     let on = on_routes(b, world, net);
     let on = |e: usize| OLD_LINKS.get() || on.contains(&g.edges[e].0);
-    let gone = loops_in(&g, &joins, &on, &on, &|| &touching);
+    let gone = loops_in(&g, &joins, &on, &on, &|_| false, &|| &touching);
     g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| e.0).collect()
 }
 
@@ -326,27 +335,31 @@ fn on_routes(b: &pcb::Board, world: &World, net: pcb::NetId) -> BTreeSet<u64> {
     let mut g = super::graph(b, net, &pads);
     let mids = super::part_way(world, net, &mut g);
     let joins = super::joins_of(&g, &mids);
-    let around = |count: usize, links: Vec<[usize; 2]>| {
-        let mut on = vec![true; count];
-        for cut in links.iter().flatten().copied().filter(|v| *v != count - 1).collect::<BTreeSet<_>>() {
-            let mut parent: Vec<usize> = (0..count).collect();
-            for [a, b] in links.iter().filter(|l| !l.contains(&cut)) {
-                let (a, b) = (find(&mut parent, *a), find(&mut parent, *b));
-                parent[a] = b;
-            }
-            let hub = find(&mut parent, count - 1);
-            (0..count).filter(|v| *v != cut).for_each(|v| on[v] &= find(&mut parent, v) == hub);
-        }
-        on
-    };
     let on = super::routes::on_routes(&g, &joins, net, &around);
     g.edges.iter().zip(on).filter(|(_, on)| *on).map(|(e, _)| e.0).collect()
 }
 
+/// `routes::quick`, the long way.
+fn around(count: usize, links: Vec<[usize; 2]>) -> Vec<bool> {
+    let mut on = vec![true; count];
+    for cut in links.iter().flatten().copied().filter(|v| *v != count - 1).collect::<BTreeSet<_>>() {
+        let mut parent: Vec<usize> = (0..count).collect();
+        for [a, b] in links.iter().filter(|l| !l.contains(&cut)) {
+            let (a, b) = (find(&mut parent, *a), find(&mut parent, *b));
+            parent[a] = b;
+        }
+        let hub = find(&mut parent, count - 1);
+        (0..count).filter(|v| *v != cut).for_each(|v| on[v] &= find(&mut parent, v) == hub);
+    }
+    on
+}
+
 /// Which edges of `g` go so that it has no loop, of those that `may`; the stubs that leaves hanging
 /// go too, of those that may be a `stub`.
-fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: &dyn Fn(usize) -> bool, touching: &dyn Fn() -> &'t Touching) -> Vec<bool> {
-    let degree = |gone: &[bool], n: usize| joins.iter().zip(gone).filter(|(j, x)| !**x && j.contains(&n)).count();
+fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: &dyn Fn(usize) -> bool, old: &dyn Fn(usize) -> bool, touching: &dyn Fn() -> &'t Touching) -> Vec<bool> {
+    // Pieces with both ends in one pad or via, which lead nowhere.
+    let jog = |e: usize| joins[e].len() == 1 && old(e);
+    let degree = |gone: &[bool], n: usize| (0..joins.len()).filter(|&e| !gone[e] && !jog(e) && joins[e].contains(&n)).count();
     let passing = |n: usize| matches!(g.nodes[n], Node::Free(..)) || g.loose.contains(&n);
     // The nodes of track `e` that lead somewhere: pads, vias, and meeting points with other tracks.
     let leads = |gone: &[bool], e: usize| -> Vec<usize> { joins[e].iter().copied().filter(|&n| !passing(n) || degree(gone, n) > 1).collect() };
@@ -366,7 +379,7 @@ fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, st
                 parent[ru] = rv;
             }
         }
-        if need.iter().all(|&n| find(&mut parent, n) == find(&mut parent, need[0])) && touching().holds(joins, &gone, e, need.first().copied()) {
+        if need.iter().all(|&n| find(&mut parent, n) == find(&mut parent, need[0])) && touching().holds(joins, &gone, e, need.first().copied(), &jog) {
             gone[e] = true;
         }
     }
@@ -384,11 +397,11 @@ fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, st
             if !passing(n) || degree(&gone, n) != 1 || had < 2 {
                 continue;
             }
-            if let Some(e) = (0..g.edges.len()).find(|&e| !gone[e] && joins[e].contains(&n))
+            if let Some(e) = (0..g.edges.len()).find(|&e| !gone[e] && !jog(e) && joins[e].contains(&n))
                 && stub(e)
                 && let need = leads(&gone, e)
                 && need.len() < 2
-                && touching().holds(joins, &gone, e, need.first().copied())
+                && touching().holds(joins, &gone, e, need.first().copied(), &jog)
             {
                 gone[e] = true;
                 changed = true;
@@ -398,14 +411,22 @@ fn loops_in<'t>(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, st
             break;
         }
     }
+    // The jogs that led only to what went.
+    let ends = |e: usize| [g.runs[e].line[0], g.runs[e].line[g.runs[e].line.len() - 1]];
+    let meet = |a: usize, p: Point, b: usize| g.runs[a].layer == g.runs[b].layer && ends(b).into_iter().any(|q| near(p, q));
+    while let Some(j) = (0..joins.len()).find(|&j| {
+        let n = joins[j][0];
+        let there = |went: bool, p: Point| (0..joins.len()).any(|o| o != j && old(o) && gone[o] == went && joins[o].contains(&n) && meet(j, p, o));
+        let bare = passing(n) && degree(&gone, n) == 0 && (0..joins.len()).any(|o| gone[o] && joins[o].contains(&n));
+        !gone[j] && jog(j) && (bare || ends(j).into_iter().any(|p| there(true, p) && !there(false, p))) && touching().holds(joins, &gone, j, Some(n), &jog)
+    }) {
+        gone[j] = true;
+    }
     gone
 }
 
 /// A split point this close to the line of the track it is on counts as on it.
 const ON_LINE: f64 = 1_000.0;
-
-/// What a track became: the pieces of it that are left, in order. None is all of it.
-pub(super) type Cuts = BTreeMap<Id, Vec<[Point; 2]>>;
 
 /// The older items that go, and the tracks of which only pieces are left.
 pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<(BTreeSet<Id>, Cuts)> {
@@ -427,11 +448,11 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<(BTreeSet<Id>, Cuts)> {
         return None;
     }
     let touching = Touching::new(&work, &world, net, &g);
-    g.loose = loose_vias(&work, net, &g, &fresh);
+    g.loose = loose_vias(b, net, &g, &fresh);
     let may = replaceable(&g, &joins, &is_new);
     let on = on_routes(&work, &world, net);
     let on = |e: usize| on.contains(&g.edges[e].0);
-    let gone = loops_in(&g, &joins, &|e| may[e] && on(e), &|e| !is_new[e] && on(e), &|| &touching);
+    let gone = loops_in(&g, &joins, &|e| may[e].0 || may[e].1 && on(e), &|e| may[e].0 || may[e].2 && on(e), &|e| !is_new[e], &|| &touching);
     if !gone.contains(&true) {
         return None;
     }
@@ -440,26 +461,15 @@ pub(super) fn plan(b: &pcb::Board, new: &[Id]) -> Option<(BTreeSet<Id>, Cuts)> {
     let bare: BTreeSet<u64> = g.loose.iter().filter(|&&n| !left(n) && joins.iter().any(|j| j.contains(&n))).filter_map(|&n| if let Node::Via(v) = g.nodes[n] { Some(v) } else { None }).collect();
     let mut out: BTreeSet<Id> = g.vias.iter().filter(|v| bare.contains(&v.node)).map(|v| Id(v.id)).collect();
     out.extend(g.edges.iter().zip(&gone).filter(|(e, x)| **x && !pieces.contains_key(&e.0)).map(|(e, _)| Id(e.0)));
-    let mut cuts = Cuts::new();
-    let mut whole = BTreeSet::new();
-    for (e, x) in g.edges.iter().zip(&gone) {
-        let (Some(id), Some(at)) = (pieces.get(&e.0), e.2) else { continue };
-        let left = cuts.entry(*id).or_default();
-        match left.last_mut() {
-            _ if *x => { whole.insert(*id); }
-            Some(last) if last[1] == at[0] => last[1] = at[1],
-            _ => left.push(at),
-        }
-    }
-    out.extend(cuts.iter().filter(|c| c.1.is_empty()).map(|c| *c.0));
-    cuts.retain(|id, left| whole.contains(id) && !left.is_empty());
+    let (cuts, empty) = cut_left(&g.edges, &gone, &pieces);
+    out.extend(empty);
     Some((out, cuts))
 }
 
 /// Split the older tracks of `net` where another track, a via or a pad of it joins them part-way,
 /// so that a route that leaves one there replaces only the rest of it. Returns the track each
 /// piece came from by the piece's own id.
-fn split(b: &mut pcb::Board, net: pcb::NetId, fresh: &BTreeSet<Id>) -> BTreeMap<u64, Id> {
+fn split(b: &mut pcb::Board, net: pcb::NetId, fresh: &BTreeSet<Id>) -> BTreeMap<u64, (Id, Cut)> {
     let mut stops: Vec<(Option<pcb::Layer>, Point)> = super::super::selmore::pieces(b, 0).into_iter().filter_map(|(p, _)| Some((p.layer.filter(|l| *l != pcb::Layer::MultiLayer), p.pad?.centre()))).collect();
     let mut lines = vec![];
     for i in b.items.iter().filter(|i| i.net == Some(net)) {
@@ -477,34 +487,65 @@ fn split(b: &mut pcb::Board, net: pcb::NetId, fresh: &BTreeSet<Id>) -> BTreeMap<
     let mut id = u64::MAX;
     let mut out = Vec::with_capacity(b.items.len());
     for i in std::mem::take(&mut b.items) {
-        let pcb::Kind::Track { layer, a, b, .. } = i.kind else {
-            out.push(i);
-            continue;
-        };
         if i.net != Some(net) || fresh.contains(&i.id) {
             out.push(i);
             continue;
         }
-        let crossed = lines.iter().filter(|l| l.0 == layer).filter_map(|l| crossing(a, b, l.1, l.2));
-        let on = |p: &Point| !near(*p, a) && !near(*p, b) && distance_to_segment(*p, a, b) <= ON_LINE;
-        let mut at: Vec<Point> = stops.iter().filter(|(l, _)| l.is_none_or(|l| l == layer)).map(|s| s.1).chain(crossed).filter(on).collect();
-        at.sort_by(|p, q| a.distance(*p).total_cmp(&a.distance(*q)));
-        at.dedup_by(|p, q| near(*p, *q));
-        if at.is_empty() {
-            out.push(i);
+        if let pcb::Kind::Track { layer, a, b, .. } = i.kind {
+            let crossed = lines.iter().filter(|l| l.0 == layer).filter_map(|l| crossing(a, b, l.1, l.2));
+            let on = |p: &Point| !near(*p, a) && !near(*p, b) && distance_to_segment(*p, a, b) <= ON_LINE;
+            let mut at: Vec<Point> = stops.iter().filter(|(l, _)| l.is_none_or(|l| l == layer)).map(|s| s.1).chain(crossed).filter(on).collect();
+            at.sort_by(|p, q| a.distance(*p).total_cmp(&a.distance(*q)));
+            at.dedup_by(|p, q| near(*p, *q));
+            if at.is_empty() {
+                out.push(i);
+                continue;
+            }
+            let ends: Vec<Point> = std::iter::once(a).chain(at).chain([b]).collect();
+            for w in ends.windows(2) {
+                let mut piece = pcb::Item::clone(&i);
+                piece.id = Id(id);
+                from.insert(id, (i.id, Cut::Line([w[0], w[1]])));
+                id -= 1;
+                if let pcb::Kind::Track { a, b, .. } = &mut piece.kind {
+                    (*a, *b) = (w[0], w[1]);
+                }
+                out.push(piece.into());
+            }
             continue;
         }
-        let ends: Vec<Point> = std::iter::once(a).chain(at).chain([b]).collect();
-        for w in ends.windows(2) {
-            let mut piece = pcb::Item::clone(&i);
-            piece.id = Id(id);
-            from.insert(id, i.id);
-            id -= 1;
-            if let pcb::Kind::Track { a, b, .. } = &mut piece.kind {
-                (*a, *b) = (w[0], w[1]);
+        if let pcb::Kind::Arc { layer, arc, .. } = i.kind {
+            let mut points: Vec<Point> = stops.iter().filter(|(l, _)| l.is_none_or(|l| l == layer)).map(|s| s.1).collect();
+            points.extend(lines.iter().filter(|l| l.0 == layer).flat_map(|l| hits_arc(l.1, l.2, arc)));
+            let mut at: Vec<(f64, Point)> = points.into_iter().filter_map(|p| {
+                if near(p, arc.start_point()) || near(p, arc.end_point()) {
+                    return None;
+                }
+                on_arc(arc, p).map(|u| (u, Point::polar(arc.centre, arc.radius, arc.start + arc.sweep * u)))
+            }).collect();
+            at.sort_by(|a, b| a.0.total_cmp(&b.0));
+            at.dedup_by(|a, b| near(a.1, b.1));
+            if at.is_empty() {
+                out.push(i);
+                continue;
             }
-            out.push(piece.into());
+            let mut start_angle = arc.start;
+            for u in at.iter().map(|x| x.0).chain(std::iter::once(1.0)) {
+                let next_angle = if u == 1.0 { arc.end_angle() } else { arc.start + arc.sweep * u };
+                let part = Arc { centre: arc.centre, radius: arc.radius, start: start_angle, sweep: next_angle - start_angle };
+                let mut piece = pcb::Item::clone(&i);
+                piece.id = Id(id);
+                from.insert(id, (i.id, Cut::Arc(part)));
+                id -= 1;
+                if let pcb::Kind::Arc { arc, .. } = &mut piece.kind {
+                    *arc = part;
+                }
+                out.push(piece.into());
+                start_angle = part.end_angle();
+            }
+            continue;
         }
+        out.push(i);
     }
     b.items = out;
     from
@@ -526,20 +567,14 @@ fn closes(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> bool {
 
 /// The older vias that lead nowhere but to tracks: a pour or plane of the net may need the others.
 fn loose_vias(b: &pcb::Board, net: pcb::NetId, g: &Graph, fresh: &BTreeSet<Id>) -> BTreeSet<usize> {
-    let planes = b.stack.layers.iter().filter_map(|l| l.layer).any(|l| copper::plane(b, l).is_some());
-    let held = |at: Point| planes || b.items.iter().any(|i| match &i.kind {
-        _ if i.net != Some(net) => false,
-        pcb::Kind::Pour(p) => coppercraft_model::outline::contains(&p.outline, at),
-        pcb::Kind::Fill { .. } | pcb::Kind::Region { .. } => true,
-        _ => false,
-    });
+    let held = super::auto::holding(b, net);
     g.nodes.iter().enumerate().filter(|(_, n)| matches!(n, Node::Via(v) if g.vias.iter().filter(|h| h.node == *v).all(|h| !fresh.contains(&Id(h.id)) && !held(h.at)))).map(|n| n.0).collect()
 }
 
-/// The older edges the new route may replace: the only link between two parts of the older routing,
-/// and routing with no branch, pad or held via between places the new route passes too (there may
-/// be several such routes side by side).
-fn replaceable(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> Vec<bool> {
+/// Of the older edges on a way between places the new route passes, with no other pad or held via on
+/// it: whether it is the only link between two parts of the older routing, whether it is part of a
+/// run between such places with no branch, pad or held via, and that it is on such a way.
+fn replaceable(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> Vec<(bool, bool, bool)> {
     let old: Vec<usize> = (0..joins.len()).filter(|&e| !is_new[e]).collect();
     let on_new: BTreeSet<usize> = joins.iter().zip(is_new).filter(|(_, new)| **new).flat_map(|(j, _)| j.iter().copied()).collect();
     let passes = |n: usize| !on_new.contains(&n) && (matches!(g.nodes[n], Node::Free(..)) || g.loose.contains(&n));
@@ -554,11 +589,14 @@ fn replaceable(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> Vec<bool> {
     for &e in &old {
         ends.entry(find(&mut group, g.nodes.len() + e)).or_default().extend(joins[e].iter().filter(|n| !passes(**n)));
     }
-    let mut may = vec![false; joins.len()];
-    for &e in &old {
+    let hub = g.nodes.len() + joins.len();
+    let links = old.iter().flat_map(|&e| joins[e].iter().filter(|n| on_new.contains(n) || passes(**n)).map(move |&n| [g.nodes.len() + e, n])).chain(on_new.iter().map(|&n| [n, hub])).collect();
+    let between = around(hub + 1, links);
+    let mut may = vec![(false, false, false); joins.len()];
+    for &e in old.iter().filter(|&&e| between[g.nodes.len() + e]) {
         let at = &ends[&find(&mut group, g.nodes.len() + e)];
         let direct = at.len() > 1 && at.iter().all(|n| on_new.contains(n));
-        may[e] = direct || {
+        let only = {
             let mut parent: Vec<usize> = (0..g.nodes.len()).collect();
             for &o in old.iter().filter(|o| **o != e) {
                 for &n in &joins[o] {
@@ -568,6 +606,7 @@ fn replaceable(g: &Graph, joins: &[Vec<usize>], is_new: &[bool]) -> Vec<bool> {
             }
             joins[e].iter().any(|&n| find(&mut parent, n) != find(&mut parent, joins[e][0]))
         };
+        may[e] = (only, direct, true);
     }
     may
 }

@@ -1,9 +1,10 @@
 //! Making parts that are not in the library yet.
 
-use crate::{Command, Error, Result, Session, params};
+use crate::{no_params, Command, Error, Result, Session, params};
 use coppercraft_model::Param;
 use coppercraft_parts::make::{self, PinSpec, Recipe};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
@@ -49,6 +50,13 @@ struct CreatePart {
     pins_csv: Option<String>,
     #[serde(default)]
     footprint: Option<FootprintArg>,
+    /// Where the part goes, read by library.create_part itself.
+    #[serde(default, rename = "replace")]
+    _replace: Option<IgnoredAny>,
+    #[serde(default, rename = "library")]
+    _library: Option<IgnoredAny>,
+    #[serde(default, rename = "file")]
+    _file: Option<IgnoredAny>,
 }
 
 /// The names of `pins` or `pins_csv` are missing: a symbol of bare numbers cannot be wired safely.
@@ -400,7 +408,7 @@ cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad sy
                 let from = |id: &str, what: &str| s.library.get(id).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library to take the {what} from (library.search finds ids), and it is not a `file.kicad_sym:Name` or a .kicad_mod file")));
                 let mut part = match sym_file {
                     Some((f, n)) => {
-                        let (all, _) = coppercraft_kicad::import::parse_symbols(&std::fs::read_to_string(f).map_err(|e| Error::Refused(format!("{f}: {e}")))?, "x").map_err(Error::Refused)?;
+                        let (all, _) = coppercraft_kicad::import::parse_symbols(&std::fs::read_to_string(f).map_err(|e| Error::Refused(format!("{f}: {e}")))?, "x").map_err(|e| Error::Refused(format!("{f}: {e}")))?;
                         let imp = all.into_iter().find(|(i, _)| i.part.source.rsplit(':').next() == Some(n)).ok_or_else(|| Error::Refused(format!("no symbol `{n}` in {f}")))?.0;
                         warnings.extend(imp.warnings);
                         imp.part
@@ -447,8 +455,11 @@ cmd!(LIB_IMPORT_PINS, "library.import_pins", "Import Pin Table", "Parse a pin ta
 
 cmd!(LIB_FOOTPRINTS, "library.footprints", "Footprint Generators", "List the footprint generators library.create_part knows and the params each takes: the quick ones (`generator`) and the IPC-7351B ones from datasheet numbers (`ipc`, with the `dims` they read and an example).", edits: false, effect: Reads,
     example: json!({}),
-    run: |_, _| Ok(Value::Array(coppercraft_parts::generate::GENERATORS.iter().map(|(n, p)| json!({"generator": n, "params": p}))
-        .chain(coppercraft_parts::ipc::KINDS.iter().map(|(k, d, ex)| json!({"ipc": k, "dims": d, "example": serde_json::from_str::<Value>(ex).unwrap_or(Value::Null)}))).collect())));
+    run: |_, v| {
+        no_params("library.footprints", v)?;
+        Ok(Value::Array(coppercraft_parts::generate::GENERATORS.iter().map(|(n, p)| json!({"generator": n, "params": p}))
+        .chain(coppercraft_parts::ipc::KINDS.iter().map(|(k, d, ex)| json!({"ipc": k, "dims": d, "example": serde_json::from_str::<Value>(ex).unwrap_or(Value::Null)}))).collect()))
+    });
 
 /// Which kind of part id a verification change may touch: only parts kept in the project's library can change.
 fn project_part(s: &Session, id: &str) -> Result<coppercraft_parts::Part> {

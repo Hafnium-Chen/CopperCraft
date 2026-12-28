@@ -166,11 +166,11 @@ cmd!(NET_LENGTH_REPORT, "pcb.tools.net_length_report", "Net Length Report", "A t
         Ok(json!({"board": a.board, "routed_nets": rows.len(), "nets": rows}))
     });
 
-cmd!(EQUALIZE_NET_LENGTHS, "pcb.tools.equalize_net_lengths", "Equalize Net Lengths", "Bring routed nets (`nets`, or those of the selection) up to the length of the longest of them by adding accordion meanders to their straight tracks, as Interactive Length Tuning does one net at a time. A net with no room for meanders is reported in `short` with how much it still lacks: tune it by hand with Interactive Length Tuning (pcb.route.tune_length), after making room.", edits: true,
+cmd!(EQUALIZE_NET_LENGTHS, "pcb.tools.equalize_net_lengths", "Equalize Net Lengths", "Bring routed nets (`nets`, or those of the selection) up to the length of the longest of them by adding accordion meanders to their straight tracks, as Interactive Length Tuning does one net at a time. `amplitude`, `spacing` and `corners` (\"rounded\" by default, \"45\" or \"square\") are as there. A net with no room for meanders is reported in `short` with how much it still lacks: tune it by hand with Interactive Length Tuning (pcb.route.tune_length), after making room.", edits: true,
     example: json!({"board": 0, "nets": ["D0", "D1", "D2"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, nets: Option<Vec<String>>, amplitude: Option<Len>, spacing: Option<Len> }
+        struct A { #[serde(default)] board: usize, nets: Option<Vec<String>>, amplitude: Option<Len>, spacing: Option<Len>, corners: Option<String> }
         let a: A = params("pcb.tools.equalize_net_lengths", v)?;
         let names = a.nets.clone().unwrap_or_else(|| selected_nets(s, a.board));
         if names.len() < 2 {
@@ -199,6 +199,9 @@ cmd!(EQUALIZE_NET_LENGTHS, "pcb.tools.equalize_net_lengths", "Equalize Net Lengt
             }
             if let Some(x) = a.spacing {
                 p["spacing"] = json!(x.0);
+            }
+            if let Some(x) = &a.corners {
+                p["corners"] = json!(x);
             }
             match s.run("pcb.route.tune_length", p) {
                 Ok(r) => {

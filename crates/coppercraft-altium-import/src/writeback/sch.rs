@@ -1005,7 +1005,9 @@ fn left_out(file: &str, c: &Component, what: &[&str]) -> Option<String> {
 pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, doc: &mut SchDoc, whole: &mut Added, report: &mut Report) -> Option<Vec<u8>> {
     let file = sheet.file.as_str();
     let mut scratch = imported.clone();
-    let reference = crate::sch::sheet(&mut scratch, doc, file, &mut vec![]);
+    let mut reference = crate::sch::sheet(&mut scratch, doc, file, &mut vec![]);
+    // As the import did: a path to another folder is not in the project, and is no edit.
+    coppercraft_model::altium_link::plain_symbols(&mut reference, &BTreeMap::new());
     report.warnings.extend(sheet_warnings(file, sheet));
     let key = |it: &Item| match &it.origin {
         Some(Origin { file: f, stream, index }) if f == file => Some((stream.clone(), *index as usize)),

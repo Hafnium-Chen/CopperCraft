@@ -8,14 +8,14 @@
 //!
 //! Work the design must not change under goes through [`Shell::run_job`]: one at a time, the
 //! window keeps drawing but takes no input, and after 0.3 s the progress popup
-//! (docs/mockups/popups/SmallProgress) shows the task, its step, a bar and the time so far.
+//! shows the task, its step, a bar and the time so far.
 //! Work that only fills a panel (a supplier search) holds its own [`Job`] and shows its own
 //! spinner there.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use super::{Shell, dialog};
@@ -23,6 +23,11 @@ use coppercraft_model::progress;
 
 /// Work quicker than this never shows the popup, so it does not flash.
 const DELAY: Duration = Duration::from_millis(300);
+
+/// The threads that watched work shares itself out over. The window draws on rayon's shared ones while
+/// it holds egui's lock, which a report has to wait for: on the same threads each would wait for the
+/// other for ever.
+static THREADS: LazyLock<Option<rayon::ThreadPool>> = LazyLock::new(|| rayon::ThreadPoolBuilder::new().thread_name(|n| format!("coppercraft-work {n}")).build().ok());
 
 /// What a job says it is doing. `total` 0 means the amount of work is not known.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
@@ -82,12 +87,17 @@ impl<T> Worker<T> {
     }
 
     /// Run `work` with what the engine says of its progress shown as this job's.
-    pub fn watch<R>(&self, work: impl FnOnce() -> R) -> R {
+    pub fn watch<R: Send>(&self, work: impl FnOnce() -> R + Send) -> R {
         let shared = self.shared.clone();
-        progress::watch(Arc::new(move |step, done, total| {
+        let to = Arc::new(move |step: &str, done, total| {
             shared.update(|p| *p = Progress { step: step.to_string(), done, total });
             !shared.cancel.load(Ordering::Relaxed)
-        }), work)
+        });
+        let work = move || progress::watch(to, work);
+        match &*THREADS {
+            Some(threads) => threads.install(work),
+            None => work(),
+        }
     }
 
     fn send(&self, update: Update<T>) -> bool {
@@ -305,6 +315,14 @@ impl Shell {
         self.jobs.running.is_some()
     }
 
+    /// Turn `title` down, with a line in Messages, while another task is still running. A save asks
+    /// before it reads the disk: a running save's own files look like another program's changes.
+    pub(super) fn job_refuses(&mut self, title: &str) -> bool {
+        let Some(busy) = &self.jobs.running else { return false };
+        self.messages.push(format!("{title} did not start: {} is still running, wait for it to finish", busy.view.title()));
+        true
+    }
+
     /// Start `work` off the window's thread; `then` gets its result on the window's thread, or
     /// the error if it failed or panicked. `can_cancel` offers Cancel, which throws the result
     /// away without calling `then`, so only work that changes nothing until `then` may allow it.
@@ -312,8 +330,7 @@ impl Shell {
     pub(super) fn start_job<T: Send + 'static>(
         &mut self, title: &str, can_cancel: bool, work: impl FnOnce(&Worker<T>) -> T + Send + 'static, then: impl FnOnce(&mut Shell, Result<T, String>) + 'static,
     ) -> bool {
-        if let Some(busy) = &self.jobs.running {
-            self.messages.push(format!("{title} did not start: {} is still running, wait for it to finish", busy.view.title()));
+        if self.job_refuses(title) {
             return false;
         }
         let mut job = Job::start(title, &self.jobs.ctx, work);
@@ -384,18 +401,29 @@ impl Shell {
             return;
         }
         let Some(running) = &self.jobs.running else { return };
+        if self.export.is_some() {
+            return;
+        }
         if running.view.popup(ctx, running.can_cancel) {
             self.job_cancel();
         }
     }
 
+    /// Drop the running task without saying anything in Messages.
+    pub(super) fn job_drop(&mut self) {
+        if self.jobs.running.take().is_some() {
+            (self.drag_view, self.poly.held) = (None, None);
+        }
+    }
+
     /// Drop the running task. Nothing has changed yet: that is what `then` would have done.
     pub(super) fn job_cancel(&mut self) {
+        let title = self.jobs.running.as_ref().map(|r| r.view.title().to_string());
         self.home.resuming = false;
         self.reloaded(std::path::Path::new(""), false);
-        if let Some(running) = self.jobs.running.take() {
-            (self.drag_view, self.poly.held) = (None, None);
-            self.messages.push(format!("{}: cancelled, nothing was changed", running.view.title()));
+        self.job_drop();
+        if let Some(title) = title {
+            self.messages.push(format!("{title}: cancelled, nothing was changed"));
         }
     }
 
@@ -442,6 +470,36 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| draw(ui.ctx()));
         out.textures_delta.clear();
         texts(&out.shapes)
+    }
+
+    /// The window draws on rayon's shared threads while it holds egui's lock, and saying how far the
+    /// work has come waits for that lock: work on those same threads would wait for the window,
+    /// and the window for it, for ever.
+    #[test]
+    fn work_that_reports_from_every_thread_leaves_the_window_its_own() {
+        let ctx = egui::Context::default();
+        let (reporting, reports) = channel();
+        let job = Job::start("Repour", &ctx, move |worker: &Worker<()>| {
+            worker.watch(|| {
+                let to = progress::sink().expect("watched");
+                rayon::broadcast(|_| {
+                    let _ = reporting.send(());
+                    to("Pouring", 0, 0);
+                });
+            });
+        });
+        // Less than the 10 s after which a debug egui gives up on its lock, and frees the threads.
+        let wait = Duration::from_secs(5);
+        let drawn = ctx.memory_mut(|_| {
+            for _ in 0..rayon::current_num_threads() {
+                reports.recv_timeout(wait).expect("a thread of the work reports");
+            }
+            let (tx, rx) = channel();
+            rayon::spawn(move || _ = tx.send(()));
+            rx.recv_timeout(wait).is_ok()
+        });
+        assert!(drawn, "the window could not draw while the work reported");
+        drop(job);
     }
 
     #[test]

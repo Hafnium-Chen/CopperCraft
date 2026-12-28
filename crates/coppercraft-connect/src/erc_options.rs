@@ -69,8 +69,7 @@ const ALTIUM_SLOTS: usize = 17;
 pub const SLOTS: usize = ALTIUM_SLOTS + 1;
 
 /// The default connection matrix: Altium's, as its documentation draws it (the "Connection Matrix"
-/// tab of Project Options, <https://www.altium.com/documentation/altium-designer/project-options-connection-matrix>,
-/// where the colours are the default levels: green No Report, yellow Warning, orange Error).
+/// tab of Project Options), where the colours are the default levels: green No Report, yellow Warning, orange Error.
 /// Rows and columns, in the documentation's order: Input Pin, IO Pin, Output Pin, Open Collector
 /// Pin, Passive Pin, HiZ Pin, Open Emitter Pin, Power Pin, Input Port, Output Port, Bidirectional
 /// Port, Unspecified Port, Input Sheet Entry, Output Sheet Entry, Bidirectional Sheet Entry,
@@ -256,6 +255,11 @@ impl ErcOptions {
     /// The level `kind` is reported at: the one set for it, else its own. `None`: the matrix says.
     pub fn level_of(&self, kind: &str) -> Option<Level> {
         self.levels.get(kind).copied().or_else(|| crate::erc_kinds::kind(kind)?.level)
+    }
+
+    /// Whether any check or matrix cell is above No Report.
+    pub fn reports_any(&self) -> bool {
+        KINDS.iter().any(|k| self.level_of(k.id).is_some_and(|l| l != Level::NoReport)) || self.matrix.iter().flatten().any(|l| *l != Level::NoReport)
     }
 
     /// The same with everything at No Report raised to Warning, so each check looks.

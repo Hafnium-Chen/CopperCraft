@@ -6,11 +6,12 @@ use super::PART_DOC;
 use super::project_find::Hit;
 use super::project_libs::{self, Lib, LibDo, Made};
 use super::project_nodes::{At, Facts, Folds, Group, Line, Node, What, flatten, fold_all, tree};
-use crate::shell::panel_rows::{Fold, Glyph, ROW, Row, TEXT, heading, tool};
+use crate::shell::panel_rows::{Fold, Glyph, ROW, Row, heading, tool};
+use crate::shell::prop_rows;
 use crate::shell::footprint_tools::{What as FpAsk, parts_text};
 use crate::shell::{DocKind, Shell, gerber_doc, outjob_doc, panel_fields, soon};
 use coppercraft_engine::commands::footprint;
-use egui::{Align2, FontId, Id, Key, Modifiers, Response, Stroke, Ui, vec2};
+use egui::{Id, Key, Modifiers, Response, Stroke, Ui, vec2};
 use serde_json::json;
 use solidcraft_theme::Tokens;
 use std::path::PathBuf;
@@ -22,6 +23,7 @@ enum Do {
     Rename(DocKind, usize, String),
     Close(DocKind, usize),
     Remove(DocKind, usize),
+    DeleteFile(DocKind, usize),
     SaveAll,
     /// What changed in the Altium files.
     Altium,
@@ -260,6 +262,7 @@ impl Shell {
             }
             Do::Remove(DocKind::Schematic, i) => drop(self.engine("sch.sheet.remove", json!({"sheet": i}))),
             Do::Remove(DocKind::Pcb, i) => drop(self.engine("pcb.board.remove", json!({"board": i}))),
+            Do::DeleteFile(kind, i) => self.ask_delete_file(kind, i),
             Do::Altium => self.altium_ask(),
             Do::SaveAll => self.save_all(|_, _| {}),
             Do::OutJob(job) => self.open_outjob(job),
@@ -311,22 +314,14 @@ fn toolbar(ui: &mut Ui, status: &str, can_save: bool, text: &mut String, todo: &
                 *todo = Some(Do::FoldAll);
             }
             ui.add_space(5.0);
-            search(ui, text, &t);
+            search(ui, text);
         });
     });
     ui.painter().hline(bar.response.rect.x_range(), bar.response.rect.bottom() - 0.5, Stroke::new(1.0, t.border));
 }
 
-fn search(ui: &mut Ui, text: &mut String, t: &Tokens) {
-    let look = &mut ui.visuals_mut().widgets;
-    for w in [&mut look.inactive, &mut look.hovered, &mut look.active, &mut look.open] {
-        w.corner_radius = egui::CornerRadius::ZERO;
-    }
-    let edit = egui::TextEdit::singleline(text).hint_text("Search").font(FontId::proportional(TEXT)).align(Align2::LEFT_CENTER).margin(vec2(6.0, 0.0)).min_size(vec2(0.0, ROW)).desired_width(f32::INFINITY);
-    let r = ui.add(edit).on_hover_text("Find files, parts and nets");
-    if !r.has_focus() {
-        ui.painter().rect_stroke(r.rect, 0.0, Stroke::new(1.0, t.control_border), egui::StrokeKind::Inside);
-    }
+fn search(ui: &mut Ui, text: &mut String) {
+    let r = prop_rows::entry(ui, vec2(ui.available_width(), 22.0), text, "Search", false).on_hover_text("Find files, parts and nets");
     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         text.clear();
     }
@@ -364,6 +359,14 @@ fn add_menu(ui: &mut Ui, todo: &mut Option<Do>) {
     entry(ui, "Variant Management...", "", "project.variants", todo);
 }
 
+fn altium_entry(ui: &mut Ui, todo: &mut Option<Do>) {
+    if ui.button("Changes In Altium...").clicked() {
+        *todo = Some(Do::Altium);
+        ui.close();
+    }
+    ui.separator();
+}
+
 /// Altium's right-click menu of a project.
 fn project_menu(ui: &mut Ui, todo: &mut Option<Do>) {
     entry(ui, "Validate PCB Project", "", "project.compile_pcb_project", todo);
@@ -391,8 +394,8 @@ struct List<'a> {
     todo: &'a mut Option<Do>,
 }
 
-fn row_id(key: impl std::hash::Hash + std::fmt::Debug) -> Id {
-    Id::unique(("pn_project_row", key))
+fn row_id(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug) -> Id {
+    prop_rows::window_id(ui, Id::unique(("pn_project_row", key)))
 }
 
 impl List<'_> {
@@ -427,31 +430,22 @@ impl List<'_> {
         // An open library shows its parts, not how many.
         let note = if line.fold == Fold::Open && matches!(n.what, What::Lib(_)) { "" } else if line.outside { "Changed" } else { &n.note };
         let row = Row { depth: n.depth, fold: line.fold, selected, strong: n.what == What::Project, dirty: n.dirty, note, warn: line.outside, check: line.check, git: line.git, ..Row::new(n.glyph, &n.label) };
-        let r = row.show(ui, row_id(&n.key), || format!("{}{}", self.tip(n, open), if line.outside { "\nChanged in Altium: click Changed to see what" } else { "" }));
+        let r = row.show(ui, row_id(ui, &n.key), || format!("{}{}", self.tip(n, open), if line.outside { "\nChanged in Altium: click Changed to see what" } else { "" }));
         if r.clicked() && line.outside && Row::on_note(&r) {
             *self.todo = Some(Do::Altium);
         } else if r.clicked() {
             *self.todo = self.click(n, line.fold, line.fold != Fold::Leaf && Row::on_fold(&r, n.depth)).or(self.todo.take());
         }
         r.context_menu(|ui| {
-            if line.outside {
-                if ui.button("Changes In Altium...").clicked() {
-                    *self.todo = Some(Do::Altium);
-                    ui.close();
-                }
-                ui.separator();
+            if line.outside && n.what != What::Project {
+                altium_entry(ui, self.todo);
             }
             self.menu(ui, n, open);
         });
     }
 
     fn name(&self, kind: DocKind, i: usize) -> String {
-        let p = &self.shell.session.project;
-        match kind {
-            DocKind::Schematic => p.sheets.get(i).map(|s| s.name.clone()),
-            DocKind::Pcb => p.boards.get(i).map(|b| b.name.clone()),
-        }
-        .unwrap_or_default()
+        self.shell.name_of(kind, i)
     }
 
     fn tip(&self, n: &Node, open: bool) -> String {
@@ -488,7 +482,12 @@ impl List<'_> {
     fn menu(&mut self, ui: &mut Ui, n: &Node, open: bool) {
         let mut ask = None;
         match &n.what {
-            What::Project => project_menu(ui, self.todo),
+            What::Project => {
+                if self.shell.altium_differs() {
+                    altium_entry(ui, self.todo);
+                }
+                project_menu(ui, self.todo);
+            }
             What::Sources => {
                 entry(ui, "Add New Schematic", "", "app.new.schematic", self.todo);
                 entry(ui, "Add New PCB", "", "app.new.pcb", self.todo);
@@ -522,8 +521,15 @@ impl List<'_> {
             ui.close();
         }
         let p = &self.shell.session.project;
-        if ui.add_enabled(p.sheets.len() + p.boards.len() > 1, egui::Button::new("Remove from Project")).on_disabled_hover_text("A project keeps at least one document").clicked() {
+        let others = p.sheets.len() + p.boards.len() > 1;
+        let last = "A project keeps at least one document";
+        if ui.add_enabled(others, egui::Button::new("Remove from Project")).on_hover_text("Its file stays on disk").on_disabled_hover_text(last).clicked() {
             *self.todo = Some(Do::Remove(kind, i));
+            ui.close();
+        }
+        // One that was never saved has no file.
+        if self.shell.doc_file(kind, i).is_some() && ui.add_enabled(others, egui::Button::new("Delete File...")).on_disabled_hover_text(last).clicked() {
+            *self.todo = Some(Do::DeleteFile(kind, i));
             ui.close();
         }
     }
@@ -546,7 +552,7 @@ impl List<'_> {
             Group::Parts => "The parts of this library. Each links to a footprint",
             Group::Footprints => "The footprints of this library. Several parts can link to one",
         };
-        let r = Row { depth: line.depth, fold: line.fold, note: &n.to_string(), ..Row::new(None, group.title()) }.show(ui, row_id(&key), || tip().into());
+        let r = Row { depth: line.depth, fold: line.fold, note: &n.to_string(), ..Row::new(None, group.title()) }.show(ui, row_id(ui, &key), || tip().into());
         if r.clicked() && line.fold != Fold::Leaf && self.shell.pn.find.trim().is_empty() {
             *self.todo = Some(Do::Fold(key, line.fold == Fold::Shut));
         }
@@ -568,7 +574,7 @@ impl List<'_> {
         let note = if line.fold == Fold::Open { "" } else { linked };
         let row = Row { depth: line.depth, fold: line.fold, selected: picked || self.in_front(&part.id), dirty: part.dirty, note, warn: part.symbol_only, ..Row::new(Glyph::Part, &part.id) };
         let tip = || format!("{}{}{}\nDouble-click to open its symbol; right-click for the rest", part.id, if linked.is_empty() { String::new() } else { format!(": {linked}") }, if part.dirty { " (not saved)" } else { "" });
-        let r = row.show(ui, row_id(&key), tip);
+        let r = row.show(ui, row_id(ui, &key), tip);
         self.pick(ui, &r, &key, picked);
         let mut ask = r.double_clicked().then(|| LibDo::Open(part.id.clone(), DocKind::Schematic));
         if r.clicked() && ask.is_none() && Row::on_fold(&r, line.depth) {
@@ -587,7 +593,7 @@ impl List<'_> {
             DocKind::Pcb => (Glyph::Footprint, part.footprint.as_str(), "Link", "Double-click to open the footprint it links to"),
         };
         let key = self.libs[lib].row_key(Group::Parts, &part.id);
-        let r = Row { depth, note, ..Row::new(glyph, label) }.show(ui, row_id((key, label)), || tip.into());
+        let r = Row { depth, note, ..Row::new(glyph, label) }.show(ui, row_id(ui, (key, label)), || tip.into());
         self.ask(r.double_clicked().then(|| LibDo::Open(part.id.clone(), kind)));
     }
 
@@ -597,7 +603,7 @@ impl List<'_> {
         let key = l.row_key(Group::Footprints, &f.name);
         let picked = self.shell.pn.tree.selected.contains(&key);
         let row = Row { depth, selected: picked || self.in_front(&footprint::id_of(&f.name)), dirty: f.dirty, note: &project_libs::used(f), ..Row::new(Glyph::Footprint, &f.name) };
-        let r = row.show(ui, row_id((&key, i)), || match f.parts.is_empty() {
+        let r = row.show(ui, row_id(ui, (&key, i)), || match f.parts.is_empty() {
             true => format!("{}: no part links to it\nDouble-click to open it", f.name),
             false => format!("{} to {}\nDouble-click to open it", parts_text(&f.parts, "links", "link"), f.name),
         });
@@ -625,7 +631,7 @@ impl List<'_> {
     fn found(&mut self, ui: &mut Ui, i: usize) {
         let Some(h): Option<&Hit> = self.shell.pn.found.as_ref().and_then(|f| f.1.get(i)) else { return };
         let row = Row { depth: 1, note: &h.note, ..Row::new(if h.net { Glyph::Net } else { Glyph::Part }, &h.name) };
-        let r: Response = row.show(ui, row_id(("found", i)), || "Click to select it and zoom to it".into());
+        let r: Response = row.show(ui, row_id(ui, ("found", i)), || "Click to select it and zoom to it".into());
         if r.clicked() {
             *self.todo = Some(Do::Found(i));
         }
@@ -638,7 +644,7 @@ fn rename_row(ui: &mut Ui, depth: usize, was: &str, renaming: &mut Renaming, tod
     let r = ui
         .horizontal(|ui| {
             ui.add_space(Row::indent(depth));
-            ui.add(egui::TextEdit::singleline(text).font(FontId::proportional(TEXT)).align(Align2::LEFT_CENTER).margin(vec2(4.0, 0.0)).min_size(vec2(0.0, ROW)).desired_width(f32::INFINITY))
+            prop_rows::entry(ui, vec2(ui.available_width(), ROW), text, "", false)
         })
         .inner;
     // Read Enter before asking for focus again: the request would hide that it was lost.

@@ -127,7 +127,7 @@ fn private_part(models: &Path) -> Part {
     let origin = Some(Origin { file: SECRET.into(), stream: SECRET.into(), index: 7 });
     let param = |name: &str, value: &str| Param { name: name.into(), value: value.into() };
     let pin = |number: &str, name: &str, x: f64| sch::Pin {
-        number: number.into(), name: name.into(), at: pt(mm(x), 0), length: mm(2.0), angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None,
+        number: number.into(), name: name.into(), at: pt(mm(x), 0), length: mm(2.0), angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
     };
     let pad = |id: u64, name: &str, x: f64| pcb::Item {
         id: Id(id), origin: origin.clone(), net: Some(pcb::NetId(3)),
@@ -208,7 +208,7 @@ type Placed = (Vec<String>, Vec<(String, i64, i64)>, Option<String>);
 fn on_board(s: &mut Session, part: &str) -> Placed {
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": part, "at": ["1000mil", "1000mil"], "designator": "U1"})).unwrap();
-    s.run("pcb.board.add", json!({"name": "B", "outline": [["0mm", "0mm"], ["50mm", "0mm"], ["50mm", "50mm"], ["0mm", "50mm"]]})).unwrap();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
     let r = s.run("pcb.update_from_schematic", json!({})).unwrap();
     assert_eq!(r["warnings"], json!([]));
     let c = &s.project.boards[0].components[0];

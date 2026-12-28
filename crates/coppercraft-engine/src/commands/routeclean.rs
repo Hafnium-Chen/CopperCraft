@@ -3,6 +3,7 @@
 
 pub(super) mod auto;
 mod blocks;
+pub(crate) mod join;
 mod routes;
 #[cfg(test)]
 mod reference;
@@ -227,6 +228,11 @@ impl Run {
         self.line.windows(2).map(|w| distance_to_segment(p, w[0], w[1])).fold(f64::MAX, f64::min)
     }
 
+    /// No longer than it is wide: what ends at one end of it also touches the other.
+    fn is_short(&self) -> bool {
+        self.line.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>() <= self.width as f64
+    }
+
     /// `p`, the end of a track `width` wide, lands on this one away from its own ends.
     fn joined_at(&self, p: Point, width: Coord) -> bool {
         let reach = (self.width + width) as f64 / 2.0;
@@ -320,14 +326,23 @@ fn part_way(world: &World, net: pcb::NetId, g: &mut Graph) -> Vec<Vec<usize>> {
             least.entry(n).and_modify(|w| *w = r.width.min(*w)).or_insert(r.width);
         }
     }
+    // A short piece in a run without branches, as in a rounded bump, joins the tracks at its two
+    // ends: where they also touch each other is no branch.
+    let mut met: HashMap<usize, usize> = HashMap::new();
+    for n in g.edges.iter().flat_map(|e| e.1) {
+        *met.entry(n).or_default() += 1;
+    }
+    let plain = |n: usize| matches!(g.nodes[n], Node::Free(..)) && met[&n] == 2;
+    let short: HashSet<[usize; 2]> = runs.iter().zip(&g.edges).filter(|(r, e)| r.is_short() && e.1.into_iter().all(plain)).flat_map(|(_, &(_, [a, z], _))| [[a, z], [z, a]]).collect();
     let mut mids = vec![vec![]; runs.len()];
     for (e, run) in runs.iter().enumerate() {
+        let own = g.edges[e].1;
         for &other in g.close[e].iter().filter(|&&o| runs[o].layer == run.layer) {
             let r = &runs[other];
             for (p, n) in [(r.line[0], g.edges[other].1[0]), (r.line[r.line.len() - 1], g.edges[other].1[1])] {
                 // Most are nowhere near, and a box is quicker to ask than a line.
                 // An end in a pad or via does not make this run touch that: it is asked for itself below.
-                if run.bbox.inflate(r.width / 2 + 1).contains(p) && run.joined_at(p, r.width) && least.get(&n).is_some_and(|w| run.distance(p) <= (run.width + w) as f64 / 2.0) {
+                if run.bbox.inflate(r.width / 2 + 1).contains(p) && run.joined_at(p, r.width) && least.get(&n).is_some_and(|w| run.distance(p) <= (run.width + w) as f64 / 2.0) && !own.iter().any(|&m| short.contains(&[m, n])) {
                     mids[e].push(n);
                 }
             }
@@ -463,7 +478,7 @@ fn loops(b: &pcb::Board, world: &World, pads: &Pads, net: pcb::NetId) -> Vec<u64
     let mids = part_way(world, net, &mut g);
     let joins = joins_of(&g, &mids);
     let on = routes::on_routes(&g, &joins, net, &routes::quick);
-    let gone = loops_in(&g, &joins, &|e| on[e], &|e| on[e], &|| Touching::new(b, world, net, &g));
+    let gone = loops_in(&g, &joins, &|e| on[e], &|e| on[e], &|_| false, &|| Touching::new(b, world, net, &g));
     g.edges.iter().zip(&gone).filter(|(_, x)| **x).map(|(e, _)| e.0).collect()
 }
 
@@ -487,6 +502,10 @@ struct Left<'a> {
     /// nets have no loop.
     copper: Option<(Touching, Blocks)>,
     touching: &'a dyn Fn() -> Touching,
+    /// Pieces with both ends in one pad or via, which lead nowhere: they are not in `degree`.
+    jogs: BTreeSet<usize>,
+    /// The older tracks at each place with a jog.
+    at: HashMap<usize, Vec<usize>>,
 }
 
 impl Left<'_> {
@@ -507,26 +526,54 @@ impl Left<'_> {
             let blocks = Blocks::new(t.count, t.links(self.joins, nodes));
             (t, blocks)
         });
-        let touches = touching.of[e].iter().any(|&x| x >= nodes + self.gone.len() || !self.gone[x - nodes]);
-        if touches && !to.is_some_and(|to| copper.joined_without(nodes + e, |x| x >= nodes || x == to)) {
+        // A jog where `e` leads that touches only what leads there too is held by the pad or via there.
+        let (joins, count) = (self.joins, nodes + self.gone.len());
+        let held = |x: usize| self.jogs.contains(&(x - nodes)) && joins[e].contains(&joins[x - nodes][0]) && touching.of[x - nodes].iter().all(|&y| y < count && joins[y - nodes].contains(&joins[x - nodes][0]));
+        let free: Vec<usize> = touching.of[e].iter().copied().filter(|&x| held(x)).collect();
+        let touches = touching.of[e].iter().any(|x| !free.contains(x) && (*x >= nodes + self.gone.len() || !self.gone[x - nodes]));
+        if touches && !to.is_some_and(|to| copper.joined_without(nodes + e, |x| x >= nodes && !free.contains(&x) || x == to)) {
             return false;
         }
         copper.remove(nodes + e);
         self.ways.remove(nodes + e);
         self.gone[e] = true;
-        self.joins[e].iter().for_each(|&n| self.degree[n] -= 1);
+        if !self.jogs.contains(&e) {
+            self.joins[e].iter().for_each(|&n| self.degree[n] -= 1);
+        }
         true
+    }
+
+    /// Take out the jogs that led only to tracks that went.
+    fn take_jogs(&mut self) {
+        let ends = |g: &Graph, e: usize| [g.runs[e].line[0], g.runs[e].line[g.runs[e].line.len() - 1]].map(|p| (g.runs[e].layer, p));
+        let mut changed = true;
+        while std::mem::take(&mut changed) {
+            for j in self.jogs.iter().copied().filter(|&j| !self.gone[j]).collect::<Vec<_>>() {
+                let n = self.joins[j][0];
+                let there = |went: bool, p: (pcb::Layer, Point)| (self.at[&n].iter()).any(|&o| o != j && self.gone[o] == went && ends(self.g, o).iter().any(|q| p.0 == q.0 && near(p.1, q.1)));
+                let bare = self.passing(n) && self.degree[n] == 0 && self.at[&n].iter().any(|&o| self.gone[o]);
+                if (bare || ends(self.g, j).into_iter().any(|p| there(true, p) && !there(false, p))) && self.take(j, Some(n)) {
+                    changed = true;
+                }
+            }
+        }
     }
 }
 
 /// Which edges of `g` go so that it has no loop, of those that `may`; the stubs that leaves hanging
-/// go too, of those that may be a `stub`.
-fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: &dyn Fn(usize) -> bool, touching: &dyn Fn() -> Touching) -> Vec<bool> {
+/// go too, of those that may be a `stub`, and the pieces inside a pad or via that led only to what
+/// went, of the `old` tracks.
+fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: &dyn Fn(usize) -> bool, old: &dyn Fn(usize) -> bool, touching: &dyn Fn() -> Touching) -> Vec<bool> {
     let nodes = g.nodes.len();
     let mut before = vec![0; nodes];
-    joins.iter().flatten().for_each(|&n| before[n] += 1);
+    let jogs: BTreeSet<usize> = (0..joins.len()).filter(|&e| joins[e].len() == 1 && old(e)).collect();
+    let mut at: HashMap<usize, Vec<usize>> = jogs.iter().map(|&j| (joins[j][0], vec![])).collect();
+    if !at.is_empty() {
+        (0..joins.len()).filter(|&e| old(e)).for_each(|e| joins[e].iter().for_each(|n| if let Some(v) = at.get_mut(n) { v.push(e) }));
+    }
+    joins.iter().enumerate().filter(|(e, _)| !jogs.contains(e)).flat_map(|(_, j)| j).for_each(|&n| before[n] += 1);
     let ways = Blocks::new(nodes + joins.len(), links(joins, nodes));
-    let mut left = Left { g, joins, gone: vec![false; joins.len()], degree: before.clone(), ways, copper: None, touching };
+    let mut left = Left { g, joins, gone: vec![false; joins.len()], degree: before.clone(), ways, copper: None, touching, jogs, at };
     let mut order: Vec<usize> = (0..g.edges.len()).filter(|e| may(*e)).collect();
     order.sort_by_key(|&e| g.edges[e].0);
     // Oldest first: a track goes when everything it leads to stays joined without it.
@@ -547,7 +594,7 @@ fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: 
         while let Some(&n) = ends.range(from..).next() {
             tick(1);
             from = n + 1;
-            let Some(e) = left.ways.beside(n).next().map(|x| x - nodes) else { continue };
+            let Some(e) = left.ways.beside(n).map(|x| x - nodes).find(|e| !left.jogs.contains(e)) else { continue };
             let need = left.leads(e);
             if stub(e) && need.len() < 2 && left.take(e, need.first().copied()) {
                 changed = true;
@@ -556,40 +603,81 @@ fn loops_in(g: &Graph, joins: &[Vec<usize>], may: &dyn Fn(usize) -> bool, stub: 
             }
         }
     }
+    left.take_jogs();
     left.gone
 }
 
+/// The one line that two straight tracks lie on, from end to end, when they meet or overlap; `off`
+/// is how far off it, in nanometres, the ends between may be.
+fn one_line(p: [Point; 2], q: [Point; 2], off: f64) -> Option<[Point; 2]> {
+    let all = [p[0], p[1], q[0], q[1]];
+    let ways = [(0, 1), (2, 3), (0, 2), (0, 3), (1, 2), (1, 3)];
+    let (a, z) = ways.into_iter().map(|(i, j)| (all[i], all[j])).reduce(|m, w| if w.0.distance(w.1) > m.0.distance(m.1) { w } else { m })?;
+    let meet = p[0].distance(p[1]) + q[0].distance(q[1]) + 1_000.0 >= a.distance(z);
+    (meet && !near(a, z) && all.iter().all(|x| distance_to_segment(*x, a, z) <= off)).then_some([a, z])
+}
+
+type MayJoin<'a> = dyn Fn([u64; 2], pcb::Layer, &[Point]) -> bool + 'a;
+
+/// How [`gloss_pass`] joins tracks.
+struct Joining<'a> {
+    /// Whether two tracks on a layer may become one, the given ends of theirs being inside it.
+    may: &'a MayJoin<'a>,
+    /// Whether a track is new: one that is not keeps its id.
+    fresh: &'a dyn Fn(u64) -> bool,
+    /// As for [`one_line`].
+    off: f64,
+    /// The zero-length tracks that go too.
+    empty: &'a dyn Fn(u64) -> bool,
+}
+
 /// One pass of glossing: zero-length tracks go, and two straight tracks of one layer and width
-/// that meet end to end in a straight line (with nothing else there) become one.
-fn gloss_pass(b: &mut pcb::Board, pads: &Pads, net: pcb::NetId, only: Option<&BTreeSet<u64>>) -> (usize, Vec<u64>) {
+/// that meet end to end in a straight line, or overlap on it, become one where nothing else is at
+/// an end inside it. Returns the tracks that went, each with the one it is part of now.
+fn gloss_pass(b: &mut pcb::Board, pads: &Pads, net: pcb::NetId, how: &Joining) -> Vec<(u64, Option<u64>)> {
     let g = graph(b, net, pads);
-    let ok = |id: u64| only.is_none_or(|o| o.contains(&id));
-    let width_layer = |b: &pcb::Board, id: u64| b.items.iter().find(|i| i.id.0 == id).and_then(|i| match i.kind { pcb::Kind::Track { layer, width, .. } => Some((layer, width)), _ => None });
-    let mut removed: Vec<u64> = g.edges.iter().filter(|(id, ends, pts)| ok(*id) && (ends[0] == ends[1] && pts.is_some_and(|[a, z]| near(a, z)))).map(|e| e.0).collect();
-    let mut merged = 0;
-    let mut touched = BTreeSet::new();
-    for n in 0..g.nodes.len() {
-        let Node::Free(_, p) = g.nodes[n] else { continue };
-        let at: Vec<usize> = (0..g.edges.len()).filter(|&e| g.edges[e].1.contains(&n) && !removed.contains(&g.edges[e].0)).collect();
-        let [e1, e2] = at[..] else { continue };
-        let ((i1, _, Some(p1)), (i2, _, Some(p2))) = (g.edges[e1], g.edges[e2]) else { continue };
-        if !ok(i1) || !ok(i2) || touched.contains(&i1) || touched.contains(&i2) || width_layer(b, i1) != width_layer(b, i2) {
-            continue;
-        }
-        let far = |q: [Point; 2]| if near(q[0], p) { q[1] } else { q[0] };
-        let (a, z) = (far(p1), far(p2));
-        if distance_to_segment(p, a, z) > 500.0 || near(a, z) {
-            continue;
-        }
-        if let Some(pcb::Kind::Track { a: ta, b: tb, .. }) = b.items.iter_mut().find(|i| i.id.0 == i1).map(|i| &mut i.kind) {
-            (*ta, *tb) = (a, z);
-        }
-        removed.push(i2);
-        touched.extend([i1, i2]);
-        merged += 1;
+    let mut used: Vec<bool> = g.edges.iter().map(|(id, ends, pts)| ends[0] == ends[1] && pts.is_some_and(|[a, z]| near(a, z)) && (how.empty)(*id)).collect();
+    let mut gone: Vec<(u64, Option<u64>)> = g.edges.iter().zip(&used).filter(|x| *x.1).map(|(e, _)| (e.0, None)).collect();
+    let mut at = vec![vec![]; g.nodes.len()];
+    for (e, edge) in g.edges.iter().enumerate().filter(|(e, _)| !used[*e]) {
+        edge.1.iter().for_each(|&n| at[n].push(e));
     }
-    b.items.retain(|i| !removed.contains(&i.id.0));
-    (merged, removed)
+    let joined = |e: usize, o: usize| {
+        let ((i, m, Some(p)), (j, n, Some(q))) = (g.edges[e], g.edges[o]) else { return None };
+        if (g.runs[e].layer, g.runs[e].width) != (g.runs[o].layer, g.runs[o].width) {
+            return None;
+        }
+        let [a, z] = one_line(p, q, how.off)?;
+        // Also an end right beside the line's own: what is on it would no longer end where this does.
+        let inside: Vec<(Point, usize)> = p.into_iter().zip(m).chain(q.into_iter().zip(n)).filter(|(x, _)| *x != a && *x != z).collect();
+        let free = |n: usize| matches!(g.nodes[n], Node::Free(..)) && at[n].iter().all(|&k| k == e || k == o);
+        let points: Vec<Point> = inside.iter().map(|x| x.0).collect();
+        (inside.iter().all(|x| free(x.1)) && (how.may)([i, j], g.runs[e].layer, &points)).then_some([a, z])
+    };
+    let boxes = Near::new(g.runs.iter().map(|r| r.bbox).collect(), 0);
+    let mut kept: HashMap<u64, [Point; 2]> = HashMap::new();
+    for e in 0..g.edges.len() {
+        if used[e] || g.edges[e].2.is_none() {
+            continue;
+        }
+        let Some((o, line)) = boxes.touching(g.runs[e].bbox).into_iter().filter(|&o| o > e && !used[o]).find_map(|o| Some((o, joined(e, o)?))) else { continue };
+        (used[e], used[o]) = (true, true);
+        let (i, j) = (g.edges[e].0, g.edges[o].0);
+        let (stays, goes) = if (how.fresh)(i) && !(how.fresh)(j) { (j, i) } else { (i, j) };
+        kept.insert(stays, line);
+        gone.push((goes, Some(stays)));
+    }
+    if gone.is_empty() {
+        return gone;
+    }
+    let out: HashSet<u64> = gone.iter().map(|x| x.0).collect();
+    b.items.retain(|i| !out.contains(&i.id.0));
+    for i in &mut b.items {
+        if let Some(line) = kept.get(&i.id.0) && let pcb::Kind::Track { a, b, .. } = &mut i.kind {
+            [*a, *b] = *line;
+        }
+    }
+    gone
 }
 
 fn gloss(s: &mut Session, name: &str, v: Value, scope: u8) -> Result<Value> {
@@ -611,23 +699,25 @@ fn gloss(s: &mut Session, name: &str, v: Value, scope: u8) -> Result<Value> {
     let nets = nets_of(b, if scope == 1 { &a.net } else { &None })?;
     let world = World::new(b);
     let pads = Pads::of(&world);
+    let ok = |id: u64| only.as_ref().is_none_or(|o| o.contains(&id));
+    let own: HashSet<u64> = b.own_settings.iter().map(|o| o.id.0).collect();
+    let how = Joining { may: &|ids, _, _| ids.into_iter().all(|id| ok(id) && !own.contains(&id)), fresh: &|_| false, off: 500.0, empty: &ok };
     let (mut merged, mut removed) = (0, vec![]);
     for net in nets {
         loop {
-            let (m, r) = gloss_pass(b, &pads, net, only.as_ref());
-            merged += m;
-            let done = r.is_empty();
-            removed.extend(r);
-            if done {
+            let gone = gloss_pass(b, &pads, net, &how);
+            if gone.is_empty() {
                 break;
             }
+            merged += gone.iter().filter(|x| x.1.is_some()).count();
+            removed.extend(gone.into_iter().map(|x| x.0));
         }
     }
     s.selection.retain(|x| !matches!(x, Sel::Board { board, id } if *board == a.board && removed.contains(id)));
     Ok(json!({"merged": merged, "removed": removed}))
 }
 
-cmd!(GLOSS_SELECTED, "pcb.route.glossing.gloss_selected", "Gloss Selected", "Tidy the selected tracks (or `items`): tracks that continue each other in a straight line on one layer and width, with nothing else joined where they meet, become one track, and zero-length tracks go. Nothing moves, so clearances do not change. Returns how many were `merged` and the `removed` ids.", edits: true,
+cmd!(GLOSS_SELECTED, "pcb.route.glossing.gloss_selected", "Gloss Selected", "Tidy the selected tracks (or `items`): tracks that continue or overlap each other in a straight line on one layer and width, with nothing else joined where they meet, become one track, and zero-length tracks go. Nothing moves, so clearances do not change. Routing, dragging and deleting do this by themselves to the tracks they change. Returns how many were `merged` and the `removed` ids.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| gloss(s, "pcb.route.glossing.gloss_selected", v, 0));
 
@@ -673,7 +763,7 @@ cmd!(RETRACE, "pcb.route.retrace_selected", "Retrace Selected", "Give the select
         Ok(json!({"changed": new.len(), "tracks": seen}))
     });
 
-cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's routing makes a loop (two routes between the same points, usually after rerouting a connection), keep the newest route and delete the older tracks that close the loop, with what is left hanging of them (vias stay). Only a second way between two pads of the net goes: a guard ring, mesh or stub that hangs off the net at one place, an island, and a second way to a via or pour alone stay as they are. A ring or mesh joined at two or more places between pads is such a loop and may lose tracks, so run it per `net` to leave such a net out. A track that a branch, pad or via joins part-way, and that is still needed to reach it, is kept whole, even where part of it now hangs; so is one that alone reaches a pour, a filled area or another track it touches. Every net, or only `net`. Returns the `removed` ids. A net where a pad, a via or other copper that stays would be cut off keeps all its tracks and is named in `kept_nets`. A net with fewer than two pads (a mesh, a guard ring, stitching) is left as it is, and `message` says how many were.", edits: true,
+cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's routing makes a loop (two routes between the same points, usually after rerouting a connection), keep the newest route and delete the older tracks that close the loop, with what is left hanging of them (vias stay). Only a second way between two pads of the net goes: a guard ring, mesh or stub that hangs off the net at one place, an island, and a second way to a via or pour alone stay as they are. A ring or mesh joined at two or more places between pads is such a loop and may lose tracks, so run it per `net` to leave such a net out. A track that a branch, pad or via joins part-way, and that is still needed to reach it, is kept whole, even where part of it now hangs; so is one that alone reaches a pour, a filled area or another track it touches. Every net, or only `net`. Returns the `removed` ids. A net where a pad, a via or other copper that stays would be cut off keeps all its tracks and is named in `kept_nets`; so does a net that would be left leaning on an out-of-date pour or one that could fill differently once the tracks are gone. A net with fewer than two pads (a mesh, a guard ring, stitching) is left as it is, and `message` says how many were. It never repours: `stale_pours` lists the pours it leaves out of date.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         let a: A = params("pcb.route.remove_loops", v)?;
@@ -685,16 +775,21 @@ cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's rout
         let (nets, left): (Vec<_>, Vec<_>) = nets_of(b, &a.net)?.into_iter().partition(|n| joined.contains(n));
         for net in nets {
             let gone = loops(b, &world, &pads, net);
-            if opens(&world, net, &gone.iter().map(|id| Id(*id)).collect()) {
+            let ids: HashSet<Id> = gone.iter().map(|id| Id(*id)).collect();
+            let board: &pcb::Board = b;
+            let unsure = !ids.is_empty() && auto::leans_on_unsure_pours(board, board, &world, net, &ids, &BTreeSet::new());
+            if opens(&world, net, &ids) || unsure {
                 kept.push(b.net_name(net).unwrap_or_default().to_string());
             } else {
                 removed.extend(gone);
             }
         }
         let gone: HashSet<u64> = removed.iter().copied().collect();
+        let was = b.clone();
         b.items.retain(|i| !gone.contains(&i.id.0));
+        let stale: Vec<u64> = if removed.is_empty() { vec![] } else { coppercraft_pour::stale_since(b, &was).iter().map(|i| i.0).collect() };
         s.selection.retain(|x| !matches!(x, Sel::Board { board, id } if *board == a.board && gone.contains(id)));
-        let mut out = json!({"removed": removed, "kept_nets": kept});
+        let mut out = json!({"removed": removed, "kept_nets": kept, "stale_pours": stale});
         if !left.is_empty() {
             let open = if kept.is_empty() { String::new() } else { format!(" Kept all tracks of {}, which would have lost a connection.", nets_word(kept.len())) };
             out["message"] = json!(format!("Removed {} tracks and arcs.{open} Left {} with fewer than two pads as they were, such as a mesh or a guard ring.", removed.len(), nets_word(left.len())));
@@ -878,6 +973,22 @@ mod tests {
     }
 
     #[test]
+    fn remove_loops_names_the_pours_it_leaves_out_of_date() {
+        let mut s = board();
+        pad(&mut s, "TP1", "5mm", "5mm");
+        pad(&mut s, "TP2", "25mm", "5mm");
+        let old = line(&mut s, json!([["5mm", "5mm"], ["5mm", "15mm"], ["25mm", "15mm"], ["25mm", "5mm"]]), "N");
+        line(&mut s, json!([["5mm", "5mm"], ["25mm", "5mm"]]), "N");
+        let pour = s.run("pcb.pour.add", json!({"net": "N", "layer": "top", "points": [["4mm", "4mm"], ["7mm", "4mm"], ["7mm", "10mm"], ["4mm", "10mm"]], "settings": {"connect": "direct"}})).unwrap()["id"].as_u64().unwrap();
+        assert!(coppercraft_pour::stale(&s.project.boards[0]).is_empty());
+        s.refill_pours = true;
+        let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
+        assert_eq!(r["removed"], json!(old), "{r}");
+        assert_eq!(r["stale_pours"], json!([pour]), "{r}");
+        assert!(coppercraft_pour::stale(&s.project.boards[0]).iter().any(|i| i.0 == pour));
+    }
+
+    #[test]
     fn remove_loops_tells_pads_face_to_face_apart() {
         let mut s = board();
         for (name, layer) in [("TOP", 0), ("BOT", 1)] {
@@ -942,7 +1053,7 @@ mod tests {
         line(&mut s, json!([["10.6mm", "9.4mm"], ["12mm", "9.4mm"], ["25mm", "10.6mm"]]), "N");
         assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new());
         let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
-        assert_eq!(r, json!({"removed": [], "kept_nets": []}));
+        assert_eq!(r, json!({"removed": [], "kept_nets": [], "stale_pours": []}));
         assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new());
     }
 
@@ -967,7 +1078,7 @@ mod tests {
         s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["15mm", "15mm"], ["25mm", "5mm"]], "width": "0.25mm", "net": "N"})).unwrap();
         assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new());
         let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
-        assert_eq!(r, json!({"removed": [], "kept_nets": ["N"]}));
+        assert_eq!(r, json!({"removed": [], "kept_nets": ["N"], "stale_pours": []}));
         assert_eq!(tracks(&s), 3);
         assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new());
     }

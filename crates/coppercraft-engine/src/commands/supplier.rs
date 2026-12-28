@@ -2,7 +2,7 @@
 //! a placed component, or make a library part from it. Only the query text leaves the machine.
 
 use super::sheets;
-use crate::{Command, Error, Result, Session, params};
+use crate::{Command, Error, Result, Session, params, params_part};
 use coppercraft_model::{Id, sch};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -234,7 +234,8 @@ cmd!(PART_SUPPLIER_CREATE, "part.supplier.create", "Create Part from Supplier Re
             out: Option<String>,
         }
         let custom = ["pins", "pins_csv", "footprint"].iter().any(|k| v.get(*k).is_some());
-        let a: A = params("part.supplier.create", v.clone())?;
+        // With pins of its own, what else is given describes the part, as for library.create_part.
+        let a: A = if custom { params_part("part.supplier.create", &v)? } else { params("part.supplier.create", v.clone())? };
         let id = a.id.clone().unwrap_or_else(|| a.mpn.trim().to_string());
         if id.is_empty() {
             return Err(Error::Refused("`mpn` is empty; take it from a part.search.supplier result".into()));
@@ -250,11 +251,17 @@ cmd!(PART_SUPPLIER_CREATE, "part.supplier.create", "Create Part from Supplier Re
             }
             let drawn = package.filter(|_| v.get("footprint").is_none()).map(|p| p.footprint);
             let mut b = v;
+            if let Some(o) = b.as_object_mut() {
+                o.retain(|k, _| !["package", "category", "lcsc", "out"].contains(&k.as_str()));
+            }
             b["id"] = json!(id);
             if a.description.is_empty() {
                 b["description"] = json!(a.category);
             }
-            let (mut part, guessed) = super::library::build_part_on(s, &b, drawn)?;
+            let (mut part, guessed) = super::library::build_part_on(s, &b, drawn).map_err(|e| match e {
+                Error::Refused(m) => Error::Refused(m.replace("for library.create_part", "for part.supplier.create")),
+                e => e,
+            })?;
             if let Some(e) = super::library::unnamed(&part) {
                 return Err(e);
             }
@@ -360,7 +367,7 @@ mod tests {
         assert_eq!(p.footprint.name, "SOT-223-3_TabPin2");
         assert_eq!(p.trust().label(), "no");
         assert_eq!(coppercraft_model::param(&p.params, "LCSC"), Some("C14529"));
-        assert!(p.datasheet.starts_with("https://www.lcsc.com/datasheet/"));
+        assert!(p.datasheet.starts_with("https://example.com/datasheets/"));
         // The library now has that MPN, so the next search says so.
         let again = s.run("part.search.supplier", json!({"query": "AMS1117"})).unwrap();
         assert_eq!(again["results"][5]["in_library"], "AMS1117-1.2");

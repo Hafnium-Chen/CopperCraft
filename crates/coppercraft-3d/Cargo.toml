@@ -3,6 +3,7 @@ name = "coppercraft-3d"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish.workspace = true
 description = "The 3D board: board, mask, copper, finish, silk and component bodies as meshes, drawn with SolidCraft's viewport camera and rasterizer"
 
 [dependencies]
@@ -12,6 +13,7 @@ coppercraft-render = { path = "../coppercraft-render" }
 coppercraft-shapes = { path = "../coppercraft-shapes" }
 coppercraft-kicad = { path = "../coppercraft-kicad" }
 i_overlay = "9.3"
+rayon = "1.12"
 earcutr = "0.4"
 foldhash = "0.2"
 # SolidCraft's viewport (orbit camera, scene description, CPU rasterizer) and the mesh and value

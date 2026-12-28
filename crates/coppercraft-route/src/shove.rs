@@ -64,6 +64,13 @@ impl InteractiveRoute {
             let skip = |o: &Ob| o.src.is_some_and(|s| moved.contains(&s) || (o.movable.is_some() && !stuck.contains(&s)));
             let f = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &skip, &walls);
             let found = search::walk(&f, self.anchor, p, corner, self.flip);
+            // What would not move (or an arc, which never does) may leave no way on that pushes.
+            if !found.reached && !stuck.is_empty() {
+                let around = self.plan_around(p, &walls);
+                if around.reached {
+                    return around;
+                }
+            }
             let victims = self.movables_hit(self.layer, self.width, &self.infos[self.layer], self.net, &found.path, &HashSet::new(), &walls);
             if victims.is_empty() {
                 return self.head_from(&f, found, Pushed::default());
@@ -93,10 +100,14 @@ impl InteractiveRoute {
                 stuck.extend(self.line(it).0);
             }
         }
-        // Too crowded to push: walk around everything.
-        let skip = |o: &Ob| o.src.is_some_and(|s| moved.contains(&s));
-        let f = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &skip, &walls);
-        let found = search::walk(&f, self.anchor, p, corner, self.flip);
+        self.plan_around(p, &walls)
+    }
+
+    /// Too crowded to push: walk around everything.
+    fn plan_around(&self, p: Point, walls: &[Wall]) -> Head {
+        let skip = |o: &Ob| o.src.is_some_and(|s| self.moved.items.contains(&s));
+        let f = Field::new(&self.ix, self.layer, self.width, &self.infos[self.layer], self.net, &skip, walls);
+        let found = search::walk(&f, self.anchor, p, self.opts.corner, self.flip);
         self.head_from(&f, found, Pushed::default())
     }
 

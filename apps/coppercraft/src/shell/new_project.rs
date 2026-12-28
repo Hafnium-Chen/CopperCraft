@@ -93,7 +93,7 @@ pub(super) fn session_from(script: &Value) -> Result<Session, String> {
 fn steps(name: &str, template: bool) -> Value {
     if !template {
         return json!([
-            {"command": "project.new", "params": {"name": name}},
+            {"command": "project.new", "params": super::prefs::new_project(name)},
             {"command": "sch.sheet.add", "params": super::prefs::new_sheet("Main")},
             {"command": "pcb.board.add", "params": {"name": name}},
         ]);
@@ -147,6 +147,9 @@ impl Shell {
     pub(super) fn np_use(&mut self, s: Session, note: String) {
         self.replace_project_session(s);
         self.pn = Default::default();
+        // The parts an example's script made stay open to be saved with it, without tabs of their own.
+        self.closed_part_tabs = self.session.editing.iter().flat_map(|p| [DocKind::Schematic, DocKind::Pcb].map(|k| (p.id.clone(), k))).collect();
+        self.rebuild_docs();
         self.pn_show_first();
         self.tool = super::tools::Tool::Select;
         self.home.active = false;
@@ -301,7 +304,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{*, super::panels::PART_DOC};
 
     #[test]
     fn creates_both_starts_on_disk() {
@@ -336,6 +339,21 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn an_example_opens_without_its_library_tabs() {
+        let ctx = eframe::egui::Context::default();
+        for e in &crate::shell::home::EXAMPLES {
+            let mut shell = Shell::new(&ctx, None);
+            shell.np_use(session_from(&script(e.source)).unwrap(), String::new());
+            assert!(shell.docs.iter().all(|d| d.index < PART_DOC), "{}: a library tab is open", e.name);
+            assert!(!shell.docs[shell.active].name.is_empty(), "{}: nothing is shown", e.name);
+            if let Some(id) = shell.session.editing.first().map(|p| p.id.clone()) {
+                shell.pe_open(json!({"part": id}));
+                assert!(shell.docs[shell.active].index >= PART_DOC, "{}: {id} does not open", e.name);
+            }
+        }
     }
 
     #[test]

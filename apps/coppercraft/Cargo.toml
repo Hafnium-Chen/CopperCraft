@@ -3,7 +3,8 @@ name = "coppercraft"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish = false
+repository.workspace = true
+publish.workspace = true
 
 [lints]
 workspace = true
@@ -13,6 +14,7 @@ egui = { workspace = true }
 eframe = { workspace = true }
 solidcraft-theme = { workspace = true }
 solidcraft-ui-kit = { workspace = true }
+solidcraft-ui-text = { workspace = true }
 solidcraft-panel-layout = { workspace = true }
 coppercraft-cli = { path = "../coppercraft-cli" }
 coppercraft-agent = { path = "../../crates/coppercraft-agent" }
@@ -41,6 +43,7 @@ toml.workspace = true
 rfd = "0.15"
 earcutr = "0.4"
 rstar = "0.12"
+rayon = "1.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -54,6 +57,8 @@ fmv-macos-events = "0.2"
 solidcraft-3dx-client = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
 hidapi = { version = "2.6.7", default-features = false, features = ["macos-shared-device"] }
 muda = { version = "0.21.2", default-features = false }
+# Reads Reduce Motion for the 3D view's flip.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSWorkspace"] }
 # Automated runs start as an accessory app (no Dock icon, never frontmost); see `splash::headless`.
 # The workspace patch makes this the same winit that eframe uses.
 winit = { version = "0.30", default-features = false }

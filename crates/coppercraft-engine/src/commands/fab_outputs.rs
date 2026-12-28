@@ -26,6 +26,8 @@ struct A {
     units: Option<String>,
     #[serde(default)]
     absolute: bool,
+    #[serde(default)]
+    export_anyway: bool,
 }
 
 /// The folder outputs go to: `dir` (relative to the project's folder), else `Project Outputs`.
@@ -48,12 +50,13 @@ fn one(project: &Project, board: usize, dir: PathBuf, name: &str, kind: coppercr
     Ok(json!({"dir": dir, "files": files, "warnings": warnings}))
 }
 
-cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill files of board `board` (Excellon, plated and non-plated holes in separate files, slots as routed slots) into `dir`, relative to the project's folder; default `Project Outputs`. Coordinates are relative to the board's user origin; `absolute: true` writes them from the board's absolute zero. The same files the Output Job puts in the fabrication zip.", edits: false, effect: Files,
+cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill files of board `board` (Excellon, plated and non-plated holes in separate files, slots as routed slots) into `dir`, relative to the project's folder; default `Project Outputs`. Coordinates are relative to the board's user origin; `absolute: true` writes them from the board's absolute zero. The same files the Output Job puts in the fabrication zip. Refused when the Altium import could not hold a pad, via or hole of the board (pcb.drc lists them as import_loss), as the copper or holes would be wrong: make the files in Altium from the original project, or give `export_anyway: true` to write them as they are, with those in `warnings`.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.nc_drill", v)?;
         super::needs::ready(s)?;
         let p = document_project(s);
+        super::bom_checks::stop_copper(&coppercraft_model::panel::not_held(&p, a.board), a.export_anyway)?;
         one(&p, a.board, out_dir(s, a.dir), "NC Drill", coppercraft_outjob::Kind::NcDrill(coppercraft_outjob::GerberSettings { absolute: a.absolute, ..Default::default() }))
     });
 

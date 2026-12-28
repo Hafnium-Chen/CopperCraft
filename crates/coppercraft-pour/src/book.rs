@@ -18,6 +18,7 @@ pub(crate) struct Book<'a> {
     /// The gap of the rule for the whole board, which [`Settings::clearance`] stands for.
     wide: Coord,
     nets: OnceLock<Nets>,
+    ranks: OnceLock<Vec<Option<usize>>>,
 }
 
 impl<'a> Book<'a> {
@@ -29,7 +30,19 @@ impl<'a> Book<'a> {
             clear: Clearances::of(&board.rules),
             wide: Settings::from_board(board).clearance,
             nets: OnceLock::new(),
+            ranks: OnceLock::new(),
         }
+    }
+
+    /// The place in the pour order of the pour at item index `idx`. None for anything else.
+    pub fn rank(&self, idx: usize) -> Option<usize> {
+        self.ranks.get_or_init(|| {
+            let mut ranks = vec![None; self.board.items.len()];
+            for (n, i) in order::sequence(self.board).into_iter().enumerate() {
+                ranks[i] = Some(n);
+            }
+            ranks
+        })[idx]
     }
 
     /// The object a piece of copper came from, and its part.

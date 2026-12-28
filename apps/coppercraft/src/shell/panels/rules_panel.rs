@@ -1,13 +1,12 @@
 //! PCB Rules and Violations: the classes of rule, the rules of the picked class and what breaks
 //! them. Rules are changed in the Rules Editor; a violation is waived here, with a reason.
-//! Doc: https://www.altium.com/documentation/altium-designer/pcb/pcb-rules-violations-panel
 
 use super::found::{Checked, length};
 use super::pcb_panel::pick_chips;
 use super::{Shell, Ui, query};
 use crate::shell::dialog::{Kept, take_enter};
 use crate::shell::panel_parts::{CONTROL, Col, More, Table, button, dim, empty, height_left, main_button, section};
-use crate::shell::panel_rows::ROW;
+use crate::shell::panel_rows::{NOTE, ROW};
 use crate::shell::prop_rows;
 use crate::shell::rules_editor::kinds;
 use coppercraft_model::geom::Rect as GRect;
@@ -119,7 +118,7 @@ impl Shell {
         let run = |ui: &mut Ui| {
             let run = main_button(ui, "Run Design Rule Check", "Check the board against its rules", 150.0);
             if let Some(when) = &when {
-                ui.label(egui::RichText::new(when).size(12.0).color(Tokens::get().form_dim));
+                ui.label(egui::RichText::new(when).size(NOTE).color(Tokens::get().form_dim));
             }
             run
         };

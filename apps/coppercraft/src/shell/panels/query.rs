@@ -1,9 +1,8 @@
 //! PCB Filter and SCH Filter, one design: a query, what is done with the objects it matches and
 //! with the others, examples, and the queries kept and used before.
-//! Doc: https://www.altium.com/documentation/altium-designer/pcb/filter-panel
 
 use crate::shell::panel_parts::{CONTROL, button, empty, field, fold, list, main_button, rule, section};
-use crate::shell::panel_rows::{ROW, Row, TEXT, line_text};
+use crate::shell::panel_rows::{NOTE, ROW, Row, TEXT, line_text};
 use crate::shell::{Shell, net_pick, prefs, prop_rows};
 use crate::view::{self, Owner};
 use coppercraft_engine::Sel;
@@ -221,7 +220,7 @@ fn example(ui: &mut Ui, name: &str, query: &str) -> bool {
     }
     let line = |top: f32| Rect::from_min_size(pos2(r.left(), r.top() + top), vec2(r.width(), 16.0));
     line_text(ui, line(2.0), Align::Min, name, FontId::proportional(TEXT), t.form_ink);
-    line_text(ui, line(17.0), Align::Min, query, FontId::proportional(TEXT - 1.0), t.form_dim);
+    line_text(ui, line(17.0), Align::Min, query, FontId::proportional(NOTE), t.form_dim);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Use this query and apply it").clicked()
 }
 
@@ -229,7 +228,7 @@ fn example(ui: &mut Ui, name: &str, query: &str) -> bool {
 fn count(ui: &mut Ui, n: usize) {
     let t = Tokens::get();
     ui.add_space(4.0);
-    ui.label(egui::RichText::new(n.to_string()).size(TEXT).color(t.form_dim));
+    ui.label(egui::RichText::new(n.to_string()).size(NOTE).color(t.form_dim));
 }
 
 impl Find {

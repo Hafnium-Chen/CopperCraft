@@ -23,7 +23,17 @@ struct Jumps {
 
 static JUMPS: Mutex<Jumps> = Mutex::new(Jumps { back: vec![], forward: vec![], ask: None, text: String::new() });
 
+/// Forget the jump history, when another project replaces the open one.
+pub(super) fn forget() {
+    let mut j = JUMPS.lock().unwrap_or_else(|e| e.into_inner());
+    j.back.clear();
+    j.forward.clear();
+}
+
 const REPORTS: &[&str] = &["board_information", "net_status_list", "routing_status", "measure_selected_objects", "report_single_pin_nets", "report_duplicate_net_names", "net_connectivity", "report_project_statistics"];
+/// The reports, `pcb.tools.net_length_report` among them, that are of one board and are told which.
+/// The others are of the whole design and refuse the option.
+const OF_A_BOARD: &[&str] = &["board_information", "net_status_list", "routing_status", "measure_selected_objects", "net_length_report"];
 
 /// A result as readable lines: scalars `key: value`, arrays of objects one line per entry.
 fn lines(v: &Value, indent: usize, out: &mut Vec<String>) {
@@ -64,8 +74,8 @@ impl Shell {
     /// Commands this file owns; false for anything else.
     pub(super) fn jump_command(&mut self, command: &str) -> bool {
         if let Some(r) = command.strip_prefix("reports.").filter(|r| REPORTS.contains(r)).or((command == "pcb.tools.net_length_report").then_some("net_length_report")) {
-            let board = self.board_index().unwrap_or(0);
-            match self.session.run(command, json!({"board": board})) {
+            let params = if OF_A_BOARD.contains(&r) { json!({"board": self.board_index().unwrap_or(0)}) } else { json!({}) };
+            match self.session.run(command, params) {
                 Ok(v) => {
                     self.messages.push(format!("{}:", self.session.command(command).map_or(r, |c| c.title)));
                     let mut out = vec![];
@@ -211,5 +221,54 @@ impl Shell {
             coppercraft_model::sch::Kind::Port(q) if q.name.eq_ignore_ascii_case(name) => Some(q.at),
             _ => None,
         }).ok_or_else(|| format!("no net label, power port or port named `{name}` on this sheet"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::{DocKind, planning, tools::Tool};
+
+    #[test]
+    fn every_report_in_the_menu_is_asked_only_for_what_it_reads() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("a board tab");
+        let commands = REPORTS.iter().map(|r| format!("reports.{r}")).chain(["pcb.tools.net_length_report".to_string()]);
+        let mut refused = vec![];
+        for command in commands {
+            let before = s.messages.len();
+            assert!(s.jump_command(&command), "{command}");
+            refused.extend(s.messages.items[before..].iter().filter(|m| m.text.contains("no option")).map(|m| m.text.clone()));
+        }
+        assert_eq!(refused, Vec::<String>::new());
+    }
+
+    #[test]
+    fn another_project_forgets_planning_the_highlight_and_the_jump_history() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("a board tab");
+        let bi = s.board_index().unwrap();
+        s.session.run("pcb.outline.rect", json!({"board": bi, "a": [0, 0], "b": ["60mm", "30mm"]})).unwrap();
+        s.dispatch("view.board_planning_mode");
+        assert!(s.plan_on() && planning::is_on(bi));
+        s.net_hl = Some((bi, coppercraft_model::pcb::NetId(0)));
+        s.cross.net = Some("GND".into());
+        s.tool = Tool::Wire { points: vec![] };
+        s.drag = Some(Point { x: 1, y: 2 });
+        s.drag_view = Some((Point { x: 1, y: 2 }, s.session.project.clone()));
+        {
+            let mut j = JUMPS.lock().unwrap_or_else(|e| e.into_inner());
+            j.back.push((s.active, Point { x: 0, y: 0 }));
+            j.forward.push((s.active, Point { x: 1, y: 1 }));
+        }
+        s.replace_project_session(coppercraft_engine::session());
+        assert!(!planning::is_on(bi));
+        assert_eq!(s.net_hl, None);
+        assert_eq!(s.cross.net, None);
+        assert!(matches!(s.tool, Tool::Select));
+        assert_eq!((s.drag, s.drag_view), (None, None));
+        assert!(s.live.is_none());
+        let j = JUMPS.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(j.back.is_empty() && j.forward.is_empty());
     }
 }

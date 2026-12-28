@@ -210,6 +210,7 @@ Project
     Draftsman Document                          project.add_new_to_project.draftsman_document
   Add Existing to Project...                    project.add_existing_to_project
   Remove from Project...                        project.remove_from_project
+  Delete File...                                project.delete_file
   Show Differences...                           project.show_differences
   Output Jobs                                   project.output_jobs
   Variants...                                   project.variants
@@ -347,10 +348,7 @@ Tools
     Convert Part To Normal                      sch.tools.convert.convert_part_to_normal
     Convert Part To Instance                    sch.tools.convert.convert_part_to_instance
     Convert Parts to Sheet Symbol               sch.tools.convert.convert_parts_to_sheet_symbol
-  Cross Probe                                   sch.tools.cross_probe
   Select PCB Components                         sch.tools.select_pcb_components
-  Cross Select Mode                             sch.tools.cross_select_mode
-  Cross Probe To PCB                            sch.tools.cross_probe_to_pcb
   Compare Components                            sch.tools.compare_components
   Net Identifier Scope                          sch.tools.net_identifier_scope
   Net Color Override                            sch.tools.net_color_override
@@ -367,10 +365,13 @@ Tools
   Mark Differential Pair Nets                   sch.tools.mark_differential_pair_nets
   Set Net Class                                 sch.tools.set_net_class
   Generate Stackup From Template                sch.tools.generate_stackup_from_template
+  ---
+  Search Tools...                               app.search_tools
 Reports
   Bill of Materials                             reports.bill_of_materials
   Component Cross Reference                     reports.component_cross_reference
   Report Project Hierarchy                      reports.report_project_hierarchy
+  Measure Distance                              reports.measure_distance
   Report Single Pin Nets                        reports.report_single_pin_nets
   Simple BOM                                    reports.simple_bom
   Port Cross Reference
@@ -399,11 +400,14 @@ Window
 Help
   Getting Started...                            help.getting_started
   Release Notes                                 help.release_notes
+  Set Up CopperCraft...                         help.set_up
   ---
   CopperCraft Help                              help.altium_help
   Shortcut Keys                                 help.shortcut_keys
   Keyboard Shortcuts...                         help.keyboard_shortcuts
   Online Documentation                          help.online_documentation
   Check for Updates                             help.check_for_updates
+  Report a Bug...                               help.report_bug
+  Request a Feature...                          help.request_feature
   ---
   About...                                      help.about

@@ -16,7 +16,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 /// Where an object is and what it says, without how it looks.
-fn place(v: &impl Serialize, out: &mut Vec<Value>) {
+pub(crate) fn place(v: &impl Serialize, out: &mut Vec<Value>) {
     fn walk(v: &Value, out: &mut Vec<Value>) {
         match v {
             Value::Object(m) => m.iter().for_each(|(k, v)| match (k.as_str(), v) {
@@ -139,12 +139,17 @@ fn json(v: &impl Serialize) -> Value {
     serde_json::to_value(v).unwrap_or_default()
 }
 
-/// Without where it was read from, for a pour without its fill, which Altium works out itself, and
+/// Without where it was read from, for a pour without its fill, which Altium works out itself (and
+/// for one of no net that keeps its copper, without the setting for islands, which says nothing), and
 /// for a covered via without its mask expansion: it has no opening, and Altium's files give it one.
 fn bare(i: &pcb::Item) -> pcb::Item {
     let mut i = pcb::Item { origin: None, ..i.clone() };
+    let net = i.net;
     match &mut i.kind {
-        pcb::Kind::Pour(p) => (p.fill, p.poured) = Default::default(),
+        pcb::Kind::Pour(p) => {
+            (p.fill, p.poured) = Default::default();
+            p.remove_islands &= p.net.or(net).is_some() || p.settings.remove_dead;
+        }
         pcb::Kind::Via(v) if v.mask.open.is_none() => v.mask.expansion = None,
         _ => {}
     }

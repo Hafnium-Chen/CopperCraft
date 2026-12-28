@@ -118,6 +118,7 @@ const ARRAY_DIRECTION: [(&str, &str); 3] = [("Vertical First", "vertical_first")
 
 const DIRS: [&str; 4] = ["down_right", "up_right", "up_left", "down_left"];
 const IOS: [&str; 4] = ["unspecified", "input", "output", "bidirectional"];
+const PORT_IOS: [sch::PortIo; 4] = [sch::PortIo::Unspecified, sch::PortIo::Input, sch::PortIo::Output, sch::PortIo::Bidirectional];
 const SIDES: [&str; 4] = ["right", "left", "top", "bottom"];
 const MIL: Coord = 25_400;
 
@@ -645,6 +646,11 @@ impl Shell {
         true
     }
 
+    /// The port the Port tool would place at `at`, as `sch.place.port` makes it.
+    fn sch_port(&self, at: Point) -> sch::Port {
+        sch::Port { at, name: self.st.port.clone(), io: PORT_IOS[self.st.port_io], width: sch::Port::fit_width(&self.st.port), height: 100 * MIL, ..Default::default() }
+    }
+
     /// Share the snapped placement between the preview and the click.
     fn sch_entry_placement(&self, sheet: usize, raw: Point) -> Option<(u64, &sch::SheetSymbol, sch::SheetEntry)> {
         let s = self.session.project.sheets.get(sheet)?;
@@ -663,7 +669,7 @@ impl Shell {
             ];
             let (_, side, along, length) = edges.into_iter().min_by_key(|edge| edge.0)?;
             let offset = entry_offset(along, length, super::viewcmds::sheet_step());
-            let io = [sch::PortIo::Unspecified, sch::PortIo::Input, sch::PortIo::Output, sch::PortIo::Bidirectional][self.st.entry_io];
+            let io = PORT_IOS[self.st.entry_io];
             let entry = sch::SheetEntry { name: self.st.entry.clone(), side, offset, io, ..Default::default() };
             Some((i.id.0, sym, entry))
         })
@@ -762,12 +768,7 @@ impl Shell {
         };
         let font = FontId::proportional(xf.len(100 * MIL).max(9.0));
         match tool {
-            Tool::Port => {
-                let (w, h) = (xf.len(sch::Port::fit_width(&self.st.port)), xf.len(100 * MIL));
-                let pts = vec![c + vec2(0.0, -h / 2.0), c + vec2(w - h / 2.0, -h / 2.0), c + vec2(w, 0.0), c + vec2(w - h / 2.0, h / 2.0), c + vec2(0.0, h / 2.0)];
-                p.add(Shape::convex_polygon(pts, Color32::from_rgb(0xFF, 0xFF, 0xB0), thin));
-                p.text(c + vec2(h / 2.0, 0.0), Align2::LEFT_CENTER, &self.st.port, font, navy);
-            }
+            Tool::Port => view::port(p, xf, &self.sch_port(at), &sch::Style::default()),
             Tool::SheetSymbol => {
                 let r = egui::Rect::from_min_size(c, vec2(xf.len(1500 * MIL), xf.len(1000 * MIL)));
                 p.rect(r, 0.0, Color32::from_rgba_unmultiplied(0x80, 0xC0, 0x80, 0x50), Stroke::new(1.5, navy), StrokeKind::Inside);
@@ -928,6 +929,8 @@ impl Shell {
             }
         };
         let st = &mut self.st;
+        // Drawn under the grid: a sentence in its first column would push the boxes off the panel.
+        let mut hint = String::new();
         egui::Grid::new("sch_tool_props").num_columns(2).show(ui, |ui| {
             let io = |ui: &mut Ui, id: &str, v: &mut usize| {
                 egui::ComboBox::from_id_salt(id).selected_text(IOS[*v]).show_ui(ui, |ui| {
@@ -974,13 +977,13 @@ impl Shell {
                     ui.text_edit_singleline(&mut st.text).on_hover_text("The sheet gets this parameter and the text shows its value");
                 }
                 Tool::Bus { .. } => {
-                    ui.weak("Click corners, right click to finish. Name it with a net label like D[0..7]");
+                    hint = "Click corners, right click to finish. Name it with a net label like D[0..7]".into();
                 }
                 Tool::SignalHarness { .. } => {
                     ui.label("Name");
                     ui.text_edit_singleline(&mut st.harness_name);
                     ui.end_row();
-                    ui.weak("Click corners from one harness connector's exit square to another's, right click to finish");
+                    hint = "Click corners from one harness connector's exit square to another's, right click to finish".into();
                 }
                 Tool::HarnessConnector => {
                     ui.label("Harness type");
@@ -1000,10 +1003,10 @@ impl Shell {
                     ui.label("Name");
                     ui.text_edit_singleline(&mut st.harness_entry);
                     ui.end_row();
-                    ui.weak("Click inside a harness connector, at the height of the new entry");
+                    hint = "Click inside a harness connector, at the height of the new entry".into();
                 }
                 Tool::NoErc { specific: false } => {
-                    ui.weak("Click a pin end or blanket edge");
+                    hint = "Click a pin end or blanket edge".into();
                 }
                 Tool::NoErc { specific: true } => {
                     ui.label("Violation");
@@ -1015,10 +1018,10 @@ impl Shell {
                             }
                         });
                     ui.end_row();
-                    ui.weak("Click a pin, sheet entry or blanket edge");
+                    hint = "Click a pin, sheet entry or blanket edge".into();
                 }
                 Tool::Area { kind, first } => {
-                    ui.weak(match (AREAS[kind].2, first.is_some()) {
+                    hint = String::from(match (AREAS[kind].2, first.is_some()) {
                         ("click", _) => "Click objects to pick them; Esc ends",
                         ("line", false) => "Click where the line starts",
                         ("line", true) => "Click where the line ends",
@@ -1027,13 +1030,13 @@ impl Shell {
                     });
                 }
                 Tool::Graphic { first, .. } => {
-                    ui.weak(if first.is_none() { "Click one corner of the picture" } else { "Click the opposite corner" });
+                    hint = (if first.is_none() { "Click one corner of the picture" } else { "Click the opposite corner" }).into();
                 }
                 Tool::BreakWire => {
-                    ui.weak(break_wire::hint());
+                    hint = break_wire::hint();
                 }
                 Tool::SheetFrom { path, .. } => {
-                    ui.weak(format!("Click where the top left corner of the sheet symbol for {path} goes"));
+                    hint = format!("Click where the top left corner of the sheet symbol for {path} goes");
                 }
                 Tool::Draw { kind, .. } => {
                     let id = DRAWS[kind].0;
@@ -1082,7 +1085,7 @@ impl Shell {
                         ui.text_edit_singleline(&mut st.pset_class);
                         ui.end_row();
                     }
-                    ui.weak(match DRAWS[kind].2 {
+                    hint = String::from(match DRAWS[kind].2 {
                         0 => "Click points, right click to finish (a Bezier takes 4, 7, 10... points)",
                         1 if id.ends_with("off_sheet_connector") => "Click where the connector goes: same-named connectors on any sheet are one net",
                         1 if id.ends_with("differential_pair") => "Place on a wire or the perimeter of a blanket",
@@ -1125,7 +1128,7 @@ impl Shell {
                     }
                     array::increment_ui(ui, "paste_array_direction", &mut st.increment, &mut st.direction);
                     if paste_array_copies(st.count as usize, st.cols as usize).is_some() {
-                        ui.weak("Click where the first copy goes");
+                        hint = "Click where the first copy goes".into();
                     } else {
                         ui.colored_label(solidcraft_theme::Tokens::get().error, format!("Use up to {PASTE_ARRAY_LIMIT} copies in total"));
                     }
@@ -1133,6 +1136,9 @@ impl Shell {
             }
             ui.end_row();
         });
+        if !hint.is_empty() {
+            super::prop_rows::note(ui, &hint);
+        }
         ui.add_space(8.0);
         true
     }
@@ -1208,9 +1214,10 @@ fn draw_params(kind: usize, pts: &[Point], st: &State) -> Option<serde_json::Val
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn active_bar_text_frame_and_note_start_their_drawing_tools() {
-        use super::*;
         let mut shell = Shell::new(&egui::Context::default(), None);
         shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
         for (command, name) in [("sch.place.text_frame", "Text Frame"), ("sch.place.note", "Note")] {
@@ -1363,6 +1370,25 @@ mod tests {
     }
 
     #[test]
+    fn port_preview_matches_the_placed_port_for_every_io_type() {
+        use super::*;
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.st.port = "SIG".into();
+        for (i, io) in PORT_IOS.iter().enumerate() {
+            shell.st.port_io = i;
+            let at = coppercraft_model::geom::pt((1000 + 500 * i as Coord) * MIL, 2000 * MIL);
+            let expected = shell.sch_port(at);
+            shell.session.run("sch.place.port", json!({"sheet": 0, "at": [at.x, at.y], "name": shell.st.port, "io": io, "width": sch::Port::fit_width(&shell.st.port)})).unwrap();
+            let sheet = &shell.session.project.sheets[0];
+            let Some(sch::Kind::Port(placed)) = sheet.items.last().map(|item| &item.kind) else { panic!("no port placed for {io:?}") };
+            assert_eq!(expected.shape(), placed.shape(), "{io:?}");
+            let gap = coppercraft_model::sch_look::TEXT_GAP;
+            assert_eq!(expected.text_place(gap), placed.text_place(gap), "{io:?}");
+        }
+    }
+
+    #[test]
     fn tab_while_placing_a_blanket_types_its_name() {
         use super::*;
         let ctx = egui::Context::default();
@@ -1455,5 +1481,27 @@ mod tests {
         assert_eq!(super::next_name("D009"), "D010");
         assert_eq!(super::next_name("N18446744073709551615"), "N18446744073709551616");
         assert_eq!(super::next_name("N999999999999999999999"), "N1000000000000000000000");
+    }
+
+    /// A long hint once stretched the first column and pushed the boxes off the panel.
+    #[test]
+    fn every_drawing_tool_fits_a_narrow_panel() {
+        use super::*;
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        for (kind, d) in DRAWS.iter().enumerate() {
+            shell.st.tool = Some(Tool::Draw { kind, points: vec![] });
+            let mut used = 0.0;
+            for _ in 0..3 {
+                let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    used = ui.scope(|ui| {
+                        ui.set_max_width(300.0);
+                        assert!(shell.sch_tool_props(ui));
+                    }).response.rect.width();
+                });
+                frame.textures_delta.clear();
+            }
+            assert!(used <= 301.0, "{} is {used} wide", d.1);
+        }
     }
 }

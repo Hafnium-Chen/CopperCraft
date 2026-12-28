@@ -53,11 +53,21 @@ impl Shell {
     ///
     /// Cancel is offered unless the command writes files or opens another project.
     pub(super) fn engine_job(&mut self, id: &str, params: Value, then: impl FnOnce(&mut Shell, Option<Value>) + 'static) {
+        self.engine_job_known(id, params, vec![], then);
+    }
+
+    /// [`Shell::engine_job`] once the person has seen what is wrong and wants it all the same: the
+    /// warnings in `known` are not said again.
+    pub(super) fn engine_job_known(&mut self, id: &str, params: Value, known: Vec<String>, then: impl FnOnce(&mut Shell, Option<Value>) + 'static) {
         let Some(command) = self.session.command(id) else {
             let result = self.engine(id, params);
             return then(self, result);
         };
         let writes = matches!(command.effect(), Effect::Files | Effect::Replaces);
+        if writes {
+            // The copy may save them while undo takes them out here.
+            self.session.keep_ids();
+        }
         let (seen, mut copy) = (Seen::of(&self.session), self.session.clone());
         // Later frames have a source and document of their own; this result goes under today's.
         let (source, doc) = (self.messages.source.clone(), self.messages.doc.clone());
@@ -84,9 +94,9 @@ impl Shell {
                         here.take_save(session);
                     } else if same
                         && let (Some(now), Some(found)) = (&mut here.project.altium, session.project.altium)
-                        && now.files == found.files && now.path != found.path
+                        && now.files == found.files && *now != found
                     {
-                        now.path = found.path;
+                        *now = found;
                         here.dirty = true;
                     }
                     result
@@ -95,7 +105,10 @@ impl Shell {
             let before = (seen.generation, seen.replacement);
             match result {
                 Err(e) if export_anyway::asks(&e) => shell.stopped = Some(export_anyway::Stopped::new(command, asked, before, e, Box::new(then))),
-                result => {
+                mut result => {
+                    if let Some(warnings) = result.as_mut().ok().and_then(|v| v.get_mut("warnings")).and_then(Value::as_array_mut) {
+                        warnings.retain(|w| !known.iter().any(|k| w == k));
+                    }
                     if let ("export.altium", Err(e)) = (command.id, &result) {
                         shell.ask_new_altium_files(&e.to_string(), asked);
                     }
@@ -131,14 +144,19 @@ impl Shell {
         }
     }
 
-    /// What follows an engine command: the refreshes, the line in Messages and the notice.
-    /// `before`: the project's generation and replacement before it ran.
-    pub(super) fn engine_done(&mut self, id: &str, before: (u64, u64), result: Outcome) -> Option<Value> {
-        self.refresh_project_references(before.0, before.1);
+    /// Refresh the Components and Agents panels after a command that changes parts or libraries.
+    pub(super) fn libraries_changed(&mut self, id: &str) {
         if id.starts_with("part.") || id.starts_with("library.") {
             self.pn_library_changed();
             self.contribute_changed();
         }
+    }
+
+    /// What follows an engine command: the refreshes, the line in Messages and the notice.
+    /// `before`: the project's generation and replacement before it ran.
+    pub(super) fn engine_done(&mut self, id: &str, before: (u64, u64), result: Outcome) -> Option<Value> {
+        self.refresh_project_references(before.0, before.1);
+        self.libraries_changed(id);
         // These have no dialog or tab of their own that says why they were refused.
         let transfer = id.starts_with("export.") || id.starts_with("library.import.") || ["rules.import", "rules.export", "reports.export_csv", "reports.export_xlsx", "reports.test_point_report"].contains(&id);
         let save = ["project.save", "project.save_as", "project.save_copy"].contains(&id);
@@ -154,12 +172,13 @@ impl Shell {
                 let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", short(&v));
                 m.source = title.to_string();
                 self.rebuild_docs();
-                if save {
+                if save || id == "pcb.pour.repour" {
                     for w in v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                         self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
                     }
                 }
                 match id {
+                    "project.recover" => self.show_recovered(&v),
                     "export.altium" | "export.kicad" | "export.gerbers" => self.transfer_warnings("Exported", title, &v),
                     "library.import.kicad" | "library.import.altium" => self.transfer_warnings("Imported", title, &v),
                     "project.reload_altium" => self.altium_warnings(v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str().map(str::to_string))),
@@ -169,7 +188,7 @@ impl Shell {
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w).source = title.to_string();
                         }
                     }
-                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" | "pcb.stackup" | "pcb.stackup.layer" | "pcb.stackup.apply" | "pcb.impedance.profile" | "pcb.impedance.delete" | "rules.set" | "rules.replace" => {
+                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" | "pcb.stackup" | "pcb.stackup.layer" | "pcb.stackup.apply" | "pcb.impedance.profile" | "pcb.impedance.delete" | "rules.set" | "rules.replace" | "rules.import" => {
                         for w in v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
                         }

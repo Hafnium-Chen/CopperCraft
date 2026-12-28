@@ -70,6 +70,13 @@ pub(super) fn is_on(index: usize) -> bool {
     st().on.contains_key(&index)
 }
 
+/// Turn Board Planning Mode off for every board, when another project replaces the open one.
+pub(super) fn forget() {
+    let mut s = st();
+    s.on.clear();
+    s.name = None;
+}
+
 const BOARD: Color32 = Color32::from_rgb(0x2E, 0x6B, 0x3A);
 const LIT: Color32 = Color32::from_rgb(0x3F, 0x8F, 0x4E);
 const EDGE: Color32 = Color32::from_rgb(0xE8, 0xD4, 0x4D);
@@ -111,7 +118,7 @@ pub(super) fn draw(p: &egui::Painter, xf: &view::Xf, bi: usize, b: &pcb::Board) 
         ring_line(p, xf, r, Stroke::new(2.0, Color32::WHITE));
     }
     for s in b.options.iter().flat_map(|o| &o.splits) {
-        p.extend(Shape::dashed_line(&[xf.p(s.a), xf.p(s.b)], Stroke::new(2.0, SPLIT), 10.0, 5.0));
+        p.extend(view::dashes(p.clip_rect(), &[xf.p(s.a), xf.p(s.b)], Stroke::new(2.0, SPLIT), 10.0, 5.0));
     }
     for (i, r) in regions.iter().enumerate() {
         let at = xf.p(planning::label_point(r));
@@ -140,7 +147,7 @@ impl Shell {
     /// Whether planning mode turns `command` down: those that pick, change or place board objects.
     pub(super) fn plan_refuses(&self, command: &str) -> bool {
         const OBJECTS: [&str; 8] = ["edit.", "pcb.place.", "pcb.route.", "pcb.move.", "pcb.select.", "pcb.align.", "pcb.tools.", "pcb.designators."];
-        const FINE: [&str; 7] = ["edit.undo", "edit.redo", "edit.undo_history", "edit.properties", "edit.jump.jump_to_origin", "edit.jump.jump_to_location", "pcb.tools.cross_select_mode"];
+        const FINE: [&str; 6] = ["edit.undo", "edit.redo", "edit.undo_history", "edit.properties", "edit.jump.jump_to_origin", "edit.jump.jump_to_location"];
         self.plan_on() && OBJECTS.iter().any(|p| command.starts_with(p)) && !FINE.contains(&command)
     }
 

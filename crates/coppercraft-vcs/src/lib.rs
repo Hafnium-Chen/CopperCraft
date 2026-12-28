@@ -20,7 +20,7 @@ mod library;
 pub mod merge;
 mod nets;
 mod remote;
-pub use diff::{Change, ChangeKind, Detail, alike, diff, pcb_object, same_nets, sch_object};
+pub use diff::{Change, ChangeKind, Detail, alike, at as place_text, diff, pcb_object, same_nets, sch_object};
 pub use remote::{FileConflict, Pulled, Pushed, REMOTE, hide, redact, shown};
 
 /// The author used when git has no `user.name` / `user.email` configured.
@@ -407,6 +407,10 @@ impl Repo {
                     }
                     stack.push((entry.path(), d));
                 } else if (ft.is_file() || ft.is_symlink()) && rel.starts_with(&self.scope) {
+                    // What a stopped save left; one recorded before stays, as an ignored file does.
+                    if coppercraft_model::file::is_leftover(&name) && !head.contains_key(&rel) {
+                        continue;
+                    }
                     if excludes.at_path(&rel, Some(gix::index::entry::Mode::FILE)).map_err(git)?.is_excluded() && !kept(&rel, false) {
                         continue;
                     }

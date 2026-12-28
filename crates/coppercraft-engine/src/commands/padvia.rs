@@ -1,9 +1,10 @@
 //! Tools menu items for pads, vias and outlines: Outline Selected Objects, Remove Unused Pad
 //! Shapes, Convert Via Style and Convert to Standard Via.
 
+use super::convert::picked;
 use super::nettools::{layer_label, layer_of};
 use super::{Len, board_mut};
-use crate::{Command, Error, Result, Sel, Session, params};
+use crate::{Command, Error, Result, Session, params};
 use coppercraft_drc::ItemRef;
 use coppercraft_drc::world::{Copper as OnBoard, Shape, World, distance_within};
 use coppercraft_model::geom::{Arc, Coord, Point, Polygon, distance_to_segment};
@@ -38,19 +39,12 @@ struct A {
     hole: Option<Len>,
 }
 
-fn picked(s: &Session, board: usize, items: &Option<Vec<u64>>) -> Vec<u64> {
-    match items {
-        Some(v) => v.clone(),
-        None => s.selection.iter().filter_map(|x| if let Sel::Board { board: b, id } = x { (*b == board).then_some(*id) } else { None }).collect(),
-    }
-}
-
 // ---- outline
 
 type Contour = Vec<IntPoint<i64>>;
 
 /// A closed ring, counter-clockwise so overlapping shapes add up under the non-zero rule.
-fn ring(pts: Vec<Point>) -> Contour {
+fn ring(pts: &[Point]) -> Contour {
     let mut c: Contour = pts.iter().map(|p| IntPoint::new(p.x, p.y)).collect();
     let area: f64 = (0..c.len()).map(|i| {
         let (p, q) = (c[i], c[(i + 1) % c.len()]);
@@ -67,7 +61,7 @@ const ERR: Coord = 5_000;
 fn circle(c: Point, r: Coord) -> Contour {
     let mut pts = Arc { centre: c, radius: r.max(1_000), start: 0.0, sweep: 360.0 }.flatten(ERR);
     pts.pop();
-    ring(pts)
+    ring(&pts)
 }
 
 /// A segment widened to `r` each side, with round ends.
@@ -78,7 +72,7 @@ fn stadium(a: Point, b: Point, r: Coord) -> Contour {
     let ang = ((b.y - a.y) as f64).atan2((b.x - a.x) as f64).to_degrees();
     let mut pts = Arc { centre: b, radius: r, start: ang - 90.0, sweep: 180.0 }.flatten(ERR);
     pts.extend(Arc { centre: a, radius: r, start: ang + 90.0, sweep: 180.0 }.flatten(ERR));
-    ring(pts)
+    ring(&pts)
 }
 
 /// A rectangle `w` by `h` centred on `c`, turned `angle` degrees.
@@ -86,7 +80,7 @@ fn rect(c: Point, w: Coord, h: Coord, angle: f64) -> Contour {
     let (s, co) = angle.to_radians().sin_cos();
     let at = |x: f64, y: f64| Point { x: c.x + (x * co - y * s).round() as Coord, y: c.y + (x * s + y * co).round() as Coord };
     let (x, y) = (w as f64 / 2.0, h as f64 / 2.0);
-    ring(vec![at(-x, -y), at(x, -y), at(x, y), at(-x, y)])
+    ring(&[at(-x, -y), at(x, -y), at(x, y), at(-x, y)])
 }
 
 /// The outline of one primitive, grown by `gap`.
@@ -110,8 +104,8 @@ fn shapes(k: &pcb::Kind, gap: Coord, out: &mut Vec<Contour>) {
             }
         }
         pcb::Kind::Fill { a, b, angle, .. } => out.push(rect(Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, (b.x - a.x).abs() + 2 * gap, (b.y - a.y).abs() + 2 * gap, *angle)),
-        pcb::Kind::Region { polygon, .. } if polygon.outline.len() >= 3 => out.push(ring(polygon.outline.clone())),
-        pcb::Kind::Pour(p) if p.outline.len() >= 3 => out.push(ring(p.outline.clone())),
+        pcb::Kind::Region { polygon, .. } if polygon.outline.len() >= 3 => out.push(ring(&polygon.outline)),
+        pcb::Kind::Pour(p) if p.outline.len() >= 3 => out.push(ring(&p.outline)),
         _ => {}
     }
 }

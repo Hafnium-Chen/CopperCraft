@@ -267,7 +267,7 @@ fn list(ui: &mut Ui, title: &str, entries: &[Entry], shortcut: impl Fn(&str) -> 
 
 /// Open the group once after a hold. The subsequent release belongs to the popup,
 /// so it must not dispatch the primary tool or dismiss the menu.
-fn hold(ui: &Ui, response: &Response) -> (bool, bool) {
+pub(super) fn hold(ui: &Ui, response: &Response) -> (bool, bool) {
     const HOLD_SECONDS: f64 = 0.6;
     let id = response.id.with("tool_hold");
     let prior = ui.data(|data| data.get_temp::<(f64, bool)>(id));

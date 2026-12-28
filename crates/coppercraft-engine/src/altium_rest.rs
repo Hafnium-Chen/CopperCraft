@@ -52,6 +52,7 @@ fn words(field: &str) -> String {
         "not_held" => "what the import could not hold",
         "options" => "board options",
         "params" => "parameters",
+        "own_settings" => "tracks with settings of their own",
         "pairs" => "differential pairs",
         "pair_classes" => "differential pair classes",
         "port_xrefs" => "port cross references",
@@ -147,6 +148,7 @@ impl Rest {
             b.unions.sort_by_key(|x| x.id);
             b.tables.sort_by_key(|x| x.id);
             b.keepout_kinds.sort_by_key(|x| x.id);
+            b.own_settings.sort_by_key(|x| x.id);
             b.stripped.sort_by(|x, y| (x.id, &x.pad).cmp(&(y.id, &y.pad)));
             b
         };
@@ -256,6 +258,7 @@ mod tests {
             unions: vec![pcb::Union { id: Id(31), members: vec![Id(10), Id(20)] }],
             stripped: vec![pcb::Stripped { id: Id(20), pad: None, layers: vec![Layer::Copper(1)] }],
             keepout_kinds: vec![pcb::KeepOutKinds { id: Id(20), kinds: vec![pcb::KeptOut::Via] }],
+            own_settings: vec![pcb::OwnSettings { id: Id(20) }],
             shelved: vec![pad(22).into()],
             tables: vec![pcb::FabTable { id: Id(32), kind: pcb::TableKind::Drill, layer: Layer::Mechanical(1), at: pt(0, 0), height: 1 }],
             impedance: vec![ImpedanceProfile::default()],
@@ -324,15 +327,19 @@ mod tests {
             libraries: vec![LibraryPin { name: "L".into(), url: String::new(), rev: String::new(), path: String::new() }],
             harness_types: vec![sch::HarnessType { name: "H".into(), signals: vec![] }],
             models: vec![Model::new(Id(40), "M".into(), vec![])].into(),
-            // These five are not in the `.ccprj`: a load keeps ours, and a picture shown on a
+            // These eight are not in the `.ccprj`: a load keeps ours, and a picture shown on a
             // sheet is told of by the object that shows it.
             logo: Default::default(),
+            logo_missing: false,
             images: Default::default(),
             change_orders: Default::default(),
             templates: Default::default(),
             stamp: Default::default(),
+            doomed: Default::default(),
+            left: Default::default(),
             next_id: 9,
             altium: Some(Default::default()),
+            font: pcb::TextFont::StrokeAltium,
         };
         assert_eq!(unsaid(&Project::default(), &full, &["next_id", "altium"], |p| p), [""; 0]);
     }

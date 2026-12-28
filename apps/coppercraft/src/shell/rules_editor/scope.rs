@@ -174,7 +174,7 @@ fn query(ui: &mut Ui, id: &str, text: &mut String) {
         let focused = ui.memory(|m| m.has_focus(edit));
         let size = egui::vec2(ui.available_width() - 32.0, 34.0);
         let hint = "InNet('GND') Or InNetClass('Power')";
-        ui.add_sized(size, prop_rows::text_box(text, hint, focused, parsed.is_err()).id(edit).min_size(size).desired_width(size.x - 20.0));
+        ui.add_sized(size, prop_rows::text_box(ui, text, hint, focused, parsed.is_err()).id(edit).min_size(size).desired_width(size.x - 20.0));
         if let Some(n) = net_pick::button(ui, ("rule_scope", id)) {
             net_pick::add_in_net(text, &n);
         }
