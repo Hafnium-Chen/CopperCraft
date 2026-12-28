@@ -445,7 +445,7 @@ impl Shell {
     /// DRC of every board, with no report tabs.
     pub(super) fn check_every_board(&mut self) {
         // The board in front comes last, so its violations are the ones marked on the canvas.
-        let front = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index);
+        let front = self.board_index();
         let mut boards: Vec<usize> = (0..self.session.project.boards.len()).collect();
         boards.sort_by_key(|&b| Some(b) == front);
         self.check_boards(boards.into_iter());
@@ -685,7 +685,7 @@ impl Shell {
             return;
         };
         self.pn_open_doc(DocKind::Schematic, sheet);
-        let Some(d) = self.docs.get_mut(self.active).filter(|d| d.kind == DocKind::Schematic && d.index == sheet) else { return };
+        let Some(d) = self.docs.get_mut(self.active).filter(|d| d.sheet() == Some(sheet)) else { return };
         d.centre = pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL);
         d.zoom = d.zoom.max(3.0);
         d.fit = None;
@@ -693,7 +693,7 @@ impl Shell {
 
     /// Show board `board` centred on `at`, zoomed in enough to see the spot.
     pub(super) fn go_to(&mut self, board: usize, at: Point) {
-        let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == board) else { return };
+        let Some(i) = self.docs.iter().position(|d| d.board() == Some(board)) else { return };
         self.active = i;
         let d = &mut self.docs[i];
         d.centre = pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL);
@@ -815,12 +815,12 @@ mod tests {
         assert_eq!(erc_target(&s.session.project, &pin_ref), Some((target, c.placement.apply(pin.hot()))));
 
         s.rebuild_docs();
-        assert!(s.docs.iter().any(|d| d.kind == DocKind::Schematic && d.index == sheet));
+        assert!(s.docs.iter().any(|d| d.sheet() == Some(sheet)));
         s.pn_close_doc(DocKind::Schematic, sheet);
-        assert!(!s.docs.iter().any(|d| d.kind == DocKind::Schematic && d.index == sheet));
+        assert!(!s.docs.iter().any(|d| d.sheet() == Some(sheet)));
         s.go_to_sheet(target, at);
         let doc = &s.docs[s.active];
-        assert_eq!((doc.kind, doc.index), (DocKind::Schematic, sheet));
+        assert_eq!(doc.sheet(), Some(sheet));
         assert_eq!(doc.centre, pos2(at.x as f32 / view::NM_PER_MIL, at.y as f32 / view::NM_PER_MIL));
         assert!(doc.zoom >= 3.0 && doc.fit.is_none());
     }

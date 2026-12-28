@@ -52,15 +52,13 @@ const JUSTIFY: &[(&str, &str)] = &[
 ];
 
 /// A Justification list for a tool's options.
-pub(in crate::shell) fn justify_pick(ui: &mut Ui, id: &str, now: &mut sch::Justify) {
-    let at = |j: sch::Justify| JUSTIFY.iter().find(|o| o.1 == lit(json!(j))).map_or("", |o| o.0);
-    egui::ComboBox::from_id_salt(id).selected_text(at(*now)).show_ui(ui, |ui| {
-        for (label, v) in JUSTIFY {
-            if let Ok(j) = serde_json::from_str(v) {
-                ui.selectable_value(now, j, *label);
-            }
-        }
-    });
+pub(in crate::shell) fn justify_pick(ui: &mut Ui, now: &mut sch::Justify) {
+    let is = lit(json!(*now));
+    let shown = JUSTIFY.iter().find(|o| o.1 == is).map_or("", |o| o.0);
+    let choices = JUSTIFY.iter().filter_map(|(label, v)| Some((*label, *v == is, serde_json::from_str(v).ok()?)));
+    if let Some(j) = crate::shell::props::choose(ui, ui.available_width(), shown, choices) {
+        *now = j;
+    }
 }
 
 /// The font of a text-like item, for the font picker.

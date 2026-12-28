@@ -662,7 +662,7 @@ mod tests {
     #[test]
     fn edit_footprint_on_a_board_component_opens_its_part() {
         let mut s = shell();
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        s.active = s.docs.iter().position(|d| d.board().is_some()).expect("the new project has a board");
         s.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R7"})).unwrap();
         assert_eq!(part_to_edit(&s.session, 0, "R7").unwrap(), "RES-0603");
         let id = s.session.project.boards[0].components.iter().find(|c| c.designator == "R7").unwrap().id.0;
@@ -677,7 +677,7 @@ mod tests {
     fn edit_from_board(s: &mut Shell, d: &str) -> Result<String, String> {
         s.session.editing.clear();
         s.messages.items.clear();
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the board");
+        s.active = s.docs.iter().position(|d| d.board().is_some()).expect("the board");
         let id = s.session.project.boards[0].components.iter().find(|c| c.designator == d).unwrap().id.0;
         s.session.run("edit.select", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap();
         s.dispatch("pcb.edit_footprint");
@@ -732,7 +732,7 @@ mod tests {
         assert!(e.contains("R2") && e.contains("PCB Library"), "{e}");
 
         // Nothing selected: the status line says what to do. Another command's failure stays put.
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+        s.active = s.docs.iter().position(|d| d.board().is_some()).unwrap();
         s.session.selection.clear();
         s.dispatch("pcb.edit_footprint");
         assert!(s.notice.contains("select a component"), "{}", s.notice);

@@ -4,7 +4,7 @@
 use super::fp_choose::Target;
 use super::dialog::{Part, Popup, Size, button, main_button};
 use super::outjob_doc::mark;
-use super::{DocKind, Shell};
+use super::Shell;
 use coppercraft_engine::Session;
 use coppercraft_engine::commands::needs::{Need, footprint, needs};
 use egui::{Align, Layout, RichText, vec2};
@@ -111,7 +111,7 @@ impl Shell {
     }
 
     fn update_board(&self) -> usize {
-        self.board_index().or_else(|| self.docs.iter().find(|d| d.kind == DocKind::Pcb).map(|d| d.index)).unwrap_or(0)
+        self.board_index().or_else(|| self.docs.iter().find_map(|d| d.board())).unwrap_or(0)
     }
 
     /// `name` was refused because parts have no footprint: show them.
@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn a_refused_fabrication_output_or_release_opens_the_same_window() {
         let mut shell = shell();
-        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+        shell.active = shell.docs.iter().position(|d| d.board().is_some()).unwrap();
         for command in ["app.fabrication_outputs.nc_drill_files", "app.fabrication_outputs.ipc_2581_files", "app.assembly_outputs.generate_pick_and_place_files", "app.assembly_outputs.assembly_drawings"] {
             shell.dispatch(command);
             assert!(matches!(shell.align.need.take().map(|d| d.why), Some(Why::Files(_))), "{command}");

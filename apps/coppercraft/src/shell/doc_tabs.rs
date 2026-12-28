@@ -197,7 +197,7 @@ impl Shell {
             (DocKind::Pcb, true) => "footprint",
             (DocKind::Schematic, false) => "schematic",
             (DocKind::Pcb, false) => {
-                if self.session.project.boards.get(d.index).is_some_and(|b| !b.arrays.is_empty()) {
+                if d.board().and_then(|i| self.session.project.boards.get(i)).is_some_and(|b| !b.arrays.is_empty()) {
                     "panel"
                 } else {
                     "pcb"
@@ -567,7 +567,7 @@ mod tests {
     fn moving_a_tab_preserves_the_active_document_and_view_across_rebuilds() {
         let mut shell = Shell::new(&egui::Context::default(), None);
         shell.engine("sch.sheet.add", json!({"name": "Second"})).unwrap();
-        let from = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic && doc.index == 1).unwrap();
+        let from = shell.docs.iter().position(|doc| doc.sheet() == Some(1)).unwrap();
         shell.active = from;
         shell.docs[from].zoom = 0.42;
         shell.dt_move(from, 0, false);

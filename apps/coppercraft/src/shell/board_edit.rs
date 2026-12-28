@@ -6,6 +6,8 @@
 //! Dev (COPPERCRAFT_PANELS): `be:jump=U1` jumps, `be:dx=1mm` / `be:dy=2mm` fill Move by X, Y.
 
 use super::dialog::{Kept, Part, Popup, Size, button, keep_focus, main_button, problem};
+use super::prop_rows as rows;
+use super::tool_rows;
 use super::Shell;
 use super::tools::{Click, Tool, len};
 use crate::view;
@@ -103,10 +105,10 @@ impl Draw {
         match (self, n) {
             (Draw::ArcEdge, 0) => "Click the start of the quarter arc",
             (Draw::ArcEdge, _) => "Click the end (right click cancels)",
-            (Draw::ArcAnyAngle | Draw::KeepoutArc, 0) => "Click the centre",
+            (Draw::ArcAnyAngle | Draw::KeepoutArc, 0) => "Click the center",
             (Draw::ArcAnyAngle | Draw::KeepoutArc, 1) => "Click the start (sets the radius)",
             (Draw::ArcAnyAngle | Draw::KeepoutArc, _) => "Click the end; the arc runs counter-clockwise",
-            (Draw::FullCircle | Draw::KeepoutCircle, 0) => "Click the centre",
+            (Draw::FullCircle | Draw::KeepoutCircle, 0) => "Click the center",
             (Draw::FullCircle | Draw::KeepoutCircle, _) => "Click a point on the circle",
             (Draw::Slot, 0) => "Click one end of the slot",
             (Draw::Slot, _) => "Click the other end",
@@ -138,7 +140,7 @@ impl Edit {
     fn hint(&self) -> &'static str {
         match self {
             Edit::Pad => "Click to place a pad",
-            Edit::Arc { centre: None, .. } => "Click the centre",
+            Edit::Arc { centre: None, .. } => "Click the center",
             Edit::Arc { start: None, .. } => "Click the start (sets the radius)",
             Edit::Arc { .. } => "Click the end; the arc runs counter-clockwise",
             Edit::Draw { kind, pts } => kind.hint(pts.len()),
@@ -584,36 +586,29 @@ impl Shell {
     /// Properties for these tools. False when the tool is not one.
     pub(super) fn edit_tool_props(&mut self, ui: &mut egui::Ui) -> bool {
         let Tool::Edit(e) = self.tool.clone() else { return false };
-        ui.strong(e.name());
-        ui.weak(e.hint());
+        let mm = self.units_mm;
         let nets: Vec<String> = self.be_board().map(|b| b.nets.iter().map(|n| n.name.clone()).collect()).unwrap_or_default();
+        let (title, next) = (e.name(), e.hint());
         let s = &mut self.be;
-        egui::Grid::new("edit_tool_props").num_columns(2).show(ui, |ui| match e {
-            Edit::Pad => {
-                ui.label("Size");
-                ui.text_edit_singleline(&mut s.pad_size);
-                ui.end_row();
-                ui.label("Hole");
-                ui.text_edit_singleline(&mut s.pad_hole).on_hover_text("0 or empty for an SMD pad on the active layer");
-                ui.end_row();
-                ui.label("Shape");
-                egui::ComboBox::from_id_salt("be_pad_shape").selected_text(SHAPES.iter().find(|x| x.0 == s.pad_shape).map_or("Round", |x| x.1)).show_ui(ui, |ui| {
-                    for (k, label) in SHAPES {
-                        ui.selectable_value(&mut s.pad_shape, k, label);
-                    }
+        tool_rows::panel(ui, title, next, |ui| match e {
+            Edit::Pad => rows::section(ui, |ui| {
+                tool_rows::length(ui, "Size", "The width and height of the pad", &mut s.pad_size, "", mm);
+                tool_rows::length(ui, "Hole", "0 or empty makes a surface pad on the active layer", &mut s.pad_hole, "Surface", mm);
+                rows::row(ui, "Shape", "The shape of the pad", |ui| {
+                    let shown = SHAPES.iter().find(|x| x.0 == s.pad_shape).map_or("Round", |x| x.1);
+                    rows::dropdown(ui, ui.available_width(), shown, |ui| {
+                        for (k, label) in SHAPES {
+                            if ui.selectable_label(s.pad_shape == k, label).clicked() {
+                                s.pad_shape = k;
+                            }
+                        }
+                    });
                 });
-                ui.end_row();
-                ui.label("Net");
-                if let Some(n) = super::net_pick::combo(ui, "be_pad_net", s.pad_net.as_deref(), &nets, Some("From copper under it")) {
-                    s.pad_net = n;
-                }
-                ui.end_row();
-            }
-            Edit::Draw { .. } | Edit::Arc { .. } => {
-                ui.label("Width");
-                ui.text_edit_singleline(&mut s.arc_width);
-                ui.end_row();
-            }
+                super::areas::net_row(ui, "be_pad_net", "The net the pad joins", "From copper under it", &mut s.pad_net, &nets);
+            }),
+            Edit::Draw { .. } | Edit::Arc { .. } => rows::section(ui, |ui| {
+                tool_rows::length(ui, "Width", "The width of the line drawn", &mut s.arc_width, "", mm);
+            }),
             _ => {}
         });
         true
@@ -717,7 +712,7 @@ impl Shell {
         });
         match hit {
             Some((si, id, r)) => {
-                if let Some(d) = self.docs.iter().position(|d| d.kind == super::DocKind::Schematic && d.index == si) {
+                if let Some(d) = self.docs.iter().position(|d| d.sheet() == Some(si)) {
                     self.active = d;
                 }
                 let _ = self.session.run("edit.select", json!({"items": [Sel::Sheet { sheet: si, id }]}));

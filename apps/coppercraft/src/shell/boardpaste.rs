@@ -412,7 +412,7 @@ impl Shell {
                 self.tool = Tool::Paste { clip };
             }
             Win::Array => {
-                self.messages.push(if self.bpaste.circular { "Paste Array: click the centre of the circle" } else { "Paste Array: click where the first copy goes" }.into());
+                self.messages.push(if self.bpaste.circular { "Paste Array: click the center of the circle" } else { "Paste Array: click where the first copy goes" }.into());
                 self.tool = Tool::Array { clip, center: None };
             }
         }
