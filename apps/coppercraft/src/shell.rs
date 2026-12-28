@@ -474,6 +474,7 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(ctx: &egui::Context, open: Option<std::path::PathBuf>) -> Self {
+        ctx.add_plugin(view::budget::Guard::default());
         solidcraft_theme::set_dark(prefs::get().dark);
         prefs::apply_theme(ctx);
         icons::install();
@@ -1008,6 +1009,9 @@ impl eframe::App for Shell {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.v3_frame(frame);
+        if let Some(gpu) = frame.wgpu_render_state() {
+            view::budget::set_largest(gpu.device.limits().max_buffer_size);
+        }
         let ctx = ui.ctx().clone();
         if let Ok(i) = std::env::var("COPPERCRAFT_DOC").map(|d| d.parse::<usize>().unwrap_or(0)) {
             if self.dev.frame == 0 && i < self.docs.len() {
