@@ -94,14 +94,14 @@ enum Pending {
 }
 
 /// The open Output Job tabs, by file, and what the last run wrote.
-struct State {
+#[derive(Default)]
+pub(super) struct State {
     open: Vec<PathBuf>,
     /// The job waiting for the project to be saved first.
     pending: Option<Pending>,
     /// The name being typed for a new Custom output job.
     naming: Option<String>,
     board: usize,
-    log: Vec<String>,
     done: Option<Done>,
     /// The readiness strip, and whether it is for a JLC job.
     ready: Option<((Checked, bool), Vec<Ready>)>,
@@ -121,22 +121,6 @@ struct State {
     runs: Vec<(PathBuf, String, u64, bool)>,
     /// The board's Gerber layer names (`F_Cu`), for (edit count, board).
     layers: Option<((u64, usize), Vec<String>)>,
-}
-
-static STATE: Mutex<State> = Mutex::new(State { open: vec![], pending: None, board: 0, log: vec![], done: None, ready: None, checking: None, config: None, naming: None, selected: None, rename: None, layers: None, focus: None, hot: None, runs: vec![] });
-
-fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
-}
-
-/// Whether the readiness strip is still being worked out.
-pub(super) fn checking() -> bool {
-    state(|s| s.checking.is_some())
-}
-
-/// Drop what was worked out from the project as it was.
-pub(super) fn forget() {
-    state(|s| (s.ready, s.checking, s.layers) = (None, None, None));
 }
 
 /// The project's folder: beside its .ccprj (or the folder it was saved as).
@@ -174,31 +158,39 @@ fn stem(p: &Path) -> String {
     p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
 }
 
-pub(super) fn oj_path(index: usize) -> Option<PathBuf> {
-    state(|s| s.open.get(index.checked_sub(OUTJOB_DOC)?).map(|p| p.clone()))
-}
+impl State {
+    /// Whether the readiness strip is still being worked out.
+    pub(super) fn checking(&self) -> bool {
+        self.checking.is_some()
+    }
 
-/// The document tabs of the open Output Jobs in the project in `dir`; tabs of files that are gone
-/// or belong to another project close.
-pub(super) fn docs(dir: Option<&Path>) -> Vec<(String, DocKind, usize)> {
-    state(|s| {
-        s.open.retain(|p| p.is_file() && p.parent() == dir);
-        s.open.iter().enumerate().map(|(i, p)| (stem(p), DocKind::Schematic, OUTJOB_DOC + i)).collect()
-    })
-}
+    /// Drop what was worked out from the project as it was.
+    pub(super) fn forget(&mut self) {
+        (self.ready, self.checking, self.layers) = (None, None, None);
+    }
 
-/// What the last Run All or Generate wrote, for the Output Jobs panel too.
-pub(super) fn log() -> Vec<String> {
-    state(|s| s.log.clone())
+    pub(super) fn oj_path(&self, index: usize) -> Option<PathBuf> {
+        self.open.get(index.checked_sub(OUTJOB_DOC)?).cloned()
+    }
+
+    /// The document tabs of the open Output Jobs in the project in `dir`; tabs of files that are gone
+    /// or belong to another project close.
+    pub(super) fn docs(&mut self, dir: Option<&Path>) -> Vec<(String, DocKind, usize)> {
+        self.open.retain(|p| p.is_file() && p.parent() == dir);
+        self.open.iter().enumerate().map(|(i, p)| (stem(p), DocKind::Schematic, OUTJOB_DOC + i)).collect()
+    }
 }
 
 impl Shell {
     /// Open `job` in its own document tab (or show its tab if it is open).
     pub(super) fn open_outjob(&mut self, job: PathBuf) {
-        let i = state(|s| s.open.iter().position(|p| *p == job).unwrap_or_else(|| {
-            s.open.push(job);
-            s.open.len() - 1
-        }));
+        let i = match self.oj.open.iter().position(|p| *p == job) {
+            Some(i) => i,
+            None => {
+                self.oj.open.push(job);
+                self.oj.open.len() - 1
+            }
+        };
         self.rebuild_docs();
         if let Some(d) = self.docs.iter().position(|d| d.index == OUTJOB_DOC + i) {
             self.active = d;
@@ -218,7 +210,7 @@ impl Shell {
         if let Some((_, o)) = found {
             let settings = serde_json::to_value(&o.kind).ok().map(|v| v["settings"].clone()).unwrap_or(Value::Null);
             let title = format!("{}: {}", o.name, kind_title(&o.kind));
-            state(|s| s.config = Some(Config { job: path, output: output.into(), title, fields: fields(&settings), large: false }));
+            self.oj.config = Some(Config { job: path, output: output.into(), title, fields: fields(&settings), large: false });
         }
     }
 
@@ -254,7 +246,7 @@ impl Shell {
     /// Add an output job, asking to save the project first when it has no file yet.
     fn oj_add(&mut self, job: Pending) {
         if project_dir(self.session.path.as_deref()).is_none() {
-            state(|s| s.pending = Some(job));
+            self.oj.pending = Some(job);
             self.confirm(Confirm {
                 title: "Save the Project First?",
                 text: "An output job is a file in the project's folder.".into(),
@@ -270,7 +262,7 @@ impl Shell {
     /// The Save of "Save the Project First?": save the project (asking where on its first save),
     /// then add the job only when that worked.
     pub(super) fn oj_save_then(&mut self) {
-        let Some(job) = state(|s| s.pending.take()) else { return };
+        let Some(job) = self.oj.pending.take() else { return };
         self.save_design(false, move |shell, saved| {
             if saved {
                 shell.oj_make(job);
@@ -280,7 +272,7 @@ impl Shell {
 
     /// The question about saving was cancelled: nothing is waiting any more.
     pub(super) fn oj_cancel_pending(&mut self) {
-        state(|s| s.pending = None);
+        self.oj.pending = None;
     }
 
     /// Create the waiting job now that the project has a folder.
@@ -288,7 +280,7 @@ impl Shell {
         match job {
             Pending::Default => self.oj_write_default(),
             Pending::Template { kind, name, board } => self.oj_add_command("project.add_template", json!({"kind": kind, "name": name, "board": board})),
-            Pending::Custom => state(|s| s.naming = Some("Custom".into())),
+            Pending::Custom => self.oj.naming = Some("Custom".into()),
         }
     }
 
@@ -329,7 +321,7 @@ impl Shell {
     }
 
     pub(super) fn oj_name_window(&mut self, ctx: &egui::Context) {
-        let Some(mut name) = state(|s| s.naming.clone()) else { return };
+        let Some(mut name) = self.oj.naming.clone() else { return };
         let t = solidcraft_theme::Tokens::get();
         let (mut ok, mut cancel) = (false, false);
         let shown = Popup { id: "outjob_custom", title: "Custom Output Job", subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
@@ -352,7 +344,7 @@ impl Shell {
             Part::Status => {}
         });
         ok |= shown.enter;
-        state(|s| s.naming = (!ok && !cancel && !shown.close).then(|| name.clone()));
+        self.oj.naming = (!ok && !cancel && !shown.close).then(|| name.clone());
         if ok {
             self.oj_add_command("template.outjob.custom", json!({"name": name}));
         }
@@ -364,7 +356,7 @@ impl Shell {
         let Some(r) = self.engine("outjob.setup", json!({"kind": kind})) else { return };
         let (Some(job), Some(output)) = (r["job"].as_str(), r["output"].as_str()) else { return };
         let title = if kind == "gerber" { "Gerber Setup" } else { "NC Drill Setup" }.to_string();
-        state(|s| s.config = Some(Config { job: PathBuf::from(job), output: output.to_string(), title, fields: fields(&r["settings"]), large: kind == "gerber" }));
+        self.oj.config = Some(Config { job: PathBuf::from(job), output: output.to_string(), title, fields: fields(&r["settings"]), large: kind == "gerber" });
     }
 
     /// After File > New > Output Job from Template: open the job that was added.
@@ -379,7 +371,7 @@ impl Shell {
     /// The Output Job file of the active tab, if it is one.
     fn oj_active(&self) -> Option<PathBuf> {
         let d = self.docs.get(self.active).filter(|d| d.index >= OUTJOB_DOC)?;
-        state(|s| s.open.get(d.index - OUTJOB_DOC).cloned())
+        self.oj.open.get(d.index - OUTJOB_DOC).cloned()
     }
 
     /// Whether the tab at `i` is an Output Job.
@@ -390,7 +382,9 @@ impl Shell {
     /// Close the Output Job tab at `i`; the file stays in the project.
     pub(super) fn oj_close(&mut self, i: usize) {
         if let Some(k) = self.docs.get(i).and_then(|d| d.index.checked_sub(OUTJOB_DOC)) {
-            state(|s| (k < s.open.len()).then(|| s.open.remove(k)));
+            if k < self.oj.open.len() {
+                self.oj.open.remove(k);
+            }
             self.rebuild_docs();
         }
     }
@@ -398,7 +392,7 @@ impl Shell {
     /// Run `job` (None: the default job) for the chosen board into the project's output folder
     /// (Preferences > Outputs); `only` names one container or output.
     pub(super) fn oj_run(&mut self, job: Option<&Path>, only: Option<&str>) {
-        let board = state(|s| s.board).min(self.session.project.boards.len().saturating_sub(1));
+        let board = self.oj.board.min(self.session.project.boards.len().saturating_sub(1));
         let mut params = json!({"board": board});
         if let Some(p) = &self.session.path {
             params["dir"] = json!(super::prefs::output_dir(p));
@@ -414,17 +408,8 @@ impl Shell {
     }
 
     fn oj_run_done(&mut self, job: Option<&Path>, only: Option<&str>, result: Option<Value>) {
-        let (log, done, wrote) = match result {
+        let (done, wrote) = match result {
             Some(v) => {
-                let mut log: Vec<String> = v.get("outputs").and_then(Value::as_array).into_iter().flatten().map(|o| {
-                    let s = |k| o.get(k).and_then(Value::as_str).unwrap_or("");
-                    let n = o.get("files").and_then(Value::as_array).map_or(0, Vec::len);
-                    format!("{} / {}: {n} files in {}", s("container"), s("output"), s("path"))
-                }).collect();
-                log.extend(v.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(|w| format!("warning: {w}")));
-                if log.is_empty() {
-                    log.push("Nothing was written (every output is off)".into());
-                }
                 let (files, warnings) = written(&v);
                 let mut wrote: Vec<String> = vec![];
                 for c in v["outputs"].as_array().into_iter().flatten().filter_map(|o| o["container"].as_str()) {
@@ -432,11 +417,11 @@ impl Shell {
                         wrote.push(c.into());
                     }
                 }
-                (log, Done { files, warnings, error: None }, wrote)
+                (Done { files, warnings, error: None }, wrote)
             }
             None => {
                 let e = self.messages.last().cloned().unwrap_or_default();
-                (vec![e.clone()], Done { error: Some(e), ..Done::default() }, vec![])
+                (Done { error: Some(e), ..Done::default() }, vec![])
             }
         };
         // Each container's last run, for the badge on its card: the containers that wrote files
@@ -450,14 +435,12 @@ impl Shell {
                     None => (std::fs::read_to_string(job).ok().and_then(|t| OutJob::parse(&t).ok()).map(|j| j.containers.into_iter().map(|c| c.name).collect()).unwrap_or_default(), false),
                 },
             };
-            state(|s| {
-                for n in names {
-                    s.runs.retain(|r| !(r.0 == job && r.1 == n));
-                    s.runs.push((job.to_path_buf(), n, now, ok));
-                }
-            });
+            for n in names {
+                self.oj.runs.retain(|r| !(r.0 == job && r.1 == n));
+                self.oj.runs.push((job.to_path_buf(), n, now, ok));
+            }
         }
-        state(|s| (s.log, s.done) = (log, Some(done)));
+        self.oj.done = Some(done);
     }
 
     /// Show the document of `kind` and `index` (a board or a sheet).
@@ -473,19 +456,22 @@ impl Shell {
     fn oj_readiness(&mut self, ctx: &egui::Context, board: usize, jlc: bool, variant: &str) -> Vec<Ready> {
         let of: Checked = (self.session.edits, board, variant.to_string());
         let key = (of.clone(), jlc);
-        if let Some(r) = state(|s| s.ready.as_ref().filter(|(k, _)| *k == key).map(|(_, r)| r.clone())) {
+        if let Some(r) = self.oj.ready.as_ref().filter(|(k, _)| *k == key).map(|(_, r)| r.clone()) {
             return r;
         }
-        let check = state(|s| {
-            if s.checking.as_ref().is_none_or(|(at, _)| *at != of) {
-                let mut copy = self.session.clone();
-                let ask = json!({"board": board, "variant": variant});
-                s.checking = Some((of, Job::start("Check Design for Fabrication", ctx, move |_| copy.run("design.check", ask).unwrap_or(Value::Null))));
+        if self.oj.checking.as_ref().is_none_or(|(at, _)| *at != of) {
+            let mut copy = self.session.clone();
+            let ask = json!({"board": board, "variant": variant});
+            self.oj.checking = Some((of, Job::start("Check Design for Fabrication", ctx, move |_| copy.run("design.check", ask).unwrap_or(Value::Null))));
+        }
+        let done = self.oj.checking.as_mut().and_then(|(_, job)| job.poll_done());
+        let check = match done {
+            Some(done) => {
+                self.oj.checking = None;
+                Some(done.unwrap_or(Value::Null))
             }
-            let done = s.checking.as_mut().and_then(|(_, job)| job.poll_done())?;
-            s.checking = None;
-            Some(done.unwrap_or(Value::Null))
-        });
+            None => None,
+        };
         let Some(check) = check else { return vec![] };
         let lcsc: Option<Vec<String>> = jlc.then(|| {
             let mut l: Vec<String> = self.session.project.boards.get(board).into_iter().flat_map(|b| b.components.iter()).filter(|c| !c.designator.starts_with("FID") && coppercraft_model::param(&c.params, "LCSC").unwrap_or("").trim().is_empty()).map(|c| c.designator.clone()).collect();
@@ -493,7 +479,7 @@ impl Shell {
             l
         });
         let r = readiness(&check, lcsc.as_deref());
-        state(|s| s.ready = Some((key, r.clone())));
+        self.oj.ready = Some((key, r.clone()));
         r
     }
 
@@ -512,9 +498,6 @@ mod tests {
     use super::super::popout::fake;
     use super::*;
 
-    /// These tests share the open job tabs and the pending job.
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     /// Click `label` in the question that is open.
     fn pick(ctx: &egui::Context, s: &mut Shell, label: &str) {
         let frame = |s: &mut Shell, events| fake::pass(ctx, events, |ui| s.confirm_window(ui.ctx())).0;
@@ -528,7 +511,6 @@ mod tests {
 
     #[test]
     fn outjobs_are_listed_from_the_project_folder_and_their_tabs_close_with_the_file() {
-        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("cc-outjob-list-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for f in ["B.ccoutjob", "A.ccoutjob", "Main.ccsch"] {
@@ -537,11 +519,12 @@ mod tests {
         let files = list(project_dir(Some(&dir.join("P.ccprj"))).as_deref());
         let names: Vec<String> = files.iter().map(|p| stem(p)).collect();
         assert_eq!(names, ["A", "B"]);
-        state(|s| s.open = vec![files[1].clone(), PathBuf::from("/elsewhere/C.ccoutjob")]);
-        let tabs: Vec<(String, usize)> = docs(Some(&dir)).into_iter().map(|(n, _, i)| (n, i)).collect();
+        let mut st = State::default();
+        st.open = vec![files[1].clone(), PathBuf::from("/elsewhere/C.ccoutjob")];
+        let tabs: Vec<(String, usize)> = st.docs(Some(&dir)).into_iter().map(|(n, _, i)| (n, i)).collect();
         assert_eq!(tabs, [("B".to_string(), OUTJOB_DOC)]);
         std::fs::remove_file(&files[1]).unwrap();
-        assert!(docs(Some(&dir)).is_empty());
+        assert!(st.docs(Some(&dir)).is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -639,24 +622,20 @@ mod tests {
     /// An unsaved project asks to save first, from the File menu and the Projects panel alike.
     #[test]
     fn an_unsaved_project_asks_to_save_before_adding_an_output_job() {
-        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let ctx = fake::context();
         for command in ["app.new.output_job_file", "project.add_new_to_project.output_job_file"] {
-            state(|s| s.pending = None);
             let mut s = Shell::new(&ctx, None);
             s.dispatch(command);
             assert_eq!(s.asking(), Some("Save the Project First?"), "{command}");
-            assert!(state(|st| st.pending.is_some()), "{command}");
+            assert!(s.oj.pending.is_some(), "{command}");
             assert!(!s.job_running() && s.session.path.is_none(), "{command}");
             assert!(s.docs.iter().all(|d| d.index < OUTJOB_DOC), "{command}");
         }
-        state(|s| s.pending = None);
     }
 
     /// After Save As saves the project, the job is written beside it and its tab is open.
     #[test]
     fn saving_first_adds_the_output_job_and_opens_its_tab() {
-        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let ctx = fake::context();
         let mut s = Shell::new(&ctx, None);
         s.dispatch("template.outjob.pcbway");
@@ -674,7 +653,6 @@ mod tests {
     /// A job the template would not overwrite is opened instead, and its content is kept.
     #[test]
     fn an_existing_job_is_opened_unchanged_when_the_template_would_refuse() {
-        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let ctx = fake::context();
         let dir = std::env::temp_dir().join(format!("cc-outjob-existing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -695,14 +673,13 @@ mod tests {
     /// Cancel leaves nothing waiting to be added.
     #[test]
     fn cancel_leaves_no_pending_output_job() {
-        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let ctx = fake::context();
         let mut s = Shell::new(&ctx, None);
         s.dispatch("project.add_new_to_project.output_job_file");
         assert_eq!(s.asking(), Some("Save the Project First?"));
         pick(&ctx, &mut s, "Cancel");
         assert_eq!(s.asking(), None);
-        assert!(state(|st| st.pending.is_none()));
+        assert!(s.oj.pending.is_none());
         assert!(s.session.path.is_none());
         assert!(s.docs.iter().all(|d| d.index < OUTJOB_DOC));
     }
