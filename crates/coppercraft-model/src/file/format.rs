@@ -16,17 +16,21 @@ pub(super) fn of_project(p: &Project) -> &'static str {
     if p.font.is_default() { "ccprj 1" } else { PROJECT_FORMAT }
 }
 
-/// `ccsch 2`: the types of a parameter set's parameters.
+/// `ccsch 2`: a symbol whose other display modes have their own pins, and the
+/// types of a parameter set's parameters.
 ///
-/// `ccsch 3`: a symbol whose other display modes have their own pins, and from KiCad, the names
-/// of a part in each channel of a repeated sheet, "unconnected" pins, and the library name of a
-/// pin set to another function. Without them the nets change. Also the fonts of [`for_fonts`].
+/// `ccsch 3`: from KiCad, the names of a part in each channel of a repeated sheet, "unconnected"
+/// pins, and the library name of a pin set to another function. Without them the nets change. Also the fonts of [`for_fonts`].
 pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
-    let newest = |c: &sch::Component| !c.attrs.channels.is_empty() || c.symbol.modes.is_some() || c.symbol.pins.iter().any(|p| p.no_connect || p.own_name.is_some());
+    let newest = |c: &sch::Component| !c.attrs.channels.is_empty() || c.symbol.pins.iter().any(|p| p.no_connect || p.own_name.is_some());
     if s.items.iter().any(|i| matches!(&i.kind, sch::Kind::Component(c) if newest(c))) {
         return SHEET_FORMAT;
     }
-    let newer = s.items.iter().any(|i| matches!(&i.kind, sch::Kind::ParameterSet(p) if !p.types.is_empty()));
+    let newer = s.items.iter().any(|i| match &i.kind {
+        sch::Kind::Component(c) => c.symbol.modes.is_some(),
+        sch::Kind::ParameterSet(p) => !p.types.is_empty(),
+        _ => false,
+    });
     if newer { "ccsch 2" } else { "ccsch 1" }
 }
 

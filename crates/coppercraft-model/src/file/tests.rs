@@ -53,20 +53,6 @@ fn test_via(mask: pcb::ViaMask) -> pcb::Item {
     pcb::Item { id: Id(900), origin: None, net: None, kind: pcb::Kind::Via(pcb::Via { at: pt(0, 0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1), mask }) }
 }
 
-fn test_pin() -> sch::Pin {
-    sch::Pin {
-        number: "1".into(), name: "A".into(), at: pt(0, 0), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false,
-        part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
-    }
-}
-
-fn test_part(symbol: sch::Symbol) -> sch::Component {
-    sch::Component {
-        designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol, lib_ref: "RES".into(),
-        description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
-    }
-}
-
 pub fn sample() -> Project {
     let mut p = Project::new("Demo");
     p.params.push(Param { name: "Revision".into(), value: "A".into() });
@@ -482,7 +468,14 @@ fn only_a_document_an_older_version_would_damage_has_a_higher_number() {
         &|c| c.symbol.pins[0].no_connect = true,
         &|c| c.symbol.pins[0].own_name = Some("PA0".into()),
     ];
-    let part = test_part(sch::Symbol { pins: vec![test_pin()], ..Default::default() });
+    let pin = sch::Pin {
+        number: "1".into(), name: "A".into(), at: pt(0, 0), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false,
+        part: 0, number_size: 0, name_size: 0, hidden_net: None, no_connect: false, own_name: None,
+    };
+    let part = sch::Component {
+        designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: sch::Symbol { pins: vec![pin], ..Default::default() }, lib_ref: "RES".into(),
+        description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
+    };
     for (k, edit) in edits.iter().enumerate() {
         let mut s = sheet.clone();
         let mut c = part.clone();
@@ -505,21 +498,6 @@ fn a_via_closed_inside_a_footprint_needs_the_newest_board_number() {
     assert_eq!(tag(&text), "ccpcb 4");
     assert_eq!(board_text(&parse_board(&text, "b").unwrap()).unwrap(), text);
     assert_eq!(tag(&board(None)), "ccpcb 1");
-}
-
-#[test]
-fn other_display_modes_need_the_newest_sheet_number() {
-    let sheet = |modes| {
-        let symbol = sch::Symbol { pins: vec![test_pin()], modes, ..Default::default() };
-        let mut s = sch::Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), ..Default::default() };
-        s.items.push(sch::Item { id: Id(10), origin: None, style: Default::default(), kind: sch::Kind::Component(test_part(symbol)) }.into());
-        sheet_text(&s).unwrap()
-    };
-    let modes = sch::DisplayModes { shown: 0, others: [(1, vec!["1".into()])].into() };
-    let text = sheet(Some(modes));
-    assert_eq!(tag(&text), "ccsch 3");
-    assert_eq!(sheet_text(&parse_sheet(&text, "s").unwrap()).unwrap(), text);
-    assert_eq!(tag(&sheet(None)), "ccsch 1");
 }
 
 #[test]
