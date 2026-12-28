@@ -6,12 +6,12 @@ use super::tools::Tool;
 use super::{DocKind, Shell, docking, icons, keys, outline, soon};
 use coppercraft_engine::Sel;
 use egui::epaint::Shadow;
-use egui::{Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, RectAlign, Response, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, RectAlign, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2};
 
 /// A button is this wide and high; one with a list gives its right end to the corner mark.
 const CELL: egui::Vec2 = vec2(36.0, 32.0);
 const CORNER: f32 = 11.0;
-/// How far the two lower corners of the strip are cut off, which is also the room at its ends.
+/// The radius of the two lower corners of the strip, which is also the room at its ends.
 const CUT: f32 = 11.0;
 const SPLIT: f32 = 9.0;
 const ICON: f32 = 20.0;
@@ -107,7 +107,9 @@ fn rows(widths: &[(f32, bool)], room: f32) -> Vec<(Vec<(usize, f32)>, f32)> {
 /// The outline of a strip that fills `r`, from its upper left corner round the bottom.
 fn outline_of(r: Rect) -> Vec<Pos2> {
     let c = CUT.min(r.height() / 2.0);
-    vec![r.left_top(), pos2(r.left(), r.bottom() - c), pos2(r.left() + c, r.bottom()), pos2(r.right() - c, r.bottom()), pos2(r.right(), r.bottom() - c), r.right_top()]
+    // A quarter circle round `x`, `from` a right angle on, in steps too short to see.
+    let bend = |x: f32, from: f32| (0..=12).map(move |i| pos2(x, r.bottom() - c) + c * Vec2::angled((from - i as f32 / 12.0) * std::f32::consts::FRAC_PI_2));
+    std::iter::once(r.left_top()).chain(bend(r.left() + c, 2.0)).chain(bend(r.right() - c, 1.0)).chain([r.right_top()]).collect()
 }
 
 /// A hanging strip: shadow, fill and edge. Its top edge is only drawn when `closed`.

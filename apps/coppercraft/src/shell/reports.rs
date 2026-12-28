@@ -415,7 +415,7 @@ mod tests {
     fn measure_distance_snaps_to_pins_on_a_sheet_and_esc_ends_it() {
         use coppercraft_model::geom::{Point, pt};
         let mut s = crate::shell::Shell::new(&egui::Context::default(), None);
-        s.active = s.docs.iter().position(|d| d.kind == super::super::DocKind::Schematic).expect("the new project has a sheet");
+        s.active = s.docs.iter().position(|d| d.sheet().is_some()).expect("the new project has a sheet");
         let sheet = s.sheet_index().expect("the sheet");
         let id = s.session.run("sch.place.part", serde_json::json!({"sheet": sheet, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1", "value": "10k"})).unwrap()["id"].as_u64().unwrap();
         let pins: Vec<Point> = s.session.project.sheets[sheet].items.iter().find_map(|i| match &i.kind {

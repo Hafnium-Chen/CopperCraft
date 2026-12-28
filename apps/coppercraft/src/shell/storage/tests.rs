@@ -208,6 +208,7 @@ fn a_folder_without_git_says_so_and_still_lists_change_orders() {
         return; // The temporary folder is itself in a repository here.
     }
     let texts = settle(&ctx, &mut s, WIDE);
+    assert!(has(&texts, "This project has no history yet.") && !has(&texts, "not in a git repository"), "{texts:?}");
     assert!(has(&texts, "Start version control") && has(&texts, "Schematic to") && !has(&texts, "Save revision"), "{texts:?}");
     click(&ctx, &mut s, WIDE, &texts, "Start version control");
     let texts = settle(&ctx, &mut s, WIDE);

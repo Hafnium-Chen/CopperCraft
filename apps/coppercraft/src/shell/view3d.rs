@@ -804,7 +804,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
         shell.v3_reset();
-        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        shell.active = shell.docs.iter().position(|d| d.board().is_some()).expect("the new project has a board");
         let view = shell.v3_view().unwrap();
         drawn(&ctx, &mut shell);
         let flat = drawn(&ctx, &mut shell);
@@ -857,7 +857,7 @@ mod tests {
     #[test]
     fn three_d_toggles_per_board() {
         let mut shell = Shell::new(&egui::Context::default(), None);
-        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        shell.active = shell.docs.iter().position(|d| d.board().is_some()).expect("the new project has a board");
         assert!(!shell.v3_on());
         shell.dispatch("view.3d_layout_mode");
         assert!(shell.v3_on());

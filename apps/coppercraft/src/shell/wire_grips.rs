@@ -136,7 +136,6 @@ fn held(l: &str) -> Option<(u64, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::DocKind;
     use serde_json::json;
 
     const G: Coord = 2_540_000;
@@ -144,7 +143,7 @@ mod tests {
     #[test]
     fn dragging_a_selected_wires_vertex_moves_only_that_vertex_onto_the_grid() {
         let mut s = Shell::new(&egui::Context::default(), None);
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap();
+        s.active = s.docs.iter().position(|d| d.sheet().is_some()).unwrap();
         let sheet = s.sheet_index().unwrap();
         let id = s.session.run("sch.place.wire", json!({"sheet": sheet, "points": [[0, 0], [10 * G, 0], [10 * G, 5 * G]]})).unwrap()["id"].as_u64().unwrap();
         // Not selected: no grip, so a press there is an ordinary drag.
@@ -162,7 +161,7 @@ mod tests {
     #[test]
     fn dragging_a_selected_polygons_vertex_moves_only_that_vertex_onto_the_grid() {
         let mut s = Shell::new(&egui::Context::default(), None);
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap();
+        s.active = s.docs.iter().position(|d| d.sheet().is_some()).unwrap();
         let sheet = s.sheet_index().unwrap();
         let id = s.session.run("sch.place.drawing_tools.polygon", json!({"sheet": sheet, "points": [[0, 0], [10 * G, 0], [10 * G, 5 * G]]})).unwrap()["id"].as_u64().unwrap();
         assert_eq!(s.grip_at(pt(10 * G, 0), G / 4), None);
@@ -182,7 +181,7 @@ mod tests {
     fn a_selected_sheet_symbol_resizes_by_its_handles_onto_the_grid() {
         use super::super::pointer::Action;
         let mut s = Shell::new(&egui::Context::default(), None);
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap();
+        s.active = s.docs.iter().position(|d| d.sheet().is_some()).unwrap();
         let sheet = s.sheet_index().unwrap();
         let entries = json!([{"name": "OUT", "side": "right", "offset": 5 * G}, {"name": "IN", "side": "left", "offset": 2 * G}]);
         let id = s.session.run("sch.place.sheet_symbol", json!({"sheet": sheet, "name": "Power", "file": "Power.SchDoc", "at": [0, 0], "size": [20 * G, 10 * G], "entries": entries})).unwrap()["id"].as_u64().unwrap();
@@ -214,7 +213,7 @@ mod tests {
     fn a_fast_canvas_drag_uses_the_pointer_press_grip() {
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
-        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.active = shell.docs.iter().position(|doc| doc.sheet().is_some()).unwrap();
         let sheet = shell.sheet_index().unwrap();
         let original = [pt(0, 0), pt(10 * G, 0), pt(10 * G, 5 * G)];
         let id = shell.session.run("sch.place.wire", json!({
@@ -251,7 +250,7 @@ mod tests {
     #[test]
     fn dragging_a_selected_wires_segment_moves_it_square_with_its_neighbours_on() {
         let mut s = Shell::new(&egui::Context::default(), None);
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap();
+        s.active = s.docs.iter().position(|d| d.sheet().is_some()).unwrap();
         let sheet = s.sheet_index().unwrap();
         let id = s.session.run("sch.place.wire", json!({"sheet": sheet, "points": [[0, 0], [10 * G, 0], [10 * G, 10 * G], [20 * G, 10 * G]]})).unwrap()["id"].as_u64().unwrap();
         s.session.selection = vec![Sel::Sheet { sheet, id }];

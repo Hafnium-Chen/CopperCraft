@@ -125,7 +125,10 @@ impl Shell {
     pub(super) fn compare_choose(&mut self) {
         let kind = self.kind();
         let count = if kind == DocKind::Pcb { self.session.project.boards.len() } else { self.session.project.sheets.len() };
-        let current = self.docs.get(self.active).map_or(0, |d| d.index);
+        let current = match kind {
+            DocKind::Pcb => self.board_index(),
+            DocKind::Schematic => self.sheet_index(),
+        }.unwrap_or(0);
         let revisions = self.compare_revisions();
         let mode = usize::from(revisions.as_ref().map_or(true, Vec::is_empty) && count > 1);
         let other = (0..count).find(|i| *i != current).unwrap_or(0);
@@ -136,7 +139,11 @@ impl Shell {
     /// so a document that is a copy of the other compares cleanly.
     fn compare_documents(&mut self, other: usize) {
         let kind = self.kind();
-        let Some(current) = self.docs.get(self.active).map(|d| d.index) else { return };
+        let current = match kind {
+            DocKind::Pcb => self.board_index(),
+            DocKind::Schematic => self.sheet_index(),
+        };
+        let Some(current) = current else { return };
         let mut from = self.session.project.clone();
         let label = match kind {
             DocKind::Pcb => {
@@ -169,7 +176,10 @@ impl Shell {
     pub(super) fn compare_chooser(&mut self, ctx: &egui::Context) {
         let Some(mut c) = self.cmp.chooser.take() else { return };
         let kind = self.kind();
-        let current = self.docs.get(self.active).map_or(0, |d| d.index);
+        let current = match kind {
+            DocKind::Pcb => self.board_index(),
+            DocKind::Schematic => self.sheet_index(),
+        }.unwrap_or(0);
         let names: Vec<(usize, String)> = if kind == DocKind::Pcb {
             self.session.project.boards.iter().enumerate().map(|(i, b)| (i, b.name.clone())).collect()
         } else {
@@ -246,8 +256,8 @@ impl Shell {
         let Some(doc) = self.docs.get(self.active) else { return };
         let (on, now) = (if doc.kind == DocKind::Schematic { "sheet" } else { "board" }, &self.session.project);
         let doc_id = match doc.kind {
-            DocKind::Schematic => now.sheets.get(doc.index).map(|s| s.id.0),
-            DocKind::Pcb => now.boards.get(doc.index).map(|b| b.id.0),
+            DocKind::Schematic => doc.sheet().and_then(|i| now.sheets.get(i)).map(|s| s.id.0),
+            DocKind::Pcb => doc.board().and_then(|i| now.boards.get(i)).map(|b| b.id.0),
         };
         let Some(doc_id) = doc_id else { return };
         let here = || c.changes.iter().filter(|x| x.on == on && x.doc.is_some_and(|d| d.0 == doc_id));
@@ -339,7 +349,7 @@ mod tests {
         s.session.run("sch.sheet.add", json!({"name": "Second"})).unwrap();
         s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
         s.rebuild_docs();
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic && d.index == 1).expect("the second sheet is open");
+        s.active = s.docs.iter().position(|d| d.sheet() == Some(1)).expect("the second sheet is open");
         s.dispatch("project.show_differences");
         let c = s.cmp.chooser.as_ref().expect("Show Differences asks what to compare");
         assert_eq!(c.mode, 1, "an unsaved project has no revisions, so the other-document choice is on");
