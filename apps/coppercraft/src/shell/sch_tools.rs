@@ -6,7 +6,7 @@ use super::panels::len_text;
 use super::prop_rows as rows;
 use super::tool_rows;
 use super::tools::{Click, len, tidy, xy};
-use super::{DocKind, Shell};
+use super::Shell;
 use crate::view;
 use coppercraft_engine::commands::{NO_ERC_RULES, PASTE_ARRAY_LIMIT, paste_array_copies};
 use coppercraft_keymap::Context;
@@ -1316,7 +1316,7 @@ mod tests {
         shell.session.undo();
         assert_eq!(shell.session.project.sheets.len(), 1);
         assert_eq!(shell.session.project.sheets[0].items.len(), 2);
-        shell.add_document(DocKind::Schematic);
+        shell.add_document(crate::shell::DocKind::Schematic);
         assert_eq!(shell.session.project.sheets.len(), 2);
         assert_eq!(shell.session.project.sheets[1].name, "Sheet4");
         for item in &shell.session.project.sheets[0].items {

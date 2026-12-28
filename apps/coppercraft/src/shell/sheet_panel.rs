@@ -6,7 +6,7 @@
 use super::panels::len_number;
 use super::prop_rows::{self as rows, Shown};
 use super::sch_filter::{self, OBJECTS};
-use super::{DocKind, Shell, prefs, props, sel_filter, viewcmds};
+use super::{Shell, prefs, props, sel_filter, viewcmds};
 use coppercraft_model::frame::{self, Fields, Orientation, PAPERS};
 use coppercraft_model::geom::Coord;
 use coppercraft_model::pcb::TextFont;
@@ -488,8 +488,8 @@ mod tests {
         assert!(s.is_plain());
         shell.engine("sch.sheet.set", json!({"sheet": index, "margin": "10mm"}));
         assert!(!Sheet::of(&shell.session.project, index, false).unwrap().is_plain());
-        let key = shell.doc_key(DocKind::Schematic, index).unwrap();
-        shell.docs = vec![super::super::Doc::new(key, "Power".into(), DocKind::Schematic, index)];
+        let key = shell.doc_key(crate::shell::DocKind::Schematic, index).unwrap();
+        shell.docs = vec![super::super::Doc::new(key, "Power".into(), crate::shell::DocKind::Schematic, index)];
         shell.active = 0;
         for width in [180.0, 280.0, 360.0] {
             let text = drawn(&mut shell, width);

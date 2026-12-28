@@ -277,7 +277,7 @@ impl Shell {
                 return;
             }
         }
-        self.variant_marks(&p, &xf, kind, index);
+        self.variant_marks(&p, &xf, kind, doc.index);
     }
 
     /// The objects lit up on document `i`: those selected there, and the same parts as those
