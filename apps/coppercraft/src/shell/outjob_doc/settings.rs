@@ -169,7 +169,7 @@ impl Shell {
                         self.oj.focus = Some((job.clone(), c));
                     }
                     if let Some(o) = o {
-                        self.oj.selected = Some((job.clone(), o));
+                        self.oj.selected = Some((job, o));
                     }
                 }
                 // Keep the window open so the name can be fixed; Messages says what is wrong.
