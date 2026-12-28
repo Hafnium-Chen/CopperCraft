@@ -1,14 +1,16 @@
 //! Differential pair routing: click a pad of the pair, then a pad of the pair on the other part.
 //! It runs `pcb.route.diff_pair`; length tuning is shell/tune_tool.rs.
 
-use super::Shell;
+use super::prop_rows as rows;
 use super::tools::{Click, Tool};
+use super::{Shell, tool_rows};
 use crate::view;
 use coppercraft_keymap::Context;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::pcb;
 use egui::{Color32, Shape, Stroke};
 use serde_json::json;
+use solidcraft_theme::Tokens;
 
 const PAIR: Color32 = Color32::from_rgb(0x40, 0xE0, 0xFF);
 
@@ -31,14 +33,24 @@ pub(super) fn pad_under(b: &pcb::Board, at: Point, tol: Coord) -> Option<PadHit>
     best.map(|(_, x)| x)
 }
 
+/// An impedance target rounded to what the board shows, 0.1 ohm.
+fn ohms(r: &coppercraft_route::PairRules) -> Option<f64> {
+    r.target.map(|z| (z * 10.0).round() / 10.0)
+}
+
 impl Shell {
-    /// The pair's width, gap and impedance target on the current layer, as one line.
-    pub(super) fn pair_hint(&self, name: &str) -> Option<String> {
+    /// The pair and the rules that route it on the current layer.
+    fn pair_setup(&self, name: &str) -> Option<(String, coppercraft_route::PairRules)> {
         let b = self.board_index().and_then(|i| self.session.project.boards.get(i))?;
         let pair = coppercraft_route::pairs(b).into_iter().find(|p| p.name == name)?;
-        let layer = self.layers.get(self.active_layer).map(|l| l.id).filter(|l| matches!(l, coppercraft_model::pcb::Layer::Copper(_)));
-        let r = coppercraft_route::pair_rules(b, &pair, layer);
-        let target = match r.target.map(|z| (z * 10.0).round() / 10.0) {
+        let layer = self.layers.get(self.active_layer).map(|l| l.id).filter(|l| matches!(l, pcb::Layer::Copper(_)));
+        Some((pair.name, coppercraft_route::pair_rules(b, &pair, layer)))
+    }
+
+    /// The pair's width, gap and impedance target on the current layer, as one line.
+    pub(super) fn pair_hint(&self, name: &str) -> Option<String> {
+        let (name, r) = self.pair_setup(name)?;
+        let target = match ohms(&r) {
             Some(z) if r.solved => format!(", {z} ohm differential"),
             Some(z) => format!(", {z} ohm differential (the profile does not solve on this layer: check the stackup in Layer Stack Manager)"),
             None => String::new(),
@@ -148,17 +160,33 @@ impl Shell {
     /// Properties for the pair tool. False when the tool is not this one.
     pub(super) fn pair_tool_props(&mut self, ui: &mut egui::Ui) -> bool {
         let Tool::DiffPair { from } = &self.tool else { return false };
-        ui.strong("Differential Pair Routing");
-        match from {
-            None => ui.weak("Click a pad of the pair (D+ or D-)"),
-            Some((d, pair, _)) => ui.weak(format!("Pair {pair} from {d}: click the pair's pad on the other part")),
+        let name = from.as_ref().map(|(_, pair, _)| pair.clone());
+        let next = if name.is_some() {
+            "Click the pair's pad on the other part; right-click starts over."
+        } else {
+            "Click a pad of the pair to start; right-click stops."
         };
-        let hint = from.as_ref().and_then(|(_, pair, _)| self.pair_hint(pair));
-        match hint {
-            Some(h) => ui.weak(h),
-            None => ui.weak("Width and gap come from the DiffPairsRouting rule; Design > Rules changes them."),
+        let rules = name.as_deref().and_then(|n| self.pair_setup(n)).map(|(_, r)| r);
+        let mm = self.units_mm;
+        let layer_tip = match self.keys.shortcut("pcb.layer.next_signal", Context::Pcb) {
+            Some(key) => format!("The copper layer the pair is routed on ({key})"),
+            None => "The copper layer the pair is routed on".into(),
         };
-        ui.add_space(8.0);
+        let t = Tokens::get();
+        tool_rows::panel(ui, "Differential Pair Routing", next, |ui| {
+            rows::section(ui, |ui| {
+                rows::say(ui, "Pair", "The differential pair being routed", name.as_deref().unwrap_or("Pick a pad"), t.text);
+                if let Some(r) = rules {
+                    let rule_tip = "From the design rules (Design > Rules)";
+                    rows::say(ui, "Width", rule_tip, &super::panels::len_text(r.width, mm), t.text);
+                    rows::say(ui, "Gap", rule_tip, &super::panels::len_text(r.gap, mm), t.text);
+                    if let Some(z) = ohms(&r) {
+                        rows::say(ui, "Impedance", rule_tip, &format!("{z} ohm differential"), t.text);
+                    }
+                }
+                self.tool_layer(ui, &layer_tip, |l| matches!(l, pcb::Layer::Copper(_)));
+            });
+        });
         true
     }
 }
