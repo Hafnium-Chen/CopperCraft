@@ -6,7 +6,7 @@ mod symbol;
 mod footprint;
 
 use super::{Len, P};
-use crate::{Command, Error, Result, Session, params};
+use crate::{Command, Error, Result, Session, params, params_part};
 use coppercraft_model::geom::{Arc, Coord, Point, Rect, mm, pt};
 use coppercraft_model::{Id, Param, pcb, sch};
 use coppercraft_parts::Part;

@@ -119,8 +119,8 @@ fn listen(ctx: &egui::Context) -> Result<(u16, String, Receiver<ControlRequest>)
 /// Returns whether there was one.
 fn guard_unsaved(s: &Session, id: &str, params: &mut Value) -> Result<bool, Error> {
     // project.recover with `discard` only throws away an autosave.
-    let swaps = s.command(id).is_some_and(|c| c.effect() == coppercraft_engine::Effect::Replaces) && !(id == "project.recover" && params["discard"] == true);
-    if !swaps && id != "vcs.discard" {
+    let loses = s.command(id).is_some_and(|c| c.drops_unsaved()) && !(id == "project.recover" && params["discard"] == true);
+    if !loses {
         return Ok(false);
     }
     let discard = params.as_object_mut().and_then(|p| p.remove("discard_unsaved")).is_some_and(|v| v == true);

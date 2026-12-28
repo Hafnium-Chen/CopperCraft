@@ -8,6 +8,7 @@ use crate::{Command, Error, params};
 use coppercraft_drc::Violation;
 use coppercraft_model::pcb::{Board, BoardOptions, DrcWaiver};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -71,6 +72,15 @@ struct Named {
     #[serde(default)]
     items: Vec<Value>,
     message: String,
+    /// The rest of what pcb.drc says of a violation, so that one can be passed back as it came.
+    #[serde(default, rename = "at")]
+    _at: Option<IgnoredAny>,
+    #[serde(default, rename = "objects")]
+    _objects: Option<IgnoredAny>,
+    #[serde(default, rename = "severity")]
+    _severity: Option<IgnoredAny>,
+    #[serde(default, rename = "reason")]
+    _reason: Option<IgnoredAny>,
 }
 
 impl Named {

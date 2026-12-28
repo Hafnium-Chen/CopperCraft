@@ -262,6 +262,11 @@ fn picked(s: &Session, id: &str, a: &A, doc: Doc, geos: &[(Sel, Geo)]) -> Result
 /// The object `item` names, else the one under the point `at` on `sheet` or `board` (Edit > Change,
 /// Bring To Front Of): the same pick as Toggle Selection.
 pub(super) fn object_at(s: &Session, id: &str, v: &Value) -> Result<Sel> {
+    // `A` has more than the pick takes, so the names are checked against these first.
+    #[derive(Deserialize)]
+    #[serde(expecting = "an object")]
+    struct Pick { #[serde(rename = "sheet")] _s: Option<Value>, #[serde(rename = "board")] _b: Option<Value>, #[serde(rename = "at")] _a: Option<Value>, #[serde(rename = "item")] _i: Option<Value>, #[serde(rename = "tolerance")] _t: Option<Value> }
+    params::<Pick>(id, v.clone())?;
     let mut p = serde_json::Map::new();
     for k in ["sheet", "board", "at", "item", "tolerance"] {
         if let Some(x) = v.get(k) {

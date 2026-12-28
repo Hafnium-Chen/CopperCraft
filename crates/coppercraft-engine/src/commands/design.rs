@@ -3,7 +3,7 @@
 use super::eco::Kind as Eco;
 use coppercraft_model::change_order::Direction;
 use super::{Len, P, board_mut, push_sch};
-use crate::{Command, Error, Result, Session, params};
+use crate::{no_params, Command, Error, Result, Session, params};
 use coppercraft_model::geom::{Coord, Placement, Point, Rect, mm, pt};
 use coppercraft_model::{Param, pcb, sch};
 use serde::Deserialize;
@@ -283,7 +283,10 @@ cmd!(SCH_CONNECT, "sch.connect", "Connect", "Wire one pin (\"R1.2\") to another 
 
 cmd!(DESIGN_NETLIST, "design.netlist", "Netlist", "The schematic's nets and the pins on each.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _| Ok(serde_json::to_value(coppercraft_connect::netlist(&s.project)).expect("netlists serialize")));
+    run: |s, v| {
+        no_params("design.netlist", v)?;
+        Ok(serde_json::to_value(coppercraft_connect::netlist(&s.project)).expect("netlists serialize"))
+    });
 
 /// Around the pads and tracks of a footprint; just its origin when it has none.
 fn footprint_bbox(f: &pcb::Footprint) -> Rect {
@@ -741,65 +744,87 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, limit: Option<usize>, #[serde(default)] areas: bool }
         let a: A = params("pcb.drc", v)?;
-        s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
-        // On a panel: every copy, against its neighbours and the rails.
-        let flat = super::pour::flat_for_checks(&s.project, a.board).map_err(Error::Refused)?;
-        let b = &flat;
-        let found = drc(&s.project, b);
-        let errors = found.open.iter().filter(|x| x.kind.severity() == "error").count();
-        let as_json = |x: &coppercraft_drc::Violation| {
-            let mut j = json!(x);
-            j["severity"] = json!(x.kind.severity());
-            j["objects"] = json!(x.items.iter().map(|r| coppercraft_drc::names::describe(b, r)).collect::<Vec<_>>());
-            j
-        };
-        let mut violations: Vec<Value> = found.open.iter().map(as_json).collect();
-        let mut sources: Vec<Option<&coppercraft_drc::Violation>> = found.open.iter().map(Some).collect();
-        let waived: Vec<Value> = found.waived.iter().map(|(x, reason)| {
-            let mut j = as_json(x);
-            j["reason"] = json!(reason);
-            j
-        }).collect();
-        // DRC never pours: a pour whose stored input hash no longer matches is one violation,
-        // from the board's UnpouredPolygon rule when it has one (which may allow it), else here.
-        let stale = super::pour::stale(s, a.board);
-        if !s.project.boards[a.board].rules.iter().any(|r| r.kind() == coppercraft_model::pcb::RuleKind::ModifiedPolygon) {
-            violations.extend(super::pour::stale_violations(s, a.board, &stale));
-        }
-        violations.extend(super::pour_manage::blocked_violations(&s.project.boards[a.board]));
-        sources.resize(violations.len(), None);
-        // The rules this run checked (defaults stand in for kinds the board has no rule of), so a
-        // pass can say what it passed.
-        let rules: Vec<Value> = coppercraft_drc::evaluated_rules(b).iter().map(|(k, name)| json!({"name": name, "kind": coppercraft_drc::violation_kind(k).map_or_else(|| json!(k.name()), |v| json!(v))})).collect();
-        let count = violations.len();
-        let mut kinds = serde_json::Map::new();
-        for x in &violations {
-            let n = kinds.entry(x["kind"].as_str().unwrap_or("?")).or_insert(json!(0));
-            *n = json!(n.as_u64().unwrap_or(0) + 1);
-        }
-        let limit = a.limit.unwrap_or_else(|| s.project.boards[a.board].options.as_ref().and_then(|o| o.max_violations).unwrap_or(coppercraft_model::pcb::DEFAULT_MAX_VIOLATIONS));
-        let kept = cap(&mut violations, limit);
-        if a.areas {
-            let areas = coppercraft_drc::Areas::new(b);
-            for (x, &i) in violations.iter_mut().zip(&kept) {
-                let Some(v) = sources.get(i).and_then(|s| *s) else { continue };
-                let area = areas.of(v);
-                if !area.is_empty() {
-                    x["area"] = json!(area.iter().map(|poly| poly.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>()).collect::<Vec<_>>());
-                }
+        Ok(json!(drc_result(s, a.board, a.limit, a.areas)?))
+    });
+
+/// What `pcb.drc` says about a board.
+#[derive(serde::Serialize)]
+pub(super) struct DrcResult {
+    /// All violations and, of them, the errors: true totals, whatever is listed.
+    pub count: usize,
+    pub errors: usize,
+    shown: usize,
+    capped: bool,
+    kinds: serde_json::Map<String, Value>,
+    violations: Vec<Value>,
+    stale_pours: Vec<u64>,
+    rules: Vec<Value>,
+    waived: Vec<Value>,
+    lapsed_waivers: Vec<coppercraft_model::pcb::DrcWaiver>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    judged_by_box: Option<Value>,
+}
+
+/// Run DRC on board `board`, listing `limit` violations (the board's own limit when None, all when 0).
+pub(super) fn drc_result(s: &Session, board: usize, limit: Option<usize>, areas: bool) -> Result<DrcResult> {
+    s.project.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", board)))?;
+    // On a panel: every copy, against its neighbours and the rails.
+    let flat = super::pour::flat_for_checks(&s.project, board).map_err(Error::Refused)?;
+    let b = &flat;
+    let found = drc(&s.project, b);
+    let errors = found.open.iter().filter(|x| x.kind.severity() == "error").count();
+    let as_json = |x: &coppercraft_drc::Violation| {
+        let mut j = json!(x);
+        j["severity"] = json!(x.kind.severity());
+        j["objects"] = json!(x.items.iter().map(|r| coppercraft_drc::names::describe(b, r)).collect::<Vec<_>>());
+        j
+    };
+    let mut violations: Vec<Value> = found.open.iter().map(as_json).collect();
+    let mut sources: Vec<Option<&coppercraft_drc::Violation>> = found.open.iter().map(Some).collect();
+    let waived: Vec<Value> = found.waived.iter().map(|(x, reason)| {
+        let mut j = as_json(x);
+        j["reason"] = json!(reason);
+        j
+    }).collect();
+    // DRC never pours: a pour whose stored input hash no longer matches is one violation,
+    // from the board's UnpouredPolygon rule when it has one (which may allow it), else here.
+    let stale = super::pour::stale(s, board);
+    if !s.project.boards[board].rules.iter().any(|r| r.kind() == coppercraft_model::pcb::RuleKind::ModifiedPolygon) {
+        violations.extend(super::pour::stale_violations(s, board, &stale));
+    }
+    violations.extend(super::pour_manage::blocked_violations(&s.project.boards[board]));
+    sources.resize(violations.len(), None);
+    // The rules this run checked (defaults stand in for kinds the board has no rule of), so a
+    // pass can say what it passed.
+    let rules: Vec<Value> = coppercraft_drc::evaluated_rules(b).iter().map(|(k, name)| json!({"name": name, "kind": coppercraft_drc::violation_kind(k).map_or_else(|| json!(k.name()), |v| json!(v))})).collect();
+    let count = violations.len();
+    let mut kinds = serde_json::Map::new();
+    for x in &violations {
+        let n = kinds.entry(x["kind"].as_str().unwrap_or("?")).or_insert(json!(0));
+        *n = json!(n.as_u64().unwrap_or(0) + 1);
+    }
+    let limit = limit.unwrap_or_else(|| s.project.boards[board].options.as_ref().and_then(|o| o.max_violations).unwrap_or(coppercraft_model::pcb::DEFAULT_MAX_VIOLATIONS));
+    let kept = cap(&mut violations, limit);
+    if areas {
+        let areas = coppercraft_drc::Areas::new(b);
+        for (x, &i) in violations.iter_mut().zip(&kept) {
+            let Some(v) = sources.get(i).and_then(|s| *s) else { continue };
+            let area = areas.of(v);
+            if !area.is_empty() {
+                x["area"] = json!(area.iter().map(|poly| poly.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>()).collect::<Vec<_>>());
             }
         }
-        let shown = violations.len();
-        let mut out = json!({"count": count, "errors": errors, "shown": shown, "capped": shown < count, "kinds": kinds, "violations": violations, "stale_pours": stale, "rules": rules, "waived": waived, "lapsed_waivers": found.lapsed});
-        if shown < count {
-            out["message"] = json!(format!("showing {shown} of {count} violations; this list is not complete: pass \"limit\": 0 for all"));
-        }
-        if !found.by_box.is_empty() {
-            let n = found.by_box.len();
-            out["judged_by_box"] = json!({"count": n, "parts": found.by_box.iter().take(20).collect::<Vec<_>>(), "message": format!("{n} part(s) have a height but no 3D body, so component clearance took a box round the footprint for them, as Altium does: a part wider than its footprint can touch a neighbour unseen. Give the part a 3D body (part.body.add), or look at those parts yourself")});
-        }
-        Ok(out)
+    }
+    let shown = violations.len();
+    let message = (shown < count).then(|| format!("showing {shown} of {count} violations; this list is not complete: pass \"limit\": 0 for all"));
+    let judged_by_box = (!found.by_box.is_empty()).then(|| {
+        let n = found.by_box.len();
+        json!({"count": n, "parts": found.by_box.iter().take(20).collect::<Vec<_>>(), "message": format!("{n} part(s) have a height but no 3D body, so component clearance took a box round the footprint for them, as Altium does: a part wider than its footprint can touch a neighbour unseen. Give the part a 3D body (part.body.add), or look at those parts yourself")})
     });
+    Ok(DrcResult { count, errors, shown, capped: shown < count, kinds, violations, stale_pours: stale, rules, waived, lapsed_waivers: found.lapsed, message, judged_by_box })
+}
 
 cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF) for a board into `dir` (default: the project's Project Outputs folder). `only` runs one container or output by name. A relative path is taken from the project's folder. Nothing is written when a BOM, pick and place, assembly drawing or IPC-2581 output has errors in the `problems` of reports.bill_of_materials (a part deleted from the schematic, a value that is not the part number's, an alternate with another footprint), or a Gerber, drill or IPC-2581 output is of a board with a pad, via or hole that the Altium import could not hold (pcb.drc lists them as import_loss), so its copper or holes would be wrong; `export_anyway: true` writes them as they are, with the errors in `warnings`.", edits: false, effect: Files,
     example: json!({"board": 0}),
