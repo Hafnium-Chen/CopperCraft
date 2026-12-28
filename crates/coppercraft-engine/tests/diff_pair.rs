@@ -441,6 +441,6 @@ fn a_pair_that_turns_straight_back_is_refused() {
     let mut s = session();
     let before = s.project.boards[0].items.len();
     let e = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U1", "through": [["20mm", "10mm"], ["12mm", "10mm"]]})).unwrap_err().to_string();
-    assert!(e.contains("straight back on itself at (20, 10) mm") && e.contains("through point"), "{e}");
+    assert!(e.contains("straight back on itself at (20.000, 10.000) mm") && e.contains("through point"), "{e}");
     assert_eq!(s.project.boards[0].items.len(), before);
 }
