@@ -142,7 +142,7 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
             if let sch::Kind::Wire { style, .. } | sch::Kind::Bus { style, .. } = &item.kind {
                 let default = if matches!(item.kind, sch::Kind::Bus { .. }) { sch::LineWidth::Large } else { sch::LineWidth::Small };
                 f(g, "Width", "width", Ed::Pick(LINE_WIDTHS), lit(json!(style.width.unwrap_or(default).label())));
-                f(g, "Colour", "colour", color(palette::WIRE), hex(style.color));
+                f(g, "Color", "colour", color(palette::WIRE), hex(style.color));
             }
             let length: f64 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
             f(g, "Vertices", "", Ed::Info, points.len().to_string());
@@ -150,7 +150,7 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
         }
         sch::Kind::NetLabel(l) => {
             f(g, "Net Name", "text", Ed::Text, l.text.clone());
-            f(g, "Colour", "colour", color(palette::NET_LABEL), hex(item.style.color));
+            f(g, "Color", "colour", color(palette::NET_LABEL), hex(item.style.color));
             f(g, "Justification", "justify", Ed::Pick(JUSTIFY), lit(json!(l.justify)));
             turn = Some((angle(l.angle), "angle"));
         }
@@ -159,7 +159,7 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
             f(g, "Style", "style", Ed::Pick(POWER_STYLES), lit(json!(p.style)));
             f(g, "Show Net Name", "show_net", Ed::Check, p.show_net.to_string());
             f(g, "Font Size", "font_size", Ed::Len, len(p.font.height()));
-            f(g, "Colour", "colour", color(palette::POWER), hex(item.style.color));
+            f(g, "Color", "colour", color(palette::POWER), hex(item.style.color));
             turn = Some((angle(p.angle), "angle"));
         }
         sch::Kind::Port(p) => {
@@ -171,9 +171,9 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
             f(g, "Style", "style", Ed::Pick(PORT_STYLE), lit(json!(p.style)));
             f(g, "Alignment", "align", Ed::Pick(PORT_ALIGN), lit(json!(p.align)));
             f(g, "Font Size", "font_size", Ed::Len, len(p.font.height()));
-            f(g, "Border Colour", "border_colour", color(palette::PORT_LINE), hex(item.style.color));
-            f(g, "Fill Colour", "fill_colour", color(palette::PORT_FILL), hex(item.style.fill));
-            f(g, "Text Colour", "text_colour", color(palette::PORT_TEXT), hex(p.text_color));
+            f(g, "Border Color", "border_colour", color(palette::PORT_LINE), hex(item.style.color));
+            f(g, "Fill Color", "fill_colour", color(palette::PORT_FILL), hex(item.style.fill));
+            f(g, "Text Color", "text_colour", color(palette::PORT_TEXT), hex(p.text_color));
         }
         sch::Kind::SheetSymbol(x) => {
             f(g, "Designator", "name", Ed::Text, x.name.clone());
@@ -208,9 +208,9 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
             f("Text Frame", "Border Width", "border_width", Ed::Pick(LINE_WIDTHS), lit(json!(t.style.border_width.unwrap_or(sch::LineWidth::Small).label())));
             f("Text Frame", "Clip To Area", "clip", Ed::Check, t.style.clip.to_string());
             let (fill, border) = t.box_colours((palette::DRAWING_FILL, palette::DRAWING));
-            f("Text Frame", "Border Colour", "border_color", color(border), hex(t.style.border_color));
+            f("Text Frame", "Border Color", "border_color", color(border), hex(t.style.border_color));
             f("Text Frame", "Fill", "fill", Ed::Check, t.fill.to_string());
-            f("Text Frame", "Fill Colour", "fill_color", color(fill), hex(t.style.fill_color));
+            f("Text Frame", "Fill Color", "fill_color", color(fill), hex(t.style.fill_color));
             f("Text Frame", "Note", "note", Ed::Check, t.note.to_string());
             if t.note {
                 f("Text Frame", "Collapsed", "collapsed", Ed::Check, t.style.collapsed.to_string());
@@ -227,7 +227,7 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
         sch::Kind::ParameterSet(p) => {
             f(g, "Name", "name", Ed::Text, p.name.clone());
             for q in &p.params {
-                f("Parameters", &q.name, &q.name, Ed::Text, q.value.clone());
+                f("Parameters", value_label(&q.name), &q.name, Ed::Text, q.value.clone());
             }
             turn = Some((angle(p.angle), "angle"));
         }
@@ -319,7 +319,7 @@ mod tests {
         let get = |i: &sch::Item, l: &str| shared(&[i], false).iter().find(|r| r.label == l).unwrap_or_else(|| panic!("no {l} row")).now.clone();
         let items = &s.project.sheets[0].items;
         assert_eq!((get(&items[0], "X"), get(&items[0], "Y")), ("2700mil".into(), "1300mil".into()));
-        assert_eq!(get(&items[1], "Text Colour"), "#112233");
+        assert_eq!(get(&items[1], "Text Color"), "#112233");
         let mut l = label(1, 0.0, "SDA");
         if let sch::Kind::NetLabel(l) = &mut l.kind {
             l.justify = sch::Justify::TopRight;

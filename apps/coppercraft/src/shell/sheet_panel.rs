@@ -231,7 +231,7 @@ impl<'a> Sheet<'a> {
             });
         }
         self.length(ui, ("Margin", "Margin Width", "margin"), f.margin, TEMPLATE, run);
-        for (label, tip, key, colour, hint) in [("Border", "Border Colour, as #RRGGBB", "border_color", f.border_color, TEMPLATE), ("Paper", "Sheet Colour, as #RRGGBB", "sheet_color", f.sheet_color, "Usual paper")] {
+        for (label, tip, key, colour, hint) in [("Border", "Border color, as #RRGGBB", "border_color", f.border_color, TEMPLATE), ("Paper", "Sheet color, as #RRGGBB", "sheet_color", f.sheet_color, "Usual paper")] {
             rows::row(ui, label, tip, |ui| {
                 let value = colour.map_or(String::new(), |c| format!("#{c:06X}"));
                 if let Some(t) = rows::field(ui, (self.index, key), ui.available_width(), Shown { value: &value, hint, unit: "" }) {
@@ -345,7 +345,7 @@ impl Shell {
         }
         self.sheet_pick_rows(ui, was.open[PICK], &mut folds);
         let Some(s) = Sheet::of(&self.session.project, index, mm) else { return };
-        if rows::fold(ui, "Border, colours and font", if s.is_plain() { TEMPLATE } else { "Changed" }, was.open[LOOK]).clicked() {
+        if rows::fold(ui, "Border, colors and font", if s.is_plain() { TEMPLATE } else { "Changed" }, was.open[LOOK]).clicked() {
             folds.flip(LOOK);
         }
         if was.open[LOOK] {

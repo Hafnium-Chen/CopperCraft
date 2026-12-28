@@ -230,7 +230,7 @@ fn short(label: &str) -> &str {
         "Override Text" => "Override",
         "Column Spacing" => "Column gap",
         "Row Spacing" => "Row gap",
-        "Border Colour" => "Border",
+        "Border Color" => "Border",
         "Hole Size" => "Hole",
         "Stroke Width" => "Stroke",
         "Harness Type" => "Harness",
@@ -326,7 +326,7 @@ impl Look<'_> {
                 }
             }
             Ed::Lines => {
-                let v = rows::row(ui, label, tip, |ui| cell_lines(ui, cells, rows::window_key(ui, format!("{}:{}", self.id, f.prop)), &f.now, ui.available_width() - 10.0));
+                let v = rows::row(ui, label, tip, |ui| cell_lines(ui, cells, format!("{}:{}", self.id, f.prop), &f.now));
                 if let Some(v) = v.filter(|v| v != MIXED) {
                     set(f.ed, json!(v));
                 }
