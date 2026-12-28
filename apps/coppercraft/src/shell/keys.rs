@@ -267,6 +267,9 @@ impl Shell {
     }
 
     pub(super) fn context(&self) -> Context {
+        if !self.doc_open() {
+            return Context::Any;
+        }
         match self.kind() {
             DocKind::Schematic => Context::Schematic,
             DocKind::Pcb => Context::Pcb,
@@ -638,6 +641,9 @@ impl Shell {
 
     /// A command from the keymap (or a dev hook's key): the keys that act on the tool in hand.
     pub(super) fn key_command(&mut self, c: &str) {
+        if !self.doc_open() && matches!(c, "place.backspace" | "place.enter") {
+            return;
+        }
         if c != "edit.properties" {
             self.keys.pcb_tab_selection = None;
         }

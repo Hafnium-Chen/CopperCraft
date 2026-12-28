@@ -53,6 +53,7 @@ mod hole_keepout;
 mod inline_parts;
 mod kept_import_warnings;
 mod missing_buttons;
+mod missing_file;
 mod models_3d;
 mod import_footprint;
 mod no_footprint;

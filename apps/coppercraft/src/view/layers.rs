@@ -107,47 +107,15 @@ pub fn seen_kind(c: &pcb::Component, k: &pcb::Kind, flip: Flip, special: bool) -
 
 /// A primitive of a placed part's footprint in board space, on the layer it lands on.
 pub fn placed_kind(c: &pcb::Component, k: &pcb::Kind, flip: Flip, special: bool) -> pcb::Kind {
-    let pl = c.placement.xf();
-    let mut k = k.clone();
-    let side = |l: pcb::Layer| if pl.mirror { l.other_side(flip) } else { l };
-    match &mut k {
-        pcb::Kind::Track { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
-        pcb::Kind::Arc { layer, arc, .. } => {
-            *layer = side(*layer);
-            let s = pl.apply(arc.start_point());
-            arc.centre = pl.apply(arc.centre);
-            arc.start = ((s.y - arc.centre.y) as f64).atan2((s.x - arc.centre.x) as f64).to_degrees();
-            if pl.mirror {
-                arc.sweep = -arc.sweep;
-            }
-        }
-        pcb::Kind::Pad(pad) => {
-            pad.layer = side(pad.layer);
-            pad.at = pl.apply(pad.at);
-            pad.angle = pl.angle(pad.angle);
-        }
-        pcb::Kind::Via(v) => v.at = pl.apply(v.at),
-        pcb::Kind::Text(t) => {
-            *t = pcb::Text { layer: side(t.layer), ..coppercraft_gerber::font::placed_text(t, &pl) };
-            if special {
-                t.text = part_text::special(c, &t.text);
-            }
-        }
-        pcb::Kind::Region { layer, polygon, .. } => {
-            *layer = side(*layer);
-            polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
-        }
-        pcb::Kind::Fill { layer, a, b, angle } => {
-            *layer = side(*layer);
-            shape::place_fill(a, b, angle, &pl);
-        }
-        pcb::Kind::Pour(_) => {}
-        pcb::Kind::Dimension(d) => {
-            d.layer = side(d.layer);
-            d.transform(&pl);
+    let mut out = coppercraft_render::placed_kind(c, k, flip);
+    if let (pcb::Kind::Text(t), pcb::Kind::Text(own)) = (&mut out, k) {
+        if special {
+            t.text = part_text::special(c, &own.text);
+        } else {
+            t.text.clone_from(&own.text);
         }
     }
-    k
+    out
 }
 
 pub(super) fn bottom_side(l: pcb::Layer) -> bool {

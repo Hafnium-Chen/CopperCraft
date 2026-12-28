@@ -3,7 +3,7 @@
 
 use coppercraft_drc::world::{Shape, World, distance};
 use coppercraft_drc::{Info, ItemRef};
-use coppercraft_geom::{Coord, Point, Rect, pt};
+use coppercraft_geom::{Coord, Point, Rect, convex_hull, pt};
 use coppercraft_model::pcb::{self, Board, NetId};
 use coppercraft_model::rules::{Clearances, ObjectInfo, ObjectKind, RuleKind, of_kind};
 use rstar::primitives::{GeomWithData, Rectangle};
@@ -229,28 +229,6 @@ impl<'a> Field<'a> {
 pub(crate) fn octagon_hull(points: impl Iterator<Item = Point>, r: Coord) -> Vec<Point> {
     let k = (r as f64 * (std::f64::consts::SQRT_2 - 1.0)).ceil() as Coord + 1;
     let oct = [pt(r, -k), pt(r, k), pt(k, r), pt(-k, r), pt(-r, k), pt(-r, -k), pt(-k, -r), pt(k, -r)];
-    let mut pts: Vec<Point> = points.flat_map(|p| oct.map(|o| p + o)).collect();
-    convex_hull(&mut pts)
-}
-
-/// Monotone chain, counter-clockwise, no collinear points.
-pub(crate) fn convex_hull(pts: &mut Vec<Point>) -> Vec<Point> {
-    pts.sort_by_key(|p| (p.x, p.y));
-    pts.dedup();
-    if pts.len() < 3 {
-        return pts.clone();
-    }
-    let mut h: Vec<Point> = Vec::with_capacity(pts.len() * 2);
-    for pass in 0..2 {
-        let start = h.len();
-        let it: Box<dyn Iterator<Item = &Point>> = if pass == 0 { Box::new(pts.iter()) } else { Box::new(pts.iter().rev()) };
-        for &p in it {
-            while h.len() >= start + 2 && (h[h.len() - 1] - h[h.len() - 2]).cross(p - h[h.len() - 2]) <= 0 {
-                h.pop();
-            }
-            h.push(p);
-        }
-        h.pop();
-    }
-    h
+    let pts: Vec<Point> = points.flat_map(|p| oct.map(|o| p + o)).collect();
+    convex_hull(pts)
 }
