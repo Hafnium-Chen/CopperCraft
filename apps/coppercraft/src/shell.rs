@@ -1099,6 +1099,7 @@ impl eframe::App for Shell {
         self.cross_frame();
         self.cross_follow(&ctx);
         self.auto_panels();
+        self.open_dropped(&ctx);
         self.jobs_frame(&ctx);
         self.windows_frame(&ctx);
         self.updates_frame(&ctx);
