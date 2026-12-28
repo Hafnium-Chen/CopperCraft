@@ -6,7 +6,7 @@ use super::tools::Tool;
 use super::{DocKind, Shell, docking, icons, keys, outline, soon};
 use coppercraft_engine::Sel;
 use egui::epaint::Shadow;
-use egui::{Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, RectAlign, Response, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, RectAlign, Response, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 
 /// A button is this wide and high; one with a list gives its right end to the corner mark.
 const CELL: egui::Vec2 = vec2(36.0, 32.0);
@@ -168,9 +168,9 @@ fn cell(ui: &mut Ui, r: Rect, c: &Cell, look: &Look, font: &FontId) -> Option<(R
     let (left, right) = r.split_left_right_at_x(r.right() - CORNER);
     let button = ui.interact(if c.list.is_some() { left } else { r }, id, Sense::click());
     let corner = c.list.map(|_| ui.interact(right, id.with("corner"), Sense::click()));
-    button.widget_info(|| WidgetInfo::selected(WidgetType::Button, c.able, c.on, c.name));
+    button.widget_info(|| WidgetInfo::selected(egui::Role::Button, c.able, c.on, c.name));
     if let (Some(corner), Some(list)) = (&corner, c.list) {
-        corner.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{list} tools")));
+        corner.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("{list} tools")));
     }
     let p = ui.painter();
     if button.hovered() || corner.as_ref().is_some_and(Response::hovered) {
@@ -238,7 +238,7 @@ fn list(ui: &mut Ui, title: &str, entries: &[Entry], shortcut: impl Fn(&str) -> 
     let mut chosen = None;
     for (i, e) in entries.iter().enumerate() {
         let (r, row) = ui.allocate_exact_size(vec2(width, 22.0), Sense::click());
-        row.widget_info(|| WidgetInfo::selected(WidgetType::Button, e.why.is_none(), e.on, &e.node.label));
+        row.widget_info(|| WidgetInfo::selected(egui::Role::Button, e.why.is_none(), e.on, &e.node.label));
         let p = ui.painter();
         if row.hovered() || row.has_focus() {
             let r = r.shrink2(vec2(1.0, 0.0));
