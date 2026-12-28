@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 pub(super) const LAYER_GROUPS: [&str; 4] = ["Both Sides", "Inner Layers", "Mechanical Layers", "Other Layers"];
 
 /// The Both Sides rows: each kind's name.
-const PAIR_NAMES: [&str; 4] = ["Copper", "Overlay", "Solder Mask", "Paste"];
+const PAIR_NAMES: [&str; 4] = ["Copper", "Silkscreen", "Solder Mask", "Paste"];
 
 /// What part of a Both Sides row its kind name takes; the two cells share the rest.
 const PAIR_NAME: f32 = 0.4;
@@ -453,8 +453,8 @@ mod tests {
             let paired = [
                 (Copper(0), "Copper", false),
                 (bottom, "Copper", true),
-                (TopOverlay, "Overlay", false),
-                (BottomOverlay, "Overlay", true),
+                (TopOverlay, "Silkscreen", false),
+                (BottomOverlay, "Silkscreen", true),
                 (TopSolder, "Solder Mask", false),
                 (BottomSolder, "Solder Mask", true),
                 (TopPaste, "Paste", false),
@@ -487,7 +487,7 @@ mod tests {
     fn every_default_layer_is_grouped_once() {
         let ids: Vec<_> = crate::shell::default_layers().iter().map(|l| l.id).collect();
         let g = group_layers(&ids, |_, _| true);
-        assert_eq!(g.pairs.iter().map(|p| PAIR_NAMES[p.kind]).collect::<Vec<_>>(), ["Copper", "Overlay", "Solder Mask", "Paste"]);
+        assert_eq!(g.pairs.iter().map(|p| PAIR_NAMES[p.kind]).collect::<Vec<_>>(), ["Copper", "Silkscreen", "Solder Mask", "Paste"]);
         let mut seen: Vec<usize> = g.pairs.iter().flat_map(|p| [p.top, p.bottom]).flatten().collect();
         seen.extend_from_slice(&g.inner);
         seen.extend_from_slice(&g.mechanical);

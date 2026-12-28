@@ -317,25 +317,11 @@ pub struct Layer {
     pub visible: bool,
 }
 
-/// The default PCB layer tab order and colours an Altium user reads at a glance.
+/// The layer tabs before a board is shown: those of a new two-layer board.
 fn default_layers() -> Vec<Layer> {
-    use pcb::Layer as L;
-    let l = |name, id| Layer { name, id, color: view::layer_color(id, 2), visible: true };
-    vec![
-        l("Top Layer", L::Copper(0)),
-        l("Bottom Layer", L::Copper(1)),
-        l("Mechanical 1", L::Mechanical(1)),
-        l("Top Overlay", L::TopOverlay),
-        l("Bottom Overlay", L::BottomOverlay),
-        l("Top Paste", L::TopPaste),
-        l("Bottom Paste", L::BottomPaste),
-        l("Top Solder", L::TopSolder),
-        l("Bottom Solder", L::BottomSolder),
-        l("Drill Guide", L::DrillGuide),
-        l("Keep-Out Layer", L::KeepOut),
-        l("Drill Drawing", L::DrillDrawing),
-        l("Multi-Layer", L::MultiLayer),
-    ]
+    let mut layers = vec![];
+    sync_layers(&mut layers, &mut 0, view::board_layers(&pcb::Board::default(), &[]), 2);
+    layers
 }
 
 /// Make the layer tabs `tabs`, keeping each layer's visibility and the current layer when it
@@ -745,6 +731,7 @@ impl Shell {
         if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.fpm_command(command) || self.usym_command(command) || self.sx_command(command) || self.component_command(command) || self.schlib_command(command) || self.help_command(command) || self.tiles_command(command) || self.pn_command(command) {
             return;
         }
+        self.v3_fit(command);
         if self.plan_command(command) || self.tool_command(command) || self.view_cmd(command) || self.v3_command(command) {
             return;
         }
