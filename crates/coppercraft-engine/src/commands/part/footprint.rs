@@ -296,6 +296,7 @@ cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Re
         #[derive(Deserialize)]
         struct A { part: String, kind: String, #[serde(default)] dims: Value, #[serde(default)] density: String }
         let a: A = params("part.footprint.generate", v)?;
+        crate::refuse_unknown("part.footprint.generate", "dims.", &a.dims, coppercraft_parts::ipc::dims_of(&a.kind))?;
         let density = coppercraft_parts::ipc::Density::parse(&a.density).map_err(Error::Refused)?;
         let (fp, record) = coppercraft_parts::ipc::generate_at(&a.kind, &a.dims, density).map_err(Error::Refused)?;
         let mut fp = fp;
