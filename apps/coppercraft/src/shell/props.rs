@@ -165,7 +165,7 @@ pub fn field_row(ui: &mut Ui, id: &str, f: &Field, tip: &str) -> Option<Value> {
                 now => (now, "Default"),
             };
             tool_rows::color_swatch(ui, value, default);
-            rows::field(ui, &format!("{id}.{}", f.prop), ui.available_width(), Shown { value, hint, unit }).map(|t| json!(t))
+            rows::field(ui, format!("{id}.{}", f.prop), ui.available_width(), Shown { value, hint, unit }).map(|t| json!(t))
         }),
         ed => rows::row(ui, label, tip, typed).map(|t| json!(if ed == Ed::Len { with_unit(&t, false) } else { t })),
     }
