@@ -8,8 +8,13 @@
 //! A new field on a saved type belongs here: add it to the newest number while no release writes
 //! that, and to a new number after.
 
-use super::{BOARD_FORMAT, SHEET_FORMAT};
-use crate::{pcb, sch};
+use super::{BOARD_FORMAT, PROJECT_FORMAT, SHEET_FORMAT};
+use crate::{Project, pcb, sch};
+
+/// `ccprj 2`: the font new text starts with.
+pub(super) fn of_project(p: &Project) -> &'static str {
+    if p.font.is_default() { "ccprj 1" } else { PROJECT_FORMAT }
+}
 
 /// `ccsch 2`: a symbol whose other display modes have their own pins, and the
 /// types of a parameter set's parameters.
@@ -35,10 +40,10 @@ pub(super) fn of_sheet(s: &sch::Sheet) -> &'static str {
 ///
 /// `ccpcb 3`: a polygon's smallest piece of copper, and dead copper taken out of one without a net.
 ///
-/// `ccpcb 4`: tracks with settings of their own in the Altium file, how a via is closed up (IPC-4761), and the fonts of [`for_fonts`].
+/// `ccpcb 4`: tracks with settings of their own in the Altium file, how a via is closed up (IPC-4761), in a footprint too, and the fonts of [`for_fonts`].
 pub(super) fn of_board(b: &pcb::Board) -> &'static str {
-    let closed = |i: &crate::Shared<pcb::Item>| matches!(&i.kind, pcb::Kind::Via(v) if v.mask.protection.is_some());
-    if !b.own_settings.is_empty() || b.items.iter().chain(&b.shelved).any(closed) {
+    let closed = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Via(v) if v.mask.protection.is_some());
+    if !b.own_settings.is_empty() || b.items.iter().chain(&b.shelved).any(|i| closed(i)) || b.components.iter().any(|c| c.footprint.items.iter().any(closed)) {
         return BOARD_FORMAT;
     }
     let item = |i: &pcb::Item| match &i.kind {
