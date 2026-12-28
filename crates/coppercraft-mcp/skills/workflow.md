@@ -420,7 +420,8 @@ A project imported by an older version keeps the pin's own name: import it again
    (no copper, outline and settings kept) and `restore_selected {"ids": [..]}` / `restore_all_polygons` bring them back, refilled and selected.
    `pcb.pour.list {"board": 0}` gives the pours in pour order with `id`, `net`, `layer` and `state` ("poured", "out of date", "empty",
    "shelved"); where pours overlap the earlier one takes the copper. A pour drawn wholly inside one of another net on its layer always goes before it, whatever
-   their `order`, and lists it in `inside`. A new pour goes first, or just below the pours it is drawn round;
+   their `order`, and lists it in `inside`.
+   An Altium import also numbers a pour that is at least 60 % inside a larger one of another net to go just before it, as Altium fills them, so `order` can differ from the file's. A new pour goes first, or just below the pours it is drawn round;
    `"order": 0` in `pcb.pour.add` names its place, the lowest pouring first, and the pours from there on move down.
    `pcb.pour.reorder {"board": 0, "ids": [51, 50]}` (every pour once, first poured first) changes who wins where pours only partly overlap (`notes` says where the order does nothing), and
    `pcb.pour.smallest_first {"board": 0}` puts the small pours of each layer before the big ones round them. A pour with `blocked_by` can never

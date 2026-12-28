@@ -77,7 +77,7 @@ pub(crate) struct Joined {
 /// pieces can be apart, and for a pad with a hole that is not plated.
 pub(crate) fn joined(board: &Board) -> Vec<Option<Joined>> {
     let cx = Ctx::flatten(board, &[]);
-    let mut uf = touching(&cx, cx.copper_islands());
+    let mut uf = cx.connected();
     let mut reach: HashMap<usize, Coord> = HashMap::new();
     for (i, o) in cx.objs.iter().enumerate().filter(|(_, o)| cx.infos[o.info].kind == ObjectKind::Polygon) {
         let (r, b) = (reach.entry(uf.find(i)).or_default(), o.geo.bbox);
@@ -91,31 +91,6 @@ pub(crate) fn joined(board: &Board) -> Vec<Option<Joined>> {
         }
     }
     out
-}
-
-/// `uf` with the copper of one net that touches joined, layer by layer.
-fn touching(cx: &Ctx, mut uf: Uf) -> Uf {
-    let objs = &cx.objs;
-    for layer in 0..cx.copper.count() {
-        let mut idx: Vec<usize> = (0..objs.len()).filter(|&i| objs[i].layer == layer && objs[i].net.is_some()).collect();
-        idx.sort_by_key(|&i| objs[i].geo.bbox.min.x);
-        for (k, &i) in idx.iter().enumerate() {
-            let bi = objs[i].geo.bbox.inflate(TOUCH as Coord);
-            for &j in &idx[k + 1..] {
-                let bj = objs[j].geo.bbox;
-                if bj.min.x > bi.max.x {
-                    break;
-                }
-                if bj.min.y > bi.max.y || bj.max.y < bi.min.y || objs[i].net != objs[j].net || uf.find(i) == uf.find(j) {
-                    continue;
-                }
-                if geom::touches(&objs[i].geo, &objs[j].geo, TOUCH) {
-                    uf.union(i, j);
-                }
-            }
-        }
-    }
-    uf
 }
 
 /// The closest pair of points between two islands, as its squared distance and the two points.
@@ -163,7 +138,7 @@ fn lines(board: &Board, before: Option<&Board>) -> Vec<Rat> {
     for (i, k) in before.map(|b| refilled(&cx, b)).unwrap_or_default() {
         uf.union(i, k);
     }
-    let mut uf = touching(&cx, uf);
+    let mut uf = cx.touching(uf);
     // Per net, the pad centres of each island; and where in the net's list an island is.
     let mut nets: HashMap<NetId, Vec<(usize, Vec<Point>)>> = HashMap::new();
     let mut places: HashMap<(NetId, usize), usize> = HashMap::new();

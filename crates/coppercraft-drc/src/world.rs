@@ -176,20 +176,9 @@ impl World {
         let mut uf = Uf::new(objs.len());
         let pads: Vec<_> = objs.iter().enumerate().filter(|(_, o)| o.is_pad).map(|(i, o)| (o.info, i)).collect();
         // The copies of one via or plated pad on several layers are one.
-        let mut first = HashMap::new();
-        for (i, o) in objs.iter().enumerate().filter(|(_, o)| self.infos[o.info].kind != ObjectKind::Polygon && !self.unplated.contains(&o.info)) {
-            uf.union(i, *first.entry(o.info).or_insert(i));
-        }
-        let mut order: Vec<usize> = (0..objs.len()).collect();
-        order.sort_by_key(|&i| (objs[i].layer, objs[i].shape.bbox.min.x));
-        for (k, &i) in order.iter().enumerate() {
-            let a = objs[i];
-            for &j in order[k + 1..].iter().take_while(|&&j| objs[j].layer == a.layer && objs[j].shape.bbox.min.x <= a.shape.bbox.max.x + 1) {
-                if a.shape.bbox.inflate(1).intersects(&objs[j].shape.bbox) && uf.find(i) != uf.find(j) && distance_within(&a.shape, &objs[j].shape, TOUCH + 1.0).is_some_and(|d| d.0 <= TOUCH) {
-                    uf.union(i, j);
-                }
-            }
-        }
+        let whole = |o: &Copper| self.infos[o.info].kind != ObjectKind::Polygon && !self.unplated.contains(&o.info);
+        connected::join_copies(&mut uf, objs.iter().enumerate().filter(|(_, o)| whole(o)).map(|(i, o)| (o.info, i)));
+        connected::join_touching(&mut uf, objs.iter().enumerate().map(|(at, o)| connected::Piece { at, layer: o.layer, group: net, geo: &o.shape }).collect());
         let roots: HashSet<usize> = pad_islands(&pads, &self.unplated, &mut uf).into_iter().map(|p| p.0).collect();
         ((0..objs.len()).map(|i| (at[i], uf.find(i))).collect(), roots.len())
     }
