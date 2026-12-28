@@ -807,6 +807,7 @@ dependencies = [
  "coppercraft-route",
  "coppercraft-update",
  "coppercraft-vcs",
+ "coppercraft-view",
  "earcutr",
  "eframe",
  "egui",
@@ -1201,6 +1202,24 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "coppercraft-view"
+version = "0.2.2"
+dependencies = [
+ "coppercraft-3d",
+ "coppercraft-connect",
+ "coppercraft-engine",
+ "coppercraft-gerber",
+ "coppercraft-model",
+ "coppercraft-parts",
+ "coppercraft-render",
+ "earcutr",
+ "egui",
+ "image",
+ "rstar",
+ "serde_json",
 ]
 
 [[package]]

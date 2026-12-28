@@ -11,7 +11,7 @@
 mod colors;
 mod schematic;
 mod updates;
-pub use colors::{board_colors, layer_color, set_board_colors, set_layer_color};
+pub use colors::{board_colors, install_user_colors, set_board_colors, set_layer_color};
 pub use schematic::{Show, break_gap, break_show, reset_designators};
 #[cfg(test)]
 pub use schematic::{Cut, set_break_wire, set_reset_designators};

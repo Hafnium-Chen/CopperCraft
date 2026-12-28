@@ -538,6 +538,7 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(ctx: &egui::Context, open: Option<std::path::PathBuf>) -> Self {
+        #[cfg(test)] prefs::install_user_colors();
         ctx.add_plugin(view::budget::Guard::default());
         accent::set_dark(prefs::get().dark);
         prefs::apply_theme(ctx);
