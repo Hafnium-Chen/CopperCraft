@@ -102,6 +102,13 @@ fn hidden(path: &Path, tag: &str) -> PathBuf {
     path.with_file_name(format!(".{name}.{tag}{}", std::process::id()))
 }
 
+/// Remove the new files copied so far, and the one that failed.
+fn forget(swaps: &[Swap], failed: &Path) {
+    for new in swaps.iter().map(|s| s.new.as_path()).chain([failed]) {
+        let _ = std::fs::remove_file(new);
+    }
+}
+
 /// Copy every new file beside its target, then rename them into place. If any step fails, remove
 /// what this run made and put the old files back.
 fn install(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)]) -> Result<()> {
@@ -114,17 +121,11 @@ fn install(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)]) -> Re
         if let Some(parent) = to.parent()
             && let Err(e) = std::fs::create_dir_all(parent)
         {
-            for s in &swaps {
-                let _ = std::fs::remove_file(&s.new);
-            }
-            let _ = std::fs::remove_file(&new);
+            forget(&swaps, &new);
             return Err(Error::Refused(format!("could not make {}: {e}", parent.display())));
         }
         if let Err(e) = std::fs::copy(temp.join(rel), &new) {
-            for s in &swaps {
-                let _ = std::fs::remove_file(&s.new);
-            }
-            let _ = std::fs::remove_file(&new);
+            forget(&swaps, &new);
             return Err(Error::Refused(format!("could not write {name} into {}: {e}", target.display())));
         }
         let had_old = to.is_file();

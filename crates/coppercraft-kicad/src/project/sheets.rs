@@ -184,19 +184,20 @@ impl Tree {
     pub fn split_units(&mut self, project: &str) {
         let at: HashMap<String, usize> = self.uses.iter().enumerate().map(|(i, u)| (u.path.clone(), i)).collect();
         let parent: Vec<Option<usize>> = self.uses.iter().map(|u| u.above.last().and_then(|_| u.path.rsplit_once('/').and_then(|(p, _)| at.get(p).copied()))).collect();
-        let mut children: Vec<Vec<(String, usize)>> = vec![vec![]; self.uses.len()];
+        type Below = Vec<(String, usize)>;
+        let mut children: Vec<Below> = vec![vec![]; self.uses.len()];
         for (i, p) in parent.iter().enumerate() {
             if let Some(p) = *p {
                 let id = self.uses[i].path.rsplit('/').next().unwrap_or("").to_string();
                 children[p].push((id, i));
             }
         }
-        let mut seen: HashMap<(usize, Vec<u32>, Vec<(String, usize)>), usize> = HashMap::new();
+        let mut seen: HashMap<(usize, Vec<u32>, Below), usize> = HashMap::new();
         let mut class = vec![0usize; self.uses.len()];
         for i in (0..self.uses.len()).rev() {
             let u = &self.uses[i];
             let units: Vec<u32> = self.files[u.file].root.find_all("symbol").map(|n| unit_at(n, &u.path, project)).collect();
-            let mut below: Vec<(String, usize)> = children[i].iter().map(|(id, c)| (id.clone(), class[*c])).collect();
+            let mut below: Below = children[i].iter().map(|(id, c)| (id.clone(), class[*c])).collect();
             below.sort();
             let next = seen.len();
             class[i] = *seen.entry((u.file, units, below)).or_insert(next);

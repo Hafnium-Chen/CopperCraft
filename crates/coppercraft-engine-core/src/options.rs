@@ -187,10 +187,10 @@ pub fn refuse_unknown(command: &str, prefix: &str, given: &Value, known: &[&str]
     let Some(o) = given.as_object().filter(|_| !known.is_empty()) else { return Ok(()) };
     let mut wrong = vec![];
     for k in o.keys() {
-        if known.iter().any(|n| *n == k.as_str()) {
+        if known.contains(&k.as_str()) {
             continue;
         }
-        let near = known.iter().filter_map(|n| Some((distance(k.as_str(), *n)?, *n))).min().map(|(_, n)| format!("{prefix}{n}"));
+        let near = known.iter().filter_map(|n| Some((distance(k.as_str(), n)?, *n))).min().map(|(_, n)| format!("{prefix}{n}"));
         wrong.push(refusal(command, &format!("{prefix}{k}"), near.as_deref()));
     }
     if wrong.is_empty() { Ok(()) } else { Err(crate::Error::Refused(wrong.join("; "))) }
