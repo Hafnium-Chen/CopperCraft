@@ -2,14 +2,13 @@
 //! of its source documents, libraries, variants and outputs, with narrow check and git marks at
 //! the right edge. Altium's right-click menus are on every row that has one.
 
-use super::Page;
 use super::project_find::Hit;
 use super::project_libs::{self, Lib, LibDo, Made};
 use super::project_nodes::{At, Facts, Folds, Group, Line, Node, What, flatten, fold_all, tree};
 use crate::shell::panel_rows::{Fold, Glyph, ROW, Row, heading, line_text, tool};
 use crate::shell::prop_rows;
 use crate::shell::footprint_tools::{What as FpAsk, parts_text};
-use crate::shell::{DocKind, Shell, gerber_doc, outjob_doc, panel_fields, soon};
+use crate::shell::{DocKind, Page, Shell, gerber_doc, outjob_doc, panel_fields, soon};
 use coppercraft_engine::commands::footprint;
 use egui::{Id, Key, Modifiers, Response, Stroke, Ui, vec2};
 use serde_json::json;
