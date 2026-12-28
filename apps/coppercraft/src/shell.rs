@@ -3,6 +3,7 @@
 //! document, the layer tabs along the bottom. Drawn with our own glyphs.
 
 mod accel;
+pub(crate) mod accent;
 mod agents;
 mod altium_watch;
 mod annotation;
@@ -552,7 +553,7 @@ pub struct Shell {
 impl Shell {
     pub fn new(ctx: &egui::Context, open: Option<std::path::PathBuf>) -> Self {
         ctx.add_plugin(view::budget::Guard::default());
-        solidcraft_theme::set_dark(prefs::get().dark);
+        accent::set_dark(prefs::get().dark);
         prefs::apply_theme(ctx);
         icons::install();
         kit_text::install();
