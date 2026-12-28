@@ -436,7 +436,7 @@ fn kicad_reads_repeated_sheets_with_their_channel_names() {
     assert!(wrong.is_empty(), "{wrong}");
 }
 
-/// A repeated sheet in Global scope: the label joins the channels as our netlist does, the power net is shared, and the label keeps its drawn text.
+/// A repeated sheet in Global scope: its label joins the channels under the name as drawn, in our netlist and in KiCad's.
 #[test]
 fn a_repeated_sheets_label_stays_as_drawn_in_global_scope() {
     let mut top = Draw::new(1, "Top");
@@ -460,6 +460,10 @@ fn a_repeated_sheets_label_stays_as_drawn_in_global_scope() {
     assert_eq!(labels, [("global_label", "SIG".to_string())]);
     assert!(text.contains("(power global)"), "{text}");
     assert!(root.find_all("symbol").any(|s| s.find_all("property").any(|f| f.arg(0) == Some("Value") && f.arg(1) == Some("GND"))), "{text}");
+    match kicad_cli() {
+        Some(cli) => assert_eq!(differences(&cli, &p, "repeated-label"), None),
+        None => eprintln!("kicad-cli not found, skipping"),
+    }
 }
 
 /// The symbols of a written sheet by reference: (dnp, on_board, the references of its instances).
