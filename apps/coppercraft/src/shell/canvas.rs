@@ -52,6 +52,9 @@ impl Shell {
     }
 
     pub(super) fn canvas(&mut self, ui: &mut egui::Ui, over_panel: bool) {
+        if !self.doc_open() {
+            return;
+        }
         self.fp_banner(ui);
         let whole = ui.available_rect_before_wrap();
         if self.pe_canvas(ui, over_panel) {

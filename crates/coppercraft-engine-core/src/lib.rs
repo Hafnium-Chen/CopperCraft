@@ -135,7 +135,7 @@ impl Sel {
 
 mod discard;
 mod options;
-pub use options::{Unknown, unknown};
+pub use options::{Unknown, refuse_unknown, unknown};
 pub use discard::{DISCARD, DiscardPlan};
 mod document_changes;
 mod make_way;
@@ -157,6 +157,8 @@ pub const PREVIEWS: &[&str] = &["edit.move", "pcb.drag", "pcb.text.move", "sch.c
 pub struct Session {
     pub project: Project,
     document_baseline: Option<document_changes::Baseline>,
+    /// A recovery could not read the saved project, so the baseline is empty rather than the file.
+    document_baseline_unreadable: bool,
     /// Each open part as it was opened or last saved, by id.
     saved_parts: std::collections::HashMap<String, coppercraft_parts::Part>,
     project_generation: u64,
@@ -291,7 +293,7 @@ impl Session {
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
         options::learn(registry.iter().map(|c| ((c.example)(), c.help)));
-        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
+        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
         s.refresh_stamp();
         s
     }
@@ -346,7 +348,9 @@ impl Session {
         self.path = path;
         (self.way, self.ids_saved) = (None, 0);
         if let Some(header) = self.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()) {
-            self.project.left.know(&header, &[]);
+            // A listed file that was not there stays listed when the project is saved.
+            let missing = coppercraft_model::file::missing_documents(&self.project, &header);
+            self.project.left.know(&header, &missing);
         }
         self.find_originals();
         self.see_disk();
@@ -365,6 +369,7 @@ impl Session {
         self.dirty = false;
         self.reset_history();
         self.refresh_stamp();
+        self.document_baseline_unreadable = false;
         self.record_saved_documents();
     }
 
@@ -636,6 +641,7 @@ impl Session {
         if !cmd.edits {
             let result = (cmd.run)(self, params);
             if result.is_ok() && matches!(id, "project.save" | "project.save_as") {
+                self.document_baseline_unreadable = false;
                 self.record_saved_documents();
             }
             return result.map(said);
@@ -800,7 +806,7 @@ impl Session {
         self.project.left = saved.project.left;
         self.ids_saved = self.ids_saved.max(saved.ids_saved);
         self.project.next_id = self.project.next_id.max(self.ids_saved);
-        (self.path, self.on_disk, self.document_baseline, self.waiting) = (saved.path, saved.on_disk, saved.document_baseline, saved.waiting);
+        (self.path, self.on_disk, self.document_baseline, self.document_baseline_unreadable, self.waiting) = (saved.path, saved.on_disk, saved.document_baseline, saved.document_baseline_unreadable, saved.waiting);
         (self.part_files, self.seen_parts) = (saved.part_files, saved.seen_parts);
         self.load_project_parts();
         self.move_history();
