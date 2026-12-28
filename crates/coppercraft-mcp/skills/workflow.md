@@ -305,10 +305,11 @@ A project imported by an older version keeps the pin's own name: import it again
    `pcb.flip {"items": [{"in": "board", "board": 0, "id": 40}]}`; run it again to bring it back to the top.
    `pcb.place.fill` draws a copper rectangle; `pcb.place.keepout {"board": 0, "a": .., "b": ..}` marks an area copper must
    stay out of (pours flow around it; pcb.drc reports `keep_out` for anything else inside).
-   A track, arc or fill drawn on the `keepout` layer keeps copper away by the Clearance rule's distance too: `keep_out` then
-   gives the distance, for pours as well. Pours keep that distance when they are repoured, but the router does not see such a
-   shape and may cross it, so run pcb.drc after routing. (`pcb.place.drawing_line` and `pcb.place.keepout` make keepout regions
-   on that layer, which the router goes round.) Planes and copper text may cross it, and so may copper with a Clearance rule of gap 0 for `IsKeepOut`.
+   A track, arc, fill or copper region drawn on the `keepout` layer keeps copper away by the Clearance rule's distance too:
+   `keep_out` then gives the distance, for pours as well. Pours and the router keep that distance. Only a shape that keeps out
+   some kinds of object alone is not seen by the router, so run pcb.drc after routing. (`pcb.place.drawing_line` and
+   `pcb.place.keepout` make keepout regions on that layer.) Planes and copper text may cross it, and so may copper with a
+   Clearance rule of gap 0 for `IsKeepOut`.
    (In the app, a tool that takes two points, on a sheet or a board, takes two clicks or one drag. Esc or a right click
    during the drag drops the shape and keeps the tool.)
    A plain line on any one layer, on no net: `pcb.place.drawing_line {"board": 0, "layer": "mechanical1", "points": [..],
