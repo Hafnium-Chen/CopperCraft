@@ -8,7 +8,7 @@ use super::project_marks::{Check, Checks, Entry, Git};
 use crate::shell::panel_rows::{Fold, Glyph};
 use crate::shell::DocKind;
 use coppercraft_model::Project;
-use coppercraft_model::file::DocNames;
+use coppercraft_model::file::{DocNames, Entry as Listed, listed_name};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -36,6 +36,8 @@ pub(super) enum What {
     Project,
     Sources,
     Doc(DocKind, usize),
+    /// A listed sheet or board whose file is not on disk.
+    Missing,
     Libraries,
     Lib(usize),
     Variants,
@@ -82,6 +84,8 @@ pub(super) struct Facts<'a> {
     pub jobs: &'a [PathBuf],
     /// The folder of a saved project.
     pub dir: Option<&'a Path>,
+    /// Listed sheets and boards whose files were not there when the project opened.
+    pub missing: &'a [Listed],
     /// The project file itself is not saved.
     pub dirty: bool,
     pub checks: &'a Checks,
@@ -147,6 +151,10 @@ pub(super) fn tree(p: &Project, f: &Facts) -> Vec<Node> {
     }
     for (i, b) in p.boards.iter().enumerate() {
         doc(&mut t, sources, DocKind::Pcb, i, b.id.0, (&b.name, &b.file), f.names.boards.get(i), if b.arrays.is_empty() { Glyph::Board } else { Glyph::Panel });
+    }
+    for e in f.missing {
+        let node = t.add(Some(sources), What::Missing, format!("missing:{}", e.rel), if e.sheet { Glyph::Sheet } else { Glyph::Board }, listed_name(&e.rel));
+        node.file = e.rel.clone();
     }
 
     let libs = t.folder(0, What::Libraries, "libs", "Component Libraries");

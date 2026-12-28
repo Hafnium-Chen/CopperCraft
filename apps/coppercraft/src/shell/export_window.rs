@@ -684,7 +684,7 @@ mod tests {
     #[test]
     fn a_folder_is_shown_from_home_on() {
         let home = Some(Path::new("/Users/me"));
-        assert_eq!(short_path(Path::new("/Users/me/a/kicad"), home), "~/a/kicad".replace('/', std::path::MAIN_SEPARATOR_STR));
+        assert_eq!(short_path(&Path::new("/Users/me").join("a").join("kicad"), home), "~/a/kicad".replace('/', std::path::MAIN_SEPARATOR_STR));
         assert_eq!(short_path(Path::new("/Users/meg/kicad"), home), "/Users/meg/kicad");
         assert_eq!(short_path(Path::new("/tmp/kicad"), Some(Path::new("/"))), "/tmp/kicad");
         let long = short_path(Path::new(&format!("/tmp/{}/gerbers", "x".repeat(80))), home);

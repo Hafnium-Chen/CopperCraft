@@ -1,6 +1,6 @@
 //! Making parts that are not in the library yet.
 
-use crate::{no_params, Command, Error, Result, Session, params};
+use crate::{no_params, refuse_unknown, Command, Error, Result, Session, params};
 use coppercraft_model::Param;
 use coppercraft_parts::make::{self, PinSpec, Recipe};
 use serde::Deserialize;
@@ -89,8 +89,11 @@ pub(super) fn build_part_on(s: &Session, a: &Value, drawn: Option<coppercraft_mo
         // Datasheet numbers through the IPC-7351B equations, as part.footprint.generate.
         Some(FootprintArg::Gen(v)) if v.get("ipc").is_some() => {
             let kind = v["ipc"].as_str().ok_or_else(|| Error::Refused(format!("`ipc` is a package kind: {}", coppercraft_parts::ipc::KINDS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))))?;
+            refuse_unknown("library.create_part", "footprint.", &v, &["ipc", "dims", "density"])?;
+            let dims = v.get("dims").unwrap_or(&Value::Null);
+            refuse_unknown("library.create_part", "footprint.dims.", dims, coppercraft_parts::ipc::dims_of(kind))?;
             let density = coppercraft_parts::ipc::Density::parse(v.get("density").and_then(Value::as_str).unwrap_or("")).map_err(Error::Refused)?;
-            let (fp, record) = coppercraft_parts::ipc::generate_at(kind, v.get("dims").unwrap_or(&Value::Null), density).map_err(Error::Refused)?;
+            let (fp, record) = coppercraft_parts::ipc::generate_at(kind, dims, density).map_err(Error::Refused)?;
             if let Some(number) = record["dims"]["ep_name"].as_str()
                 && !pins.iter().any(|pin| pin.number == number)
             {
@@ -103,6 +106,11 @@ pub(super) fn build_part_on(s: &Session, a: &Value, drawn: Option<coppercraft_mo
         }
         Some(FootprintArg::Gen(v)) => {
             let g = v.get("generator").and_then(Value::as_str).ok_or_else(|| Error::Refused(format!("`footprint` is {{\"generator\": name, ...params}} or a library part id; generators: {}", coppercraft_parts::generate::GENERATORS.iter().map(|g| g.0).collect::<Vec<_>>().join(", "))))?;
+            // An unknown generator has no names to check: `footprint_for` says which ones there are.
+            let known = coppercraft_parts::generate::params_of(g);
+            if !known.is_empty() {
+                refuse_unknown("library.create_part", "footprint.", &v, &[known, &["generator"]].concat())?;
+            }
             let mut fp = coppercraft_parts::generate::footprint_for(g, &v).map_err(Error::Refused)?;
             super::part_3d::add_estimated_body(&mut fp);
             fp

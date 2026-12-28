@@ -182,6 +182,20 @@ pub(crate) fn refusal(command: &str, option: &str, meant: Option<&str>) -> Strin
     format!("no option \"{option}\" for {command}{hint}")
 }
 
+/// Refuse every key of the object `given` that `known` does not hold, `prefix` being where it sits in the params.
+pub fn refuse_unknown(command: &str, prefix: &str, given: &Value, known: &[&str]) -> Result<(), crate::Error> {
+    let Some(o) = given.as_object().filter(|_| !known.is_empty()) else { return Ok(()) };
+    let mut wrong = vec![];
+    for k in o.keys() {
+        if known.contains(&k.as_str()) {
+            continue;
+        }
+        let near = known.iter().filter_map(|n| Some((distance(k.as_str(), n)?, *n))).min().map(|(_, n)| format!("{prefix}{n}"));
+        wrong.push(refusal(command, &format!("{prefix}{k}"), near.as_deref()));
+    }
+    if wrong.is_empty() { Ok(()) } else { Err(crate::Error::Refused(wrong.join("; "))) }
+}
+
 /// serde's error about `v`, with the option a slip of the hand was probably meant to be.
 pub(crate) fn explain(command: &str, v: &Value, msg: String) -> crate::Error {
     let quoted: Vec<String> = msg.split('`').skip(1).step_by(2).map(String::from).collect();

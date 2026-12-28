@@ -302,6 +302,25 @@ fn it_fits_a_narrow_panel() {
 }
 
 #[test]
+fn no_tab_open_shows_no_fields_and_edit_delete_leaves_the_project() {
+    let mut s = shell(DocKind::Schematic);
+    let id = s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1"})).unwrap()["id"].as_u64().unwrap();
+    s.session.selection = vec![Sel::Sheet { sheet: 0, id }];
+    s.pn_close_all();
+    assert!(s.pn_none_open());
+    let shown = words(&mut s);
+    assert_eq!(shown.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["No document is open. Open a sheet or board from the Projects panel."]);
+    let before = serde_json::to_string(&s.session.project).unwrap();
+    s.dispatch("edit.delete");
+    assert_eq!(serde_json::to_string(&s.session.project).unwrap(), before);
+    assert_eq!(s.session.selection.len(), 1, "the hidden sheet keeps its selection");
+    assert!(s.messages.last().is_some_and(|m| m.contains("No document is open")));
+    for project in ["template.outjob.pcbway", "design.make_part", "sch.design.update_pcb", "sch.tools.erc", "pcb.drc.run"] {
+        assert!(!crate::shell::document_command(project), "{project} needs no open tab");
+    }
+}
+
+#[test]
 fn a_part_on_the_board_chooses_its_own_footprint() {
     let mut s = shell(DocKind::Pcb);
     s.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "designator": "R7", "at": ["10mm", "10mm"]})).unwrap();
