@@ -85,6 +85,8 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
     let from_below = bottom(active) || outer_copper(active, &order) == Some(true);
     let show_holes = visible(pcb::Layer::MultiLayer);
     let bright = |i: usize| (i, lit.fade(cache.owners[i], cache.prims[i].2));
+    let drawn = on_screen.iter().filter(|&&i| visible(cache.prims[i].0));
+    let coarse = cache.heavy.then(|| budget::Coarse::of(xf, drawn.map(|&i| (&cache.prims[i].1, cache.tess[i].as_ref(), cache.across[i])))).flatten();
     let dim = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map_or(1.0, |x| x.dim);
     // Net names, to read on the copper they are written on.
     let label_ink = |l| match l {
@@ -111,7 +113,8 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
             for i in shown() {
                 let (_, k, net) = &cache.prims[i];
                 let a = opacity(k);
-                if a > 0.0 {
+                let tess = cache.tess[i].as_ref();
+                if a > 0.0 && !coarse.is_some_and(|d| d.leaves_out(xf, k, cache.across[i])) {
                     let c = match k {
                         // How strong it is says how far it is dimmed.
                         pcb::Kind::Pour(_) if sink.pour.is_some() => color(l),
@@ -119,7 +122,11 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
                         _ if over => sheer,
                         _ => solid,
                     };
-                    prim(&mut sink, xf, &cache.side.see(k), cache.tess[i].as_ref(), c, lit.fade(cache.owners[i], *net) * a);
+                    let (k, fade) = (cache.side.see(k), lit.fade(cache.owners[i], *net) * a);
+                    match coarse {
+                        Some(d) => d.prim(&mut sink, xf, &k, tess, c, fade),
+                        None => prim(&mut sink, xf, &k, tess, c, fade),
+                    }
                 }
             }
             sink.flush(p);
@@ -129,7 +136,7 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
         }
     }
     // 3D bodies as Altium draws them in 2D: each body's outline on its mechanical layer.
-    if SHOW_BODIES.load(std::sync::atomic::Ordering::Relaxed) {
+    if coarse.is_none() && SHOW_BODIES.load(std::sync::atomic::Ordering::Relaxed) {
         let flip = b.flip();
         for c in &b.components {
             let pl = c.placement.xf();
@@ -146,7 +153,7 @@ pub fn board_cached<'a>(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &
     if show_holes {
         let drilled = || on_screen.iter().copied().filter(|&i| {
             let (layer, kind, _) = &cache.prims[i];
-            drill(kind).is_some() && visible(*layer) && opacity(kind) > 0.0
+            drill(kind).is_some() && visible(*layer) && opacity(kind) > 0.0 && !coarse.is_some_and(|d| d.leaves_out(xf, kind, cache.across[i]))
         });
         for i in drilled() {
             if let Some((at, diameter)) = drill(&cache.prims[i].1) {

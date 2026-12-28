@@ -26,6 +26,7 @@ pub use layers::{board_layers, board_side, layer_color, layer_name, placed_kind,
 pub use coppercraft_render::{board_extent, footprint_box, layer_of, outline_points};
 use board_draw::{bounds, drill, owners, prim, primitives};
 pub use board_draw::{board, board_cached};
+pub mod budget;
 use find::wire_joints;
 #[cfg(test)]
 pub use find::pads;
@@ -818,6 +819,10 @@ pub struct BoardCache {
     prims: Vec<Prim>,
     owners: Vec<Owner>,
     tess: Vec<Option<Tess>>,
+    /// The longer side of each primitive's bounds.
+    across: Vec<Coord>,
+    /// [`budget::heavy`].
+    heavy: bool,
     tree: rstar::RTree<Entry>,
     layers: Vec<(pcb::Layer, Vec<usize>)>,
     /// The board less its cutouts, and every edge of it: the outline's and the openings'.
@@ -869,6 +874,8 @@ impl BoardCache {
             pcb::Kind::Text(t) => Some(Tess::polygons(&coppercraft_gerber::font::board_outline(t))),
             _ => None,
         });
+        self.across = vec![0; self.prims.len()];
+        self.heavy = budget::heavy(self.prims.iter().zip(&self.tess).map(|((_, k, _), t)| (k, t.as_ref())));
         let entries: Vec<Entry> = self
             .prims
             .iter()
@@ -876,6 +883,7 @@ impl BoardCache {
             .enumerate()
             .filter_map(|(i, ((_, k, _), t))| {
                 let r = bounds(k, t.as_ref());
+                self.across[i] = if r.is_empty() { 0 } else { r.width().max(r.height()) };
                 (!r.is_empty()).then(|| Entry::new(rstar::primitives::Rectangle::from_corners([r.min.x, r.min.y], [r.max.x, r.max.y]), i))
             })
             .collect();
