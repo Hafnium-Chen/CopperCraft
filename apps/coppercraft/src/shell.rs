@@ -404,6 +404,10 @@ pub struct Shell {
     pn: panels::State,
     bom: bom_doc::State,
     oj: outjob_doc::State,
+    rp: replace_part::State,
+    jumps: jump::Jumps,
+    sx: sch_extra::Sx,
+    gv: gerber_doc::State,
     /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
     st: sch_tools::State,
     ssnap: sch_snap::State,
@@ -488,6 +492,7 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(ctx: &egui::Context, open: Option<std::path::PathBuf>) -> Self {
+        ctx.add_plugin(view::budget::Guard::default());
         solidcraft_theme::set_dark(prefs::get().dark);
         prefs::apply_theme(ctx);
         icons::install();
@@ -543,6 +548,10 @@ impl Shell {
             pn: Default::default(),
             bom: Default::default(),
             oj: Default::default(),
+            rp: Default::default(),
+            jumps: Default::default(),
+            sx: Default::default(),
+            gv: Default::default(),
             st: Default::default(),
             ssnap: Default::default(),
             bar: Default::default(),
@@ -1022,6 +1031,9 @@ impl eframe::App for Shell {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.v3_frame(frame);
+        if let Some(gpu) = frame.wgpu_render_state() {
+            view::budget::set_largest(gpu.device.limits().max_buffer_size);
+        }
         let ctx = ui.ctx().clone();
         if let Ok(i) = std::env::var("COPPERCRAFT_DOC").map(|d| d.parse::<usize>().unwrap_or(0)) {
             if self.dev.frame == 0 && i < self.docs.len() {
