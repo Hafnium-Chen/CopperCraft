@@ -88,6 +88,7 @@ impl Shell {
     fn reset_project_references(&mut self) {
         self.replace_forget();
         self.sheet_cache = Default::default();
+        self.bar = Default::default();
         self.board_cache = Default::default();
         self.layer_views = Default::default();
         self.tiles.forget();
