@@ -358,7 +358,8 @@ fn every_board_has_a_layer_stack_row() {
     s.engine("pcb.board.add", json!({"name": "Second Board"})).unwrap();
     let boards: Vec<String> = s.session.project.boards.iter().map(|b| b.name.clone()).collect();
     let all = rows(&mut s);
-    let pos = |name: &str| all.iter().position(|r| r.trim() == name).unwrap_or_else(|| panic!("no row {name}: {all:?}"));
+    // The project can have the name of its board: look at the board's depth.
+    let pos = |name: &str| all.iter().position(|r| r.trim_end_matches(" *") == format!("    {name}")).unwrap_or_else(|| panic!("no row {name}: {all:?}"));
     for board in &boards {
         assert_eq!(all[pos(board) + 1], "      Layer Stack", "under {board}: {all:?}");
     }
@@ -388,7 +389,7 @@ fn a_layer_stack_row_opens_selects_and_closes_its_boards_page() {
     assert_eq!((s.active, tabs(&s)), (first, 1), "a second click shows the same tab");
     let texts = frame(&ctx, &mut s, vec![]);
     assert!(is_selected(&ctx, &mut s, stacks[0]), "the stack row is selected");
-    assert!(!is_selected(&ctx, &mut s, at(&texts, &boards.0)), "the board row is not selected");
+    assert!(!is_selected(&ctx, &mut s, texts.iter().rfind(|t| t.0 == boards.0).unwrap().1.center()), "the board row is not selected");
     click(&ctx, &mut s, stacks[1], egui::PointerButton::Primary);
     let second = s.active;
     assert!(s.st_is(second) && second != first && s.st_board_of(s.docs[second].page) == Some(1), "the second board's page is in front");
@@ -408,11 +409,12 @@ fn a_boards_arrow_folds_its_layer_stack_row() {
     s.engine("pcb.board.add", json!({"name": "Second Board"})).unwrap();
     let board = s.session.project.boards[0].name.clone();
     let texts = frame(&ctx, &mut s, vec![]);
-    let row = texts.iter().find(|t| t.0 == board).unwrap().1;
+    // The project, above it, has the same name.
+    let row = texts.iter().rfind(|t| t.0 == board).unwrap().1;
     let texts = click(&ctx, &mut s, pos2(row.left() - 28.0, row.center().y), egui::PointerButton::Primary);
     assert_eq!(texts.iter().filter(|t| t.0 == "Layer Stack").count(), 1, "the first board's row is folded: {texts:?}");
     let texts = frame(&ctx, &mut s, vec![]);
-    click(&ctx, &mut s, at(&texts, &board), egui::PointerButton::Primary);
+    click(&ctx, &mut s, texts.iter().rfind(|t| t.0 == board).unwrap().1.center(), egui::PointerButton::Primary);
     assert!(s.docs.get(s.active).is_some_and(|d| d.kind == DocKind::Pcb && d.page == Page::Design(0)));
 }
 
