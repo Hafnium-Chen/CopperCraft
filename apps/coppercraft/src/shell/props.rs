@@ -467,6 +467,9 @@ pub fn table(ui: &mut Ui, id: &str, heads: [&str; 2], rows: &[[String; 2]]) {
 impl Shell {
     /// Properties while the Select tool is in hand and something is selected. False when nothing is.
     pub(super) fn selection_props(&mut self, ui: &mut Ui) -> bool {
+        if !self.doc_open() {
+            return false;
+        }
         rows::body(ui, |ui| self.sheet_entry_props(ui) || self.pn_part_text_props(ui) || self.view_props(ui))
     }
 }
