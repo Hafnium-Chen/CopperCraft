@@ -66,7 +66,7 @@ pub use new::{Models, export_library, export_new, export_new_with, render_librar
 use fields::{bars, corner, fields, fmt_float, fmt_mil, other_fields_differ, param, put, put_component, put_component_props, same_on_every_layer, set_bool, set_net, set_text_string, shape_code, special_text, true_type};
 use carry::{carry, copper_keepouts, move_keepout, turn, v7_name};
 use carry::footprint_layer;
-use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corners, forget_mids, own_bottom, pours_to_repour, vertex_no, voids, write_inner, write_pour, write_shelf};
+use pour_records::{VERTEX_KEYS, add_pour, as_written, blind_in_bottom_part, corners, file_orders, forget_mids, own_bottom, pours_to_repour, vertex_no, voids, write_inner, write_orders, write_pour, write_shelf};
 use adding::add_new;
 use removing::{close_up, delete, mid_ids, put_pad_flags, remove_at, removed_pads, warn_full_pads, write_pad_flags};
 pub(crate) use removing::object_id;
@@ -555,6 +555,7 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
     let plan = nets::plan(board, &reference, file);
     nets::apply(&plan, board, doc, file, report);
     reference = read(doc);
+    file_orders(board, &mut reference, doc, file);
     crate::params_from_schematic(sheets, &mut reference);
     if board.imported < crate::pcb::LAYERS_REV {
         forget_mids(&mut reference, doc, board.imported);
@@ -807,8 +808,8 @@ fn write_board(board: &Board, known: &copper::Known, sheets: &[Shared<Sheet>], o
         *report.deleted.entry(stream.into()).or_default() += idx.len();
         delete(doc, stream, &idx);
     }
-    for i in write_shelf(board, &reference, doc, file, report) {
-        if !written_pours.contains(&i) {
+    for i in write_shelf(board, &reference, doc, file, report).into_iter().chain(write_orders(board, &reference, doc, file)) {
+        if written_pours.insert(i) {
             *report.changed.entry("Polygons6".into()).or_default() += 1;
         }
     }
