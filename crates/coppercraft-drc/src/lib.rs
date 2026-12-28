@@ -11,6 +11,7 @@ mod fab;
 mod geom;
 mod hispeed;
 mod holes;
+mod keepout;
 mod length;
 mod material;
 mod mfg;
