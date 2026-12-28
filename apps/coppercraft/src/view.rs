@@ -257,7 +257,7 @@ fn glow_text(p: &egui::Painter, xf: &Xf, of: impl FnOnce() -> coppercraft_model:
 
 /// A grip on a selected item `id`, at `at`: point `index` of an item with point grips (a wire,
 /// bus, signal harness, line, polyline, polygon, bezier or blanket), or edge or corner `index`
-/// (in [`Handle::ALL`]) of a box such as a sheet symbol.
+/// (in [`Handle::ALL`]) of a box such as a sheet symbol, or end `index` of a port.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grip {
     pub id: u64,
@@ -299,12 +299,19 @@ pub fn grip_frame(kind: &sch::Kind) -> Option<Rect> {
     }
 }
 
-/// The grips of the items `ids` on `sheet`: one at each point of an item with point grips, and
-/// on the corners and edges of a box, but not on top of an entry.
+/// The grips of the items `ids` on `sheet`: one at each point of an item with point grips, two
+/// at the ends of a port, and on the corners and edges of a box, but not on top of an entry.
 pub fn sheet_grips(sheet: &sch::Sheet, ids: &[u64]) -> Vec<Grip> {
     let mut out = vec![];
     for i in sheet.items.iter().filter(|i| ids.contains(&i.id.0)) {
-        if let Some(points) = vertex_points(&i.kind) {
+        if let sch::Kind::Port(p) = &i.kind {
+            let handles = if p.vertical { [Handle::Bottom, Handle::Top] } else { [Handle::Left, Handle::Right] };
+            for (handle, at) in handles.into_iter().zip(coppercraft_connect::port_ends(p)) {
+                if let Some(index) = Handle::ALL.iter().position(|(h, _)| *h == handle) {
+                    out.push(Grip { id: i.id.0, index, at });
+                }
+            }
+        } else if let Some(points) = vertex_points(&i.kind) {
             out.extend(points.iter().enumerate().map(|(index, at)| Grip { id: i.id.0, index, at: *at }));
         } else if let Some(r) = grip_frame(&i.kind) {
             let on = commands::edge_points(&i.kind);
