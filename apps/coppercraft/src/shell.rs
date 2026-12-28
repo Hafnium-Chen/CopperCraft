@@ -317,25 +317,11 @@ pub struct Layer {
     pub visible: bool,
 }
 
-/// The default PCB layer tab order and colours an Altium user reads at a glance.
+/// The layer tabs before a board is shown: those of a new two-layer board.
 fn default_layers() -> Vec<Layer> {
-    use pcb::Layer as L;
-    let l = |name, id| Layer { name, id, color: view::layer_color(id, 2), visible: true };
-    vec![
-        l("Top Layer", L::Copper(0)),
-        l("Bottom Layer", L::Copper(1)),
-        l("Mechanical 1", L::Mechanical(1)),
-        l("Top Overlay", L::TopOverlay),
-        l("Bottom Overlay", L::BottomOverlay),
-        l("Top Paste", L::TopPaste),
-        l("Bottom Paste", L::BottomPaste),
-        l("Top Solder", L::TopSolder),
-        l("Bottom Solder", L::BottomSolder),
-        l("Drill Guide", L::DrillGuide),
-        l("Keep-Out Layer", L::KeepOut),
-        l("Drill Drawing", L::DrillDrawing),
-        l("Multi-Layer", L::MultiLayer),
-    ]
+    let mut layers = vec![];
+    sync_layers(&mut layers, &mut 0, view::board_layers(&pcb::Board::default(), &[]), 2);
+    layers
 }
 
 /// Make the layer tabs `tabs`, keeping each layer's visibility and the current layer when it

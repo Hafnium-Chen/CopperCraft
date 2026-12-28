@@ -301,7 +301,7 @@ A project imported by an older version keeps the pin's own name: import it again
    Or put them all in the same spot: `edit.align.position_component_text {"board": 0, "designator": "top", "comment": "bottom"}`
    (any of the nine spots around the courtyard; `designators` limits it to some parts, and also moves the ones placed by hand). `edit.align.move_all_components_origin_to_grid
    {"board": 0, "grid": "0.5mm"}` puts every part's origin on a grid; `edit.align.align_to_grid {"grid": "0.5mm"}` does the selection.
-   Put a placed part on the bottom side (mirrored, pads on bottom copper, silk on the bottom overlay) with
+   Put a placed part on the bottom side (mirrored, pads on bottom copper, silk on the bottom silkscreen layer) with
    `pcb.flip {"items": [{"in": "board", "board": 0, "id": 40}]}`; run it again to bring it back to the top.
    `pcb.place.fill` draws a copper rectangle; `pcb.place.keepout {"board": 0, "a": .., "b": ..}` marks an area copper must
    stay out of (pours flow around it; pcb.drc reports `keep_out` for anything else inside).
@@ -323,7 +323,9 @@ A project imported by an older version keeps the pin's own name: import it again
    `"by": [dx, dy]`, `"points": [..]` or `"delete": true` moves, reshapes or deletes one. A keepout line is
    `pcb.place.keepout_track {"board": 0, "points": [..], "width": "0.25mm"}`. Layer names: top, bottom, a copper number
    (0 = top) or the layer's own name in the stack (`"GND"`),
-   top_overlay, top_paste, top_solder, mechanical1..32, keepout, multilayer (and the bottom_ ones).
+   top_silkscreen (or top_silk; its older name top_overlay works too), top_paste, top_solder, mechanical1..32, keepout,
+   multilayer (and the bottom_ ones). The app shows Top Silkscreen and Bottom Silkscreen; design files, and some results
+   (`"layer": "TopOverlay"`), have the older name, and rule scopes take both.
    Every built-in footprint has a courtyard (pads and body plus 0.25 mm, on Mechanical 15, KiCad's CrtYd; a bottom-side part's shows on Mechanical 16, or as the layer pairs of an imported Altium board have it) and silk
    that stays 0.15 mm clear of each pad's mask opening (the starter SilkToSolderMaskClearance) (LEDs keep a cathode bar beside pad 1). Place connectors a cable plugs into (USB, barrel jack, RJ45, card edge) with the
    footprint's board edge mark (Mechanical 14) on the outline, or the front of the body when it has no mark. The HRO
