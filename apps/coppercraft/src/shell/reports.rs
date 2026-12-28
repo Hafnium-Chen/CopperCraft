@@ -149,9 +149,9 @@ impl Shell {
         self.rep.measure.filter(|_| self.rep.measure_doc.is_none_or(|d| Some(d) == self.active_doc())).map(|_| "Measure Distance")
     }
 
-    /// The open sheet or board's kind and index, or None on Home and other pages.
+    /// The open document's kind and index, or None on Home.
     fn active_doc(&self) -> Option<(super::DocKind, usize)> {
-        self.sheet_index().map(|i| (super::DocKind::Schematic, i)).or_else(|| self.board_index().map(|i| (super::DocKind::Pcb, i)))
+        self.docs.get(self.active).map(|d| (d.kind, d.index))
     }
 
     /// Whether Measure Distance is in hand on the document it was started on; turning to another
