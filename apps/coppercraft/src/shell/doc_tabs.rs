@@ -153,7 +153,7 @@ fn icon_of(ty: &str) -> &str {
 impl Shell {
     pub(super) fn doc_key(&self, kind: DocKind, index: usize) -> Option<DocKey> {
         if index >= super::outjob_doc::OUTJOB_DOC {
-            return super::outjob_doc::oj_path(index).map(DocKey::OutputJob);
+            return self.oj.oj_path(index).map(DocKey::OutputJob);
         }
         if index >= super::gerber_doc::GERBER_DOC {
             return super::gerber_doc::gv_path(index).map(DocKey::Gerber);

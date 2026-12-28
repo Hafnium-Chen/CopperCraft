@@ -230,7 +230,8 @@ impl Shell {
         if self.session.path.is_none() {
             parts::dim(ui, "Save the project to keep its revisions.");
         } else if let Some(Err(why)) = &self.store.history.now {
-            parts::dim(ui, why);
+            let no_repo = why.contains("is not in a git repository yet");
+            parts::dim(ui, if no_repo { "This project has no history yet." } else { why });
             if parts::button(ui, "Start version control", "Make this folder a git repository so every revision you save is kept").clicked() && self.engine("vcs.init", json!({})).is_some() {
                 self.store_changed();
             }
