@@ -111,7 +111,7 @@ impl Shell {
         }
         self.engine_job("project.save", json!({"path": path, "overwrite": picked && confirmed(&path)}), move |shell, saved| {
             if saved.is_some() {
-                shell.home.remember(&path);
+                shell.home_keep(&path);
             } else {
                 shell.not_saved();
             }
@@ -205,7 +205,7 @@ impl Shell {
         }
         self.engine_job("project.save_as", json!({"path": path, "overwrite": confirmed(&path)}), move |shell, saved| {
             if let Some(v) = saved {
-                shell.home.remember(&v["path"].as_str().map(PathBuf::from).unwrap_or(path));
+                shell.home_keep(&v["path"].as_str().map(PathBuf::from).unwrap_or(path));
             }
         });
     }
