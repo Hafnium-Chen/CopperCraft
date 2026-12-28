@@ -40,12 +40,25 @@ fn row(s: &mut Shell, name: &str) -> String {
     rows(s).into_iter().find(|r| r.trim_start().trim_end_matches(" *").split(" *").next().is_some_and(|r| r == name || r.starts_with(&format!("{name} ")))).unwrap_or_else(|| panic!("no row {name}")).trim().to_string()
 }
 
+/// One frame of the panel.
+fn draw(ctx: &egui::Context, s: &mut Shell, events: Vec<Event>) -> egui::FullOutput {
+    let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 700.0)));
+    ctx.run_ui(egui::RawInput { screen_rect, events, focused: true, ..Default::default() }, |ui| s.pn_projects(ui))
+}
+
 /// One frame of the panel, and where each text is.
 fn frame(ctx: &egui::Context, s: &mut Shell, events: Vec<Event>) -> Vec<(String, Rect)> {
-    let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 700.0)));
-    let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, focused: true, ..Default::default() }, |ui| s.pn_projects(ui));
+    let mut out = draw(ctx, s, events);
     out.textures_delta.clear();
     out.shapes.iter().filter_map(|c| if let egui::Shape::Text(t) = &c.shape { Some((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))) } else { None }).collect()
+}
+
+/// Whether the row at `at` is drawn selected.
+fn is_selected(ctx: &egui::Context, s: &mut Shell, at: Pos2) -> bool {
+    let mut out = draw(ctx, s, vec![]);
+    out.textures_delta.clear();
+    let soft = Tokens::get().accent_soft;
+    out.shapes.iter().any(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.fill == soft && r.rect.contains(at)))
 }
 
 fn click(ctx: &egui::Context, s: &mut Shell, at: Pos2, button: egui::PointerButton) -> Vec<(String, Rect)> {
@@ -336,6 +349,73 @@ fn clicks_open_fold_and_ask_as_the_rows_say() {
         let menu = click(&ctx, &mut s, at(&texts, row), egui::PointerButton::Secondary);
         assert!(menu.iter().any(|t| t.0 == want), "{row}: {menu:?}");
     }
+}
+
+/// Every board has a Layer Stack row inside it, and searching finds them.
+#[test]
+fn every_board_has_a_layer_stack_row() {
+    let mut s = example("led-board");
+    s.engine("pcb.board.add", json!({"name": "Second Board"})).unwrap();
+    let boards: Vec<String> = s.session.project.boards.iter().map(|b| b.name.clone()).collect();
+    let all = rows(&mut s);
+    // The project can have the name of its board: look at the board's depth.
+    let pos = |name: &str| all.iter().position(|r| r.trim_end_matches(" *") == format!("    {name}")).unwrap_or_else(|| panic!("no row {name}: {all:?}"));
+    for board in &boards {
+        assert_eq!(all[pos(board) + 1], "      Layer Stack", "under {board}: {all:?}");
+    }
+    assert_eq!(all.iter().filter(|r| r.trim() == "Layer Stack").count(), 2, "{all:?}");
+    s.pn.find = "stack".into();
+    let found = rows(&mut s);
+    assert_eq!(found.iter().filter(|r| r.trim() == "Layer Stack").count(), 2, "{found:?}");
+}
+
+/// A board's Layer Stack row opens its page, is selected while the page is in front, and unselects when it closes.
+#[test]
+fn a_layer_stack_row_opens_selects_and_closes_its_boards_page() {
+    let ctx = egui::Context::default();
+    let mut s = example("led-board");
+    s.engine("pcb.board.add", json!({"name": "Second Board"})).unwrap();
+    let boards = (s.session.project.boards[0].name.clone(), s.session.project.boards[1].name.clone());
+    let texts = frame(&ctx, &mut s, vec![]);
+    let stacks: Vec<Pos2> = texts.iter().filter(|t| t.0 == "Layer Stack").map(|t| t.1.center()).collect();
+    assert_eq!(stacks.len(), 2);
+    let tabs = |s: &Shell| s.docs.iter().filter(|d| d.page.stack().is_some()).count();
+    click(&ctx, &mut s, stacks[0], egui::PointerButton::Primary);
+    let first = s.active;
+    assert!(s.st_is(first) && s.st_board_of(s.docs[first].page) == Some(0), "the first board's page is in front");
+    assert_eq!(s.docs[first].name, format!("Layer Stack Manager ({})", boards.0));
+    assert_eq!(tabs(&s), 1);
+    click(&ctx, &mut s, stacks[0], egui::PointerButton::Primary);
+    assert_eq!((s.active, tabs(&s)), (first, 1), "a second click shows the same tab");
+    let texts = frame(&ctx, &mut s, vec![]);
+    assert!(is_selected(&ctx, &mut s, stacks[0]), "the stack row is selected");
+    assert!(!is_selected(&ctx, &mut s, texts.iter().rfind(|t| t.0 == boards.0).unwrap().1.center()), "the board row is not selected");
+    click(&ctx, &mut s, stacks[1], egui::PointerButton::Primary);
+    let second = s.active;
+    assert!(s.st_is(second) && second != first && s.st_board_of(s.docs[second].page) == Some(1), "the second board's page is in front");
+    assert_eq!(tabs(&s), 2);
+    assert!(!is_selected(&ctx, &mut s, stacks[0]), "the first stack row is no longer selected");
+    assert!(is_selected(&ctx, &mut s, stacks[1]), "the second is selected");
+    s.dt_close_for_test(second);
+    assert_eq!(tabs(&s), 1);
+    assert!(!is_selected(&ctx, &mut s, stacks[1]), "closing the page unselects its row");
+}
+
+/// A board's arrow folds its Layer Stack row; its name still opens the board.
+#[test]
+fn a_boards_arrow_folds_its_layer_stack_row() {
+    let ctx = egui::Context::default();
+    let mut s = example("led-board");
+    s.engine("pcb.board.add", json!({"name": "Second Board"})).unwrap();
+    let board = s.session.project.boards[0].name.clone();
+    let texts = frame(&ctx, &mut s, vec![]);
+    // The project, above it, has the same name.
+    let row = texts.iter().rfind(|t| t.0 == board).unwrap().1;
+    let texts = click(&ctx, &mut s, pos2(row.left() - 28.0, row.center().y), egui::PointerButton::Primary);
+    assert_eq!(texts.iter().filter(|t| t.0 == "Layer Stack").count(), 1, "the first board's row is folded: {texts:?}");
+    let texts = frame(&ctx, &mut s, vec![]);
+    click(&ctx, &mut s, texts.iter().rfind(|t| t.0 == board).unwrap().1.center(), egui::PointerButton::Primary);
+    assert!(s.docs.get(s.active).is_some_and(|d| d.kind == DocKind::Pcb && d.page == Page::Design(0)));
 }
 
 #[test]

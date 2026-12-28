@@ -545,7 +545,7 @@ pub fn button_when(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Respon
 /// The popup's main action, filled with the accent colour. Say what it will do ("Place 10 Pads").
 pub fn main_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
     let t = solidcraft_theme::Tokens::get();
-    styled_button(ui, egui::Button::new(egui::RichText::new(text).color(egui::Color32::WHITE)).fill(t.accent), enabled)
+    styled_button(ui, egui::Button::new(egui::RichText::new(text).color(t.on_accent)).fill(t.accent), enabled)
 }
 
 /// A one-line text field.

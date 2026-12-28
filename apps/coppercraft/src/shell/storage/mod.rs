@@ -63,7 +63,7 @@ fn list(h: Option<&history::History>, of: &Of) -> Listed {
 fn pill_ink(kind: Kind) -> (&'static str, Color32, Color32) {
     let t = Tokens::get();
     let (name, dark, behind, light) = match kind {
-        Kind::Order => ("Change order", Color32::from_rgb(0xA9, 0xC8, 0xFF), Color32::from_rgb(0x2B, 0x3D, 0x63), t.accent),
+        Kind::Order => ("Change order", Color32::from_rgb(0xA9, 0xC8, 0xFF), Color32::from_rgb(0x2B, 0x3D, 0x63), Tokens::light().accent),
         Kind::Release => ("Release", warn_ink(&t), Color32::from_rgb(0x4A, 0x3A, 0x20), warn_ink(&t)),
         _ => ("Revision", Color32::from_rgb(0x7F, 0xD0, 0xA0), Color32::from_rgb(0x23, 0x42, 0x3A), t.form_success),
     };

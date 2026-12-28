@@ -226,7 +226,7 @@ fn tick_box(ui: &mut Ui, rect: Rect, id: impl std::hash::Hash + std::fmt::Debug,
     ui.painter().rect(at, 4, if full { t.accent } else { t.field }, Stroke::new(1.0, if full { t.accent } else { edge }), egui::StrokeKind::Inside);
     let line: &[(f32, f32)] = if mixed { &[(4.0, 8.0), (12.0, 8.0)] } else if *on { &[(3.5, 8.0), (6.8, 11.5), (12.5, 4.5)] } else { &[] };
     if !line.is_empty() {
-        ui.painter().line(line.iter().map(|&(x, y)| at.min + vec2(x, y)).collect(), Stroke::new(1.8, Color32::WHITE));
+        ui.painter().line(line.iter().map(|&(x, y)| at.min + vec2(x, y)).collect(), Stroke::new(1.8, t.on_accent));
     }
     let clicked = r.clicked();
     if clicked { *on = !*on }
