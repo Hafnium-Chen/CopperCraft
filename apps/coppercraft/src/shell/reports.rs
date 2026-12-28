@@ -21,7 +21,7 @@ pub(super) struct State {
     /// Measure Distance: the first point, and the second once it is clicked.
     pub measure: Option<(Option<Point>, Option<Point>)>,
     /// The document Measure Distance was started on: turning to another one ends it.
-    measure_doc: Option<(super::DocKind, usize)>,
+    measure_doc: Option<(super::DocKind, super::Page)>,
     /// Design > Templates: the sheet template picker is open.
     templates: bool,
     /// What it lists, by edits and project.
@@ -149,9 +149,9 @@ impl Shell {
         self.rep.measure.filter(|_| self.rep.measure_doc.is_none_or(|d| Some(d) == self.active_doc())).map(|_| "Measure Distance")
     }
 
-    /// The open document's kind and index, or None on Home.
-    fn active_doc(&self) -> Option<(super::DocKind, usize)> {
-        self.docs.get(self.active).map(|d| (d.kind, d.index))
+    /// The open document's kind and page, or None on Home.
+    fn active_doc(&self) -> Option<(super::DocKind, super::Page)> {
+        self.docs.get(self.active).map(|d| (d.kind, d.page))
     }
 
     /// Whether Measure Distance is in hand on the document it was started on; turning to another

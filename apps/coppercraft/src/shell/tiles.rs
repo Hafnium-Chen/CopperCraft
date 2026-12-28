@@ -214,7 +214,7 @@ impl Shell {
             fit(doc, project, rect, rect, how);
         }
         doc.drawn = Some((rect, docking::uncovered().map_or(rect, |f| f.intersect(rect))));
-        let (xf, kind, index) = (doc.xf(rect), doc.kind, doc.index);
+        let (xf, kind, page) = (doc.xf(rect), doc.kind, doc.page);
         let pane = self.tiles.panes.entry(doc.key.clone()).or_default();
         match kind {
             DocKind::Schematic if design => {
@@ -277,6 +277,7 @@ impl Shell {
                 return;
             }
         }
+        let Some(index) = page.design() else { return };
         self.variant_marks(&p, &xf, kind, index);
     }
 
