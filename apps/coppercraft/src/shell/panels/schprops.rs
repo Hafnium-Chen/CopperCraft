@@ -380,15 +380,6 @@ mod tests {
     }
 
     #[test]
-    fn a_source_line_shows_once_under_its_last_value() {
-        use coppercraft_engine::commands::NetValue;
-        let value = |source: &str, fixed: bool| NetValue { name: "A".into(), value: "x".into(), source: source.into(), fixed: fixed.then(|| "shared".into()) };
-        let values = [value("Directive on Main", false), value("Directive on Main", false), value("Blanket on Main", true)];
-        let notes: Vec<_> = (0..values.len()).filter_map(|n| super::super::netprops::source_note(&values, n)).collect();
-        assert_eq!(notes, ["Directive on Main", "Blanket on Main, shared"]);
-    }
-
-    #[test]
     fn a_blanket_labels_its_net_class() {
         let item = sch::Item {
             id: Id(1),

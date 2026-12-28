@@ -21,10 +21,10 @@ pub(super) fn value_label(name: &str) -> &str {
     }
 }
 
-/// The note under value `n`, or none while a later value has the same source.
+/// The note under value `n`, or none while the next value has the same source.
 pub(super) fn source_note(values: &[NetValue], n: usize) -> Option<String> {
     let v = values.get(n)?;
-    if values[n + 1..].iter().any(|w| w.source == v.source) {
+    if values.get(n + 1).is_some_and(|w| w.source == v.source && w.fixed.is_some() == v.fixed.is_some()) {
         return None;
     }
     Some(if v.fixed.is_some() { format!("{}, shared", v.source) } else { v.source.clone() })
