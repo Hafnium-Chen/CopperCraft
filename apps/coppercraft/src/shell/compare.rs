@@ -85,7 +85,7 @@ fn dashed_box(p: &Painter, xf: &view::Xf, r: GRect, c: Color32) {
     let (a, b) = (xf.p(r.min), xf.p(r.max));
     let r = egui::Rect::from_two_pos(a, b).expand(3.0);
     let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
-    p.extend(Shape::dashed_line(&pts, Stroke::new(1.5, c), 6.0, 4.0));
+    p.extend(view::dashes(p.clip_rect(), &pts, Stroke::new(1.5, c), 6.0, 4.0));
 }
 
 fn tint_box(p: &Painter, xf: &view::Xf, r: GRect, c: Color32) {

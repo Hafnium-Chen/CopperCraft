@@ -38,7 +38,7 @@ use coppercraft_model::outline as shape;
 use coppercraft_model::sch_look as look;
 use coppercraft_model::{Id, part_text, pcb, sch};
 use coppercraft_render::sch_palette::*;
-use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, vec2};
+use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, pos2, vec2};
 
 /// View Configuration on a schematic: what the sheet shows. Exports and checks do not change.
 pub static SHOW_NO_ERC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -630,6 +630,47 @@ pub fn closed_line(pts: impl IntoIterator<Item = Pos2>, stroke: Stroke) -> Shape
         Shape::line((from..=to).map(|i| ring[i % n]).collect(), stroke)
     };
     Shape::Vec((0..ends.len()).map(run).collect())
+}
+
+/// The dashes of the line through `pts` (screen points) that `clip` shows. A line is as many dashes
+/// longer as it is zoomed in, so one round the whole board has millions close up. They are counted
+/// from the line's start, on screen or not, so they stay put on it while it is panned.
+pub fn dashes(clip: egui::Rect, pts: &[Pos2], stroke: Stroke, dash: f32, gap: f32) -> Vec<Shape> {
+    let clip = clip.expand(stroke.width);
+    let (dash, period) = (f64::from(dash), f64::from(dash + gap));
+    let (mut out, mut before) = (vec![], 0.0);
+    for l in pts.windows(2) {
+        let (a, along) = (l[0], l[1] - l[0]);
+        let len = f64::from(along.x).hypot(f64::from(along.y));
+        // How far along the line, as parts of it, it enters and leaves the view.
+        let (mut from, mut to) = (0.0f64, 1.0f64);
+        for (at, d, lo, hi) in [(a.x, along.x, clip.left(), clip.right()), (a.y, along.y, clip.top(), clip.bottom())] {
+            let [at, d, lo, hi] = [at, d, lo, hi].map(f64::from);
+            if d != 0.0 {
+                let (s, t) = ((lo - at) / d, (hi - at) / d);
+                (from, to) = (from.max(s.min(t)), to.min(s.max(t)));
+            } else if at < lo || at > hi {
+                to = -1.0;
+            }
+        }
+        if len > 0.0 && from < to {
+            let (from, to) = (before + from * len, before + to * len);
+            let at = |s: f64| {
+                let part = (s - before) / len;
+                pos2((f64::from(a.x) + f64::from(along.x) * part) as f32, (f64::from(a.y) + f64::from(along.y) * part) as f32)
+            };
+            let mut start = (from / period).floor() * period;
+            while start < to {
+                let (s, e) = (start.max(from), (start + dash).min(to));
+                if s < e {
+                    out.push(Shape::line_segment([at(s), at(e)], stroke));
+                }
+                start += period;
+            }
+        }
+        before += len;
+    }
+    out
 }
 
 type Prim = (pcb::Layer, pcb::Kind, Option<pcb::NetId>);
