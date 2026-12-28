@@ -423,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn models_outside_the_folder_stay_out_and_absolute_ones_are_found() {
+    fn models_beside_the_project_and_absolute_ones_are_found() {
         let top = std::env::temp_dir().join(format!("coppercraft-kicad-model-search-{}", std::process::id()));
         let dir = top.join("board");
         let _ = std::fs::remove_dir_all(&top);
@@ -449,17 +449,17 @@ mod tests {
         std::fs::write(dir.join("Demo.kicad_pro"), "{}").unwrap();
         let mut s = crate::session();
         let r = s.run("project.import_kicad", json!({"path": dir})).unwrap();
-        for r in ["R1", "R2"] {
+        for r in ["R1", "R2", "R3"] {
             let b = s.project.boards[0].components.iter().find(|c| c.designator == r).unwrap().footprint.bodies.first().unwrap();
             assert!(b.model.is_some() && b.file.is_empty(), "{r}");
         }
-        let b = s.project.boards[0].components.iter().find(|c| c.designator == "R3").unwrap().footprint.bodies.first().unwrap();
+        let b = s.project.boards[0].components.iter().find(|c| c.designator == "R4").unwrap().footprint.bodies.first().unwrap();
         assert!(b.model.is_none() && b.file == "outside.step");
-        assert_eq!(s.project.models.len(), 2);
+        assert_eq!(s.project.models.len(), 3);
         let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
         let missing: Vec<&str> = said.iter().copied().filter(|w| w.contains("could not be read as STEP")).collect();
         assert_eq!(missing.len(), 1, "{missing:?}");
-        assert!(missing[0].starts_with("4 3D models") && missing[0].ends_with(": alpha.step, outside.step, zeta.step"), "{}", missing[0]);
+        assert!(missing[0].starts_with("3 3D models") && missing[0].ends_with(": alpha.step, outside.step, zeta.step"), "{}", missing[0]);
         std::fs::remove_dir_all(top).ok();
     }
 
