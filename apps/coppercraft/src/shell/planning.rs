@@ -49,7 +49,7 @@ impl PlanTool {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(super) struct State {
     /// Boards (by index) in Board Planning Mode, each with the selected region's point (a point
     /// inside it, so the selection follows the region when the lines change).
