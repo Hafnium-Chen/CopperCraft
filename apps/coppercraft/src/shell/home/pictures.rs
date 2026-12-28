@@ -213,7 +213,7 @@ fn picture(project: &Project) -> Option<RgbaImage> {
         let scene = coppercraft_3d::build(board, &coppercraft_models::StepModels::new(project));
         // Drawn twice as large and scaled down, which smooths the edges.
         let canvas = coppercraft_3d::cutout(&scene, "iso", WIDTH as usize * 2, HEIGHT as usize * 2).ok()?;
-        return trimmed(RgbaImage::from_raw(canvas.w as u32, canvas.h as u32, canvas.rgba)?);
+        return trimmed(&RgbaImage::from_raw(canvas.w as u32, canvas.h as u32, canvas.rgba)?);
     }
     let sheet = (0..project.sheets.len()).find_map(|i| coppercraft_render::sheet_png(project, i, WIDTH * 2).ok())?;
     let image = image::load_from_memory(&sheet).ok()?;
@@ -221,7 +221,7 @@ fn picture(project: &Project) -> Option<RgbaImage> {
 }
 
 /// Cut to what is drawn, and made to fit [`WIDTH`] by [`HEIGHT`].
-fn trimmed(image: RgbaImage) -> Option<RgbaImage> {
+fn trimmed(image: &RgbaImage) -> Option<RgbaImage> {
     let (mut x0, mut y0, mut x1, mut y1) = (image.width(), image.height(), 0, 0);
     for (x, y, p) in image.enumerate_pixels() {
         if p.0[3] > 8 {
@@ -232,7 +232,7 @@ fn trimmed(image: RgbaImage) -> Option<RgbaImage> {
         return None;
     }
     // A clear pixel around it marks it as cut out, however tightly the board fits.
-    let cut = image::imageops::crop_imm(&image, x0, y0, x1 - x0, y1 - y0).to_image();
+    let cut = image::imageops::crop_imm(image, x0, y0, x1 - x0, y1 - y0).to_image();
     let small = image::DynamicImage::ImageRgba8(cut).resize(WIDTH - 2, HEIGHT - 2, image::imageops::FilterType::Triangle).to_rgba8();
     let mut out = RgbaImage::new(small.width() + 2, small.height() + 2);
     image::imageops::replace(&mut out, &small, 1, 1);
