@@ -1059,7 +1059,7 @@ mod tests {
                 let input = egui::RawInput { events, ..Default::default() };
                 ctx.run_ui(input, |ui| {
                     if window {
-                        egui::Window::new("Over Home").show(ui.ctx(), |ui| ui.label("x"));
+                        egui::Area::new(egui::Id::unique("over-home")).order(egui::Order::Middle).show(ui.ctx(), |ui| ui.label("x"));
                     }
                     drop(shell.home_body(ui));
                 })
