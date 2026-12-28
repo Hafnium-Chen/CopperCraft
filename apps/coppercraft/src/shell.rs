@@ -406,6 +406,7 @@ pub struct Shell {
     oj: outjob_doc::State,
     jumps: jump::Jumps,
     sx: sch_extra::Sx,
+    gv: gerber_doc::State,
     /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
     st: sch_tools::State,
     ssnap: sch_snap::State,
@@ -547,6 +548,7 @@ impl Shell {
             oj: Default::default(),
             jumps: Default::default(),
             sx: Default::default(),
+            gv: Default::default(),
             st: Default::default(),
             ssnap: Default::default(),
             bar: Default::default(),
