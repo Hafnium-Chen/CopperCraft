@@ -231,13 +231,15 @@ fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, displ
         None if display && b.items.len() >= 4_096 && !wanted.is_empty()
             && std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 4) =>
         {
-            // The board and model builders share immutable design data. Keep the
-            // model provider on the worker that owns it, alongside its body cache.
-            std::thread::scope(|scope| {
-                let board = scope.spawn(build_board);
-                let parts = build_parts();
-                (board.join().unwrap(), parts)
-            })
+            // The board and model builders share immutable design data. Keep the model provider on
+            // this thread, which owns it, alongside its body cache, and the board on the threads
+            // this one belongs to: a window's job must not take the ones the window draws with.
+            let mut board = None;
+            let parts = rayon::in_place_scope(|scope| {
+                scope.spawn(|_| board = Some(build_board()));
+                build_parts()
+            });
+            (board.expect("the scope waited for the board"), parts)
         }
         None => (build_board(), build_parts()),
     };
