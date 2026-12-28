@@ -177,7 +177,7 @@ fn path(at: &[Step], key: &str) -> String {
 }
 
 /// What is said of an option that a command does not read.
-pub(crate) fn refusal(command: &str, option: &str, meant: Option<&str>) -> String {
+pub fn refusal(command: &str, option: &str, meant: Option<&str>) -> String {
     let hint = meant.map_or_else(|| ". `coppercraft-cli commands --json` shows what it takes".to_string(), |m| format!(": did you mean \"{m}\"?"));
     format!("no option \"{option}\" for {command}{hint}")
 }

@@ -1,6 +1,6 @@
 //! Making parts that are not in the library yet.
 
-use crate::{no_params, Command, Error, Result, Session, params};
+use crate::{no_params, refusal, unknown, Command, Error, Result, Session, params};
 use coppercraft_model::Param;
 use coppercraft_parts::make::{self, PinSpec, Recipe};
 use serde::Deserialize;
@@ -9,6 +9,57 @@ use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
     vec![&LIB_CREATE_PART, &LIB_IMPORT_KICAD, &LIB_IMPORT_ALTIUM, &PART_CREATE, &LIB_IMPORT_PINS, &LIB_FOOTPRINTS, &LIB_VERIFY, &LIB_UNVERIFY, &LIB_UPDATE_FROM]
+}
+
+/// The options in `v` that `T` does not read, when `T` accepts `v`.
+fn unknown_found<T: serde::de::DeserializeOwned>(v: &Value) -> Vec<crate::Unknown> {
+    if !v.is_object() || serde_json::from_value::<T>(v.clone()).is_err() { return vec![] }
+    unknown::<T>(v)
+}
+
+/// Refuse unknown options in `found`, `prefix` being where the checked object sits in the params.
+fn refuse(command: &str, prefix: &str, found: Vec<crate::Unknown>) -> Result<()> {
+    if found.is_empty() { return Ok(()) }
+    Err(Error::Refused(found.iter().map(|u| {
+        let parent = u.path.rfind('.').map_or("", |i| &u.path[..=i]);
+        let meant = u.meant.as_ref().map(|m| format!("{prefix}{parent}{m}"));
+        refusal(command, &format!("{prefix}{}", u.path), meant.as_deref())
+    }).collect::<Vec<_>>().join("; ")))
+}
+
+/// Refuse a name the IPC generator for `kind` does not read in `dims`.
+pub(crate) fn check_dims(command: &str, kind: &str, dims: &Value, prefix: &str) -> Result<()> {
+    use coppercraft_parts::ipc::*;
+    let found = match kind.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
+        "chip" => unknown_found::<DimsChip>(dims),
+        "soic" | "tssop" | "msop" | "ssop" | "sop" | "sot23" => unknown_found::<DimsLeads>(dims),
+        "sot223" => unknown_found::<DimsSot223>(dims),
+        "qfn" => unknown_found::<DimsQfn>(dims),
+        "dfn" | "son" => unknown_found::<DimsDfn>(dims),
+        "qfp" | "lqfp" | "tqfp" => unknown_found::<DimsQfp>(dims),
+        "header" | "pinheader" => unknown_found::<DimsHeader>(dims),
+        "bga" => unknown_found::<DimsBga>(dims),
+        "usbc" | "usbtypec" => unknown_found::<DimsUsbc>(dims),
+        "osccc" | "crystal" | "oscillator" => unknown_found::<DimsCrystal>(dims),
+        "sodfl" | "sod" => unknown_found::<DimsFlatLead>(dims),
+        _ => vec![],
+    };
+    refuse(command, prefix, found)
+}
+
+/// Refuse a name the quick generator `generator` does not read in `v`.
+fn check_generator(command: &str, generator: &str, v: &Value) -> Result<()> {
+    let found = match generator.to_ascii_lowercase().as_str() {
+        "soic" => unknown_found::<make::GenSoic>(v),
+        "tssop" | "sot23" | "sot-23" | "jst_ph" => unknown_found::<make::GenPins>(v),
+        "chip" => unknown_found::<make::GenChip>(v),
+        "pin_header" => unknown_found::<make::GenPinHeader>(v),
+        "qfn" => unknown_found::<make::GenQfn>(v),
+        "qfp" => unknown_found::<make::GenQfp>(v),
+        "dfn" => unknown_found::<make::GenDfn>(v),
+        _ => vec![],
+    };
+    refuse(command, "footprint.", found)
 }
 
 #[derive(Deserialize)]
@@ -89,8 +140,11 @@ pub(super) fn build_part_on(s: &Session, a: &Value, drawn: Option<coppercraft_mo
         // Datasheet numbers through the IPC-7351B equations, as part.footprint.generate.
         Some(FootprintArg::Gen(v)) if v.get("ipc").is_some() => {
             let kind = v["ipc"].as_str().ok_or_else(|| Error::Refused(format!("`ipc` is a package kind: {}", coppercraft_parts::ipc::KINDS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))))?;
+            refuse("library.create_part", "footprint.", unknown_found::<make::GenIpc>(&v))?;
+            let dims = v.get("dims").unwrap_or(&Value::Null);
+            check_dims("library.create_part", kind, dims, "footprint.dims.")?;
             let density = coppercraft_parts::ipc::Density::parse(v.get("density").and_then(Value::as_str).unwrap_or("")).map_err(Error::Refused)?;
-            let (fp, record) = coppercraft_parts::ipc::generate_at(kind, v.get("dims").unwrap_or(&Value::Null), density).map_err(Error::Refused)?;
+            let (fp, record) = coppercraft_parts::ipc::generate_at(kind, dims, density).map_err(Error::Refused)?;
             if let Some(number) = record["dims"]["ep_name"].as_str()
                 && !pins.iter().any(|pin| pin.number == number)
             {
@@ -103,6 +157,7 @@ pub(super) fn build_part_on(s: &Session, a: &Value, drawn: Option<coppercraft_mo
         }
         Some(FootprintArg::Gen(v)) => {
             let g = v.get("generator").and_then(Value::as_str).ok_or_else(|| Error::Refused(format!("`footprint` is {{\"generator\": name, ...params}} or a library part id; generators: {}", coppercraft_parts::generate::GENERATORS.iter().map(|g| g.0).collect::<Vec<_>>().join(", "))))?;
+            check_generator("library.create_part", g, &v)?;
             let mut fp = coppercraft_parts::generate::footprint_for(g, &v).map_err(Error::Refused)?;
             super::part_3d::add_estimated_body(&mut fp);
             fp

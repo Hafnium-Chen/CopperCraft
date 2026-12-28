@@ -20,6 +20,7 @@ use crate::generate::{Items, pin1_marker};
 use crate::{mms, smd, tht};
 use coppercraft_model::geom::mm as nm;
 use coppercraft_model::pcb::{self, Expansion, Footprint, Hole, Layer, Pad, PadShape};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 mod drawn;
@@ -174,6 +175,194 @@ pub fn lands(span: Dim, lead: Dim, width: Dim, f: Fillet) -> (f64, f64, f64) {
     let x = width.min + 2.0 * f.side + rss(width.tol());
     let (z, g, x) = (round(z), round(g), round(x));
     ((z + g) / 4.0, (z - g) / 2.0, x)
+}
+
+/// A dimension given as one number, a [min, max] range or {min, max, nom, tol}, for checking names.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum DimSpec {
+    Number(f64),
+    Range(Vec<f64>),
+    Object(DimRange),
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DimRange {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub nom: Option<f64>,
+    pub tol: Option<f64>,
+}
+
+/// A drawing number or text: `size` 0603, an exposed pad name or a footprint name.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum TextOrNumber {
+    Text(String),
+    Number(u64),
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct LeadOverrideSpec {
+    pub pins: Vec<usize>,
+    pub lead_w: Option<DimSpec>,
+    pub lead_len: Option<DimSpec>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DimsChip {
+    pub size: Option<TextOrNumber>,
+    pub body_l: Option<DimSpec>,
+    pub body_w: Option<DimSpec>,
+    pub terminal: Option<DimSpec>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DimsLeads {
+    pub pins: Option<u64>,
+    pub pitch: Option<DimSpec>,
+    pub span: Option<DimSpec>,
+    pub lead_len: Option<DimSpec>,
+    pub lead_w: Option<DimSpec>,
+    pub body_w: Option<DimSpec>,
+    pub body_l: Option<DimSpec>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DimsSot223 {
+    pub pitch: Option<DimSpec>,
+    pub span: Option<DimSpec>,
+    pub lead_len: Option<DimSpec>,
+    pub lead_w: Option<DimSpec>,
+    pub tab_w: Option<DimSpec>,
+    pub body_w: Option<DimSpec>,
+    pub body_l: Option<DimSpec>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DimsQfn {
+    pub pins: Option<u64>,
+    pub pitch: Option<DimSpec>,
+    pub body: Option<DimSpec>,
+    pub lead_len: Option<DimSpec>,
+    pub lead_w: Option<DimSpec>,
+    pub ep: Option<[f64; 2]>,
+    pub paste: Option<DimSpec>,
+    pub ep_name: Option<TextOrNumber>,
+    pub lead_overrides: Option<Vec<LeadOverrideSpec>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DimsDfn {
+    pub pins: Option<u64>,
+    pub pitch: Option<DimSpec>,
+    pub body_w: Option<DimSpec>,
+    pub body_l: Option<DimSpec>,
+    pub lead_len: Option<DimSpec>,
+    pub lead_w: Option<DimSpec>,
+    pub ep: Option<[f64; 2]>,
+    pub paste: Option<DimSpec>,
+    pub ep_name: Option<TextOrNumber>,
+    pub lead_overrides: Option<Vec<LeadOverrideSpec>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DimsQfp {
+    pub pins: Option<u64>,
+    pub pitch: Option<DimSpec>,
+    pub span: Option<DimSpec>,
+    pub lead_len: Option<DimSpec>,
+    pub lead_w: Option<DimSpec>,
+    pub body: Option<DimSpec>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DimsHeader {
+    pub pitch: Option<DimSpec>,
+    pub rows: Option<u64>,
+    pub cols: Option<u64>,
+    pub drill: Option<DimSpec>,
+    pub pad: Option<DimSpec>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DimsBga {
+    pub rows: Option<u64>,
+    pub cols: Option<u64>,
+    pub pitch: Option<DimSpec>,
+    pub ball: Option<DimSpec>,
+    pub body: Option<DimSpec>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DimsUsbc {
+    pub pins: Option<u64>,
+    pub pitch: Option<DimSpec>,
+    pub pad_w: Option<DimSpec>,
+    pub power_w: Option<DimSpec>,
+    pub pad_len: Option<DimSpec>,
+    pub gnd_span: Option<DimSpec>,
+    pub vbus_span: Option<DimSpec>,
+    pub peg_span: Option<DimSpec>,
+    pub peg_drill: Option<DimSpec>,
+    pub peg_y: Option<DimSpec>,
+    pub slot_span: Option<DimSpec>,
+    pub rear_pad_w: Option<DimSpec>,
+    pub rear_pad_l: Option<DimSpec>,
+    pub rear_drill_w: Option<DimSpec>,
+    pub rear_drill_l: Option<DimSpec>,
+    pub rear_slot_y: Option<DimSpec>,
+    pub front_pad_w: Option<DimSpec>,
+    pub front_pad_l: Option<DimSpec>,
+    pub front_drill_w: Option<DimSpec>,
+    pub front_drill_l: Option<DimSpec>,
+    pub front_slot_y: Option<DimSpec>,
+    pub edge_y: Option<DimSpec>,
+    pub body_w: Option<DimSpec>,
+    pub body_l: Option<DimSpec>,
+    pub body_front_y: Option<DimSpec>,
+    pub name: Option<TextOrNumber>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DimsCrystal {
+    pub pins: Option<u64>,
+    pub pad_w: Option<DimSpec>,
+    pub pad_h: Option<DimSpec>,
+    pub pitch_x: Option<DimSpec>,
+    pub gap_x: Option<DimSpec>,
+    pub outer_x: Option<DimSpec>,
+    pub pitch_y: Option<DimSpec>,
+    pub gap_y: Option<DimSpec>,
+    pub outer_y: Option<DimSpec>,
+    pub body_l: Option<DimSpec>,
+    pub body_w: Option<DimSpec>,
+    pub name: Option<TextOrNumber>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DimsFlatLead {
+    pub pad_w: Option<DimSpec>,
+    pub pad_h: Option<DimSpec>,
+    pub pitch_x: Option<DimSpec>,
+    pub gap_x: Option<DimSpec>,
+    pub outer_x: Option<DimSpec>,
+    pub body_l: Option<DimSpec>,
+    pub body_w: Option<DimSpec>,
+    pub name: Option<TextOrNumber>,
 }
 
 /// Reads the dims object and records every number used, defaults included.

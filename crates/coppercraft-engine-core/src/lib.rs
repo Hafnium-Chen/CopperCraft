@@ -135,7 +135,7 @@ impl Sel {
 
 mod discard;
 mod options;
-pub use options::{Unknown, unknown};
+pub use options::{Unknown, refusal, unknown};
 pub use discard::{DISCARD, DiscardPlan};
 mod document_changes;
 mod make_way;
