@@ -156,6 +156,11 @@ impl Palette {
         rgb(self.marks.ground)
     }
 
+    /// The outline of a selection is wider on a light board, where one pixel is lost against copper.
+    pub(super) fn outline(&self, width: f32) -> f32 {
+        if luminance(self.board()) < 0.2 { width } else { width * 2.0 }
+    }
+
     fn is_classic(&self) -> bool {
         std::ptr::eq(self, &sets::CLASSIC)
     }

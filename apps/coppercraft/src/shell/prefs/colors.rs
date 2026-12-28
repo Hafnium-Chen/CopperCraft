@@ -1,11 +1,11 @@
 //! Preferences > Layer Colors: the board's colour set, and the layers given a colour of their own.
 //! Each set keeps its own: going to another set and back changes none of them.
 
-use super::super::Shell;
+use super::super::{Shell, prop_rows};
 use super::{Prefs, get, store};
 use crate::view::{self, ColorSet};
 use coppercraft_model::pcb::Layer;
-use egui::{Color32, RichText};
+use egui::{Align2, Color32, CursorIcon, FontId, Rect, RichText, Sense, Stroke, StrokeKind, WidgetInfo, WidgetType, pos2, vec2};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -92,16 +92,18 @@ impl Shell {
         ui.label(RichText::new("Layer Colors").size(t.font_heading).strong());
         ui.label(RichText::new("The colors a board is drawn in. They change the screen only, not exports or the 3D view.").color(t.form_dim));
         ui.add_space(6.0);
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label("Board Colors");
-            egui::ComboBox::from_id_salt("prefs-board-colors").selected_text(p.board_colors.title()).show_ui(ui, |ui| {
-                for set in ColorSet::ALL {
-                    ui.selectable_value(&mut p.board_colors, set, set.title());
+            let gap = ui.spacing().item_spacing.x;
+            let width = ((ui.available_width() - 3.0 * gap) / 4.0).floor();
+            for set in ColorSet::ALL {
+                if set_card(ui, width, set, p.board_colors == set) {
+                    p.board_colors = set;
                 }
-            });
+            }
         });
         ui.add_space(6.0);
-        ui.label(RichText::new("Click a swatch to change one layer. Each set keeps its own changes.").color(t.form_dim));
+        prop_rows::note(ui, "Click a swatch to change one layer. Each set keeps its own changes.");
         ui.add_space(4.0);
         // The open board's layers, else a 4-layer board's, so the mid layers are there to set.
         let copper = self.board_index().and_then(|i| self.session.project.boards.get(i)).map_or(4, |b| b.stack.copper_count()).max(2);
@@ -109,30 +111,66 @@ impl Shell {
         if self.board_index().is_none() {
             layers = (0..copper as u8).map(Layer::Copper).chain(layers.into_iter().filter(|l| !matches!(l, Layer::Copper(_)))).collect();
         }
-        if ui.add_enabled(!p.changed().is_empty(), egui::Button::new("Reset All")).on_hover_text("Every layer back to the set's own color").clicked() {
+        if ui.add_enabled_ui(!p.changed().is_empty(), |ui| prop_rows::button(ui, "Reset All", prop_rows::text_size(ui))).inner.on_hover_text("Every layer back to the set's own color").clicked() {
             p.changed_mut().clear();
         }
-        ui.add_space(4.0);
-        egui::ScrollArea::vertical().max_height(ui.available_height() - 8.0).auto_shrink([false, false]).show(ui, |ui| {
-            egui::Grid::new("prefs-colors").num_columns(3).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
+        prop_rows::section(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(ui.available_height() - 8.0).auto_shrink([false, false]).show(ui, |ui| {
                 for l in layers {
                     let name = view::layer_name(l, copper);
                     let changed = p.changed().get(&name).copied();
                     let mut c = changed.map_or_else(|| p.board_colors.palette().layer(l, copper), view::rgb);
-                    ui.label(&name);
-                    if ui.color_edit_button_srgba(&mut c).changed() {
-                        p.recolor(l, copper, c);
-                    }
-                    if changed.is_none() {
-                        ui.label(RichText::new("default").color(t.form_dim).small());
-                    } else if ui.small_button("Reset").clicked() {
-                        p.changed_mut().remove(&name);
-                    }
-                    ui.end_row();
+                    ui.horizontal(|ui| {
+                        // Wider than a panel's labels: "Mechanical 16" and "Bottom Overlay" in full.
+                        let label = egui::Label::new(prop_rows::dim(&name, prop_rows::text_size(ui))).halign(egui::Align::Min).truncate();
+                        ui.allocate_ui_with_layout(vec2(150.0, prop_rows::CONTROL), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.set_min_width(150.0);
+                            ui.add(label);
+                        });
+                        if ui.color_edit_button_srgba(&mut c).changed() {
+                            p.recolor(l, copper, c);
+                        }
+                        if changed.is_none() {
+                            ui.label(prop_rows::dim("default", prop_rows::note_size(ui)));
+                        } else if prop_rows::link(ui, "Reset") {
+                            p.changed_mut().remove(&name);
+                        }
+                    });
                 }
             });
         });
     }
+}
+
+/// A set to pick: a small piece of board in its colors over its name. True when clicked.
+fn set_card(ui: &mut egui::Ui, width: f32, set: ColorSet, selected: bool) -> bool {
+    let t = solidcraft_theme::Tokens::get();
+    let (rect, r) = ui.allocate_exact_size(vec2(width, 86.0), Sense::click());
+    r.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, selected, set.title()));
+    let (fill, edge) = if selected { (t.accent_soft, t.accent) } else { (t.control_fill, t.control_border) };
+    let painter = ui.painter();
+    painter.rect(rect, 8.0, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
+    sample(painter, Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(width - 16.0, 50.0)), set);
+    painter.text(pos2(rect.center().x, rect.bottom() - 14.0), Align2::CENTER_CENTER, set.title(), FontId::proportional(prop_rows::note_size(ui)), t.text);
+    r.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// A board's edge, a track on each side, a pad with its hole and a line of silkscreen.
+fn sample(p: &egui::Painter, r: Rect, set: ColorSet) {
+    let of = set.palette();
+    let layer = |l| of.layer(l, 2);
+    let p = p.with_clip_rect(r);
+    p.rect_filled(r, 4.0, of.workspace());
+    let board = r.shrink(4.0);
+    p.rect(board, 3.0, of.board(), Stroke::new(1.0, of.edge()), StrokeKind::Inside);
+    let at = |x: f32, y: f32| pos2(board.left() + x * board.width(), board.top() + y * board.height());
+    let track = |points: [egui::Pos2; 3], l| p.line(points.to_vec(), Stroke::new(3.5, layer(l)));
+    track([at(0.1, 0.8), at(0.35, 0.8), at(0.55, 0.45)], Layer::Copper(1));
+    track([at(0.1, 0.45), at(0.4, 0.45), at(0.7, 0.75)], Layer::Copper(0));
+    p.rect_filled(Rect::from_center_size(at(0.75, 0.75), vec2(12.0, 9.0)), 2.0, layer(Layer::Copper(0)));
+    p.circle_filled(at(0.78, 0.35), 6.0, of.metal());
+    p.circle_filled(at(0.78, 0.35), 2.5, of.hole());
+    p.line_segment([at(0.12, 0.2), at(0.55, 0.2)], Stroke::new(2.0, layer(Layer::TopOverlay)));
 }
 
 #[cfg(test)]

@@ -208,6 +208,8 @@ fn net_labels(p: &egui::Painter, xf: &Xf, b: &pcb::Board, cache: &BoardCache, pr
                 if xf.len(short as Coord) < 12.0 {
                     continue;
                 }
+                // On a pad that is all hole the words stand in the hole, not on metal.
+                let col = if pad.hole.as_ref().is_some_and(|h| h.diameter as f64 >= short) { palette().words_on(palette().hole()).gamma_multiply(bright * alpha) } else { col };
                 let angle = upright(pad.angle + if pad.size.y > pad.size.x { 90.0 } else { 0.0 });
                 let lines: Vec<&str> = [Some(pad.name.as_str()).filter(|s| numbers && !s.is_empty()), name(*net, k)].into_iter().flatten().collect();
                 let n = lines.len() as f64;

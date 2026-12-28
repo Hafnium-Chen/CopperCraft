@@ -59,7 +59,7 @@ pub(super) static COPPER_TEAL: Palette = Palette {
         keep_out: 0x53C66A,
         drill_guide: 0xB8A6FF,
         drill_drawing: 0x00E6A8,
-        multi: 0xD1D1D1,
+        multi: 0x6C737C,
     },
 };
 
@@ -88,7 +88,7 @@ pub(super) static MINT_PLUM: Palette = Palette {
         keep_out: 0x868613,
         drill_guide: 0x0066FF,
         drill_drawing: 0x26D4FF,
-        multi: 0xC9B9D2,
+        multi: 0x7A6C85,
     },
 };
 

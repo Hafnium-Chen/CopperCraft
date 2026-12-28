@@ -112,6 +112,7 @@ pub fn board_selected<'a>(p: &egui::Painter, xf: &Xf, index: usize, project: &co
     let parts: std::collections::HashMap<u64, &pcb::Component> = b.components.iter().filter(|c| ids.contains(&c.id.0)).map(|c| (c.id.0, &**c)).collect();
     let min_r = (2.0 / xf.zoom * NM_PER_MIL) as Coord;
     let fill = palette().selected_fill(fill);
+    let line = Stroke::new(palette().outline(line.width), line.color);
     for sel in sels {
         let (rings, bounds) = match *sel {
             Sel::Board { id, .. } => match (parts.get(&id), items.get(&id)) {
