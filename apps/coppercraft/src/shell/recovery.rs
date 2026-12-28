@@ -468,7 +468,8 @@ impl Shell {
     }
 
     fn carry_out(&mut self, ctx: &egui::Context, after: After) {
-        if let Some(Err(e)) = self.rec.timer.wait() {
+        // Closing tabs keeps the project open: the autosave can finish behind it.
+        if !matches!(after, After::Tabs(_)) && let Some(Err(e)) = self.rec.timer.wait() {
             self.messages.push(e);
         }
         match after {

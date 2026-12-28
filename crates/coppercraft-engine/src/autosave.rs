@@ -412,10 +412,14 @@ fn remove_own(s: &Session, dir: &Path) {
     }
 }
 
-/// Remove the session's autosave: the user chose to drop its unsaved work.
-pub fn clear(s: &Session) {
+/// Remove the session's autosave: the user chose to drop its unsaved work. Returns whether there
+/// was one, also when it was still being written.
+pub fn clear(s: &Session) -> bool {
     let _files = lock_files();
-    remove_own(s, &dir_of(s));
+    let dir = dir_of(s);
+    let had = dir.exists();
+    remove_own(s, &dir);
+    had
 }
 
 /// Throw away what is autosaved of the project at `path`, except in another window.
@@ -777,7 +781,8 @@ impl Timer {
         if self.running.is_some() {
             return None;
         }
-        if s.edits < self.edits {
+        // Never less than at the last try, which may have failed: another project was opened.
+        if s.edits < self.tried {
             self.reset(s);
         }
         let changed = s.edits != self.edits;
@@ -793,6 +798,9 @@ impl Timer {
         let snapshot = Snapshot::of(s);
         let path = snapshot.dir_of().join(PROJECT);
         let edits = s.edits;
+        // Before it starts: one that cannot is tried again when due, not every frame.
+        self.last = std::time::Instant::now();
+        self.tried = edits;
         let files = lock_files();
         let spawned = std::thread::Builder::new().name("coppercraft-autosave".into()).spawn(move || {
             let _files = files;
@@ -800,8 +808,6 @@ impl Timer {
         });
         match spawned {
             Ok(handle) => {
-                self.last = std::time::Instant::now();
-                self.tried = edits;
                 self.running = Some(Running { handle, edits });
                 Some(Ok(path))
             }
@@ -923,11 +929,12 @@ mod tests {
         std::thread::scope(|scope| {
             let session = &s;
             scope.spawn(move || {
-                started_tx.send(()).unwrap();
-                clear(session);
+                started_tx.send(clear(session)).unwrap();
             });
-            started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let early = started_rx.recv_timeout(Duration::from_millis(300));
             release_tx.send(()).unwrap();
+            assert!(early.is_err(), "the clean-up waits for the write");
+            assert!(started_rx.recv_timeout(Duration::from_secs(10)).unwrap(), "it removed the autosave that was being written");
         });
         finish(&mut timer);
         assert!(!dir_for(&file).exists(), "the autosave folder is gone");
@@ -937,7 +944,31 @@ mod tests {
     }
 
     #[test]
-    fn an_autosave_write_matches_the_old_one() {
+    fn a_failed_write_is_tried_again_without_a_new_edit() {
+        let _turn = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut s, file, dir) = saved_in("failed");
+        let mut timer = Timer::default();
+        timer.every = Duration::ZERO;
+        timer.reset(&s);
+        s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "One"})).unwrap();
+        // A file where the autosave folders go.
+        let all = dir_for(&file).parent().unwrap().to_path_buf();
+        let _ = std::fs::remove_dir_all(&all);
+        std::fs::create_dir_all(all.parent().unwrap()).unwrap();
+        std::fs::write(&all, "").unwrap();
+        assert!(timer.tick(&s).is_some(), "the autosave is due");
+        assert!(timer.wait().unwrap().is_err(), "there is no folder to write to");
+        std::fs::remove_file(&all).unwrap();
+        assert!(timer.tick(&s).is_some(), "the work is still due");
+        finish(&mut timer);
+        assert!(pending(&s, Some(&file)).is_some(), "it is autosaved now");
+        assert!(timer.tick(&s).is_none(), "and not again");
+        let_go(&s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_background_autosave_matches_one_written_at_once() {
         let _turn = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (mut s, file, dir) = saved_in("same");
         let mut timer = Timer::default();
