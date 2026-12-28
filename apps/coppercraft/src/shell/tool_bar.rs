@@ -308,6 +308,9 @@ pub(super) struct State {
     started: String,
     /// The board and selection last looked at, and whether a part of that board is in it.
     parts: Option<(u64, usize, Vec<Sel>, bool)>,
+    /// A test collects here what the bar asks for, in place of running it.
+    #[cfg(test)]
+    asked: Option<Vec<String>>,
 }
 
 impl Shell {
@@ -374,6 +377,10 @@ impl Shell {
             });
         });
         if let Some(c) = chosen {
+            #[cfg(test)]
+            if let Some(asked) = &mut self.bar.asked {
+                return asked.push(c);
+            }
             self.dispatch(&c);
         }
     }
@@ -462,6 +469,64 @@ impl Shell {
                 board.is_none_or(|b| b.options.as_ref().is_none_or(|o| o.splits.is_empty())).then_some("This board has no split lines")
             }
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::focus::tests::Rig;
+
+    fn find(r: &Rig, label: &str, below: f32) -> Rect {
+        r.said.iter().find(|(said, at)| said == label && at.top() >= below).unwrap_or_else(|| panic!("{label} is not drawn")).1
+    }
+
+    /// What one click at `at` asks for.
+    fn asked(r: &mut Rig, at: Rect) -> Vec<String> {
+        r.click(at.center());
+        r.frame(vec![]);
+        std::mem::take(r.s.bar.asked.as_mut().unwrap())
+    }
+
+    #[test]
+    fn every_button_of_the_bar_files_is_drawn_and_asks_for_its_command() {
+        for (kind, planning) in [(DocKind::Schematic, false), (DocKind::Pcb, false), (DocKind::Pcb, true)] {
+            let mut r = Rig::new(kind);
+            r.ctx.enable_accesskit();
+            if planning {
+                r.s.dispatch("view.board_planning_mode");
+            }
+            r.frame(vec![]);
+            r.frame(vec![]);
+            r.s.bar.asked = Some(vec![]);
+            let groups: Vec<outline::Node> = r.s.bar().1.iter().filter(|g| !g.separator).cloned().collect();
+            for group in &groups {
+                let nodes: Vec<&outline::Node> = if group.children.is_empty() { vec![group] } else { group.children.iter().filter(|n| !n.separator).collect() };
+                let wanted = |r: &Rig, n: &outline::Node| {
+                    let command = n.command.clone().unwrap_or_default();
+                    if r.s.bar_refuses(&command, false).is_some() { vec![] } else { vec![command] }
+                };
+                let button = find(&r, &nodes[0].label, 0.0);
+                let want = wanted(&r, nodes[0]);
+                assert_eq!(asked(&mut r, button), want, "{}", nodes[0].label);
+                if nodes.len() < 2 {
+                    continue;
+                }
+                let list = format!("{} tools", group.label);
+                for node in &nodes {
+                    let corner = find(&r, &list, 0.0);
+                    assert!(asked(&mut r, corner).is_empty());
+                    let row = find(&r, &node.label, corner.bottom());
+                    let want = wanted(&r, node);
+                    assert_eq!(asked(&mut r, row), want, "{} in {list}", node.label);
+                    if want.is_empty() {
+                        // A row that cannot work leaves the list open.
+                        let corner = find(&r, &list, 0.0);
+                        asked(&mut r, corner);
+                    }
+                }
+            }
         }
     }
 }
