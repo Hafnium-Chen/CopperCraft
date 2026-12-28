@@ -36,6 +36,8 @@ pub(super) enum What {
     Project,
     Sources,
     Doc(DocKind, usize),
+    /// A board's layer stack page, by board index.
+    Stack(usize),
     /// A listed sheet or board whose file is not on disk.
     Missing,
     Libraries,
@@ -151,6 +153,10 @@ pub(super) fn tree(p: &Project, f: &Facts) -> Vec<Node> {
     }
     for (i, b) in p.boards.iter().enumerate() {
         doc(&mut t, sources, DocKind::Pcb, i, b.id.0, (&b.name, &b.file), f.names.boards.get(i), if b.arrays.is_empty() { Glyph::Board } else { Glyph::Panel });
+        if b.arrays.is_empty() {
+            let row = t.0.len() - 1;
+            t.add(Some(row), What::Stack(i), format!("stack:{}", b.id.0), Glyph::Stack, "Layer Stack");
+        }
     }
     for e in f.missing {
         let node = t.add(Some(sources), What::Missing, format!("missing:{}", e.rel), if e.sheet { Glyph::Sheet } else { Glyph::Board }, listed_name(&e.rel));
