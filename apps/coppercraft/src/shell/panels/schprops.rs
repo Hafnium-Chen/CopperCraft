@@ -2,10 +2,13 @@
 //! sch.set_property.
 
 use super::len_text;
+use super::netprops::value_label;
 use crate::shell::props::{Ed, Field, Of};
+use crate::view::rgb;
 use coppercraft_engine::commands::NO_ERC_RULES;
 use coppercraft_model::pcb::TextFont;
 use coppercraft_model::sch;
+use coppercraft_render::sch_palette as palette;
 use egui::Ui;
 use serde_json::{Value, json};
 
@@ -88,6 +91,11 @@ fn hex(c: Option<u32>) -> String {
     c.map_or(String::new(), |c| format!("#{c:06X}"))
 }
 
+/// A color row's editor, with the color the sheet draws when the field is empty.
+fn color(hex: u32) -> Ed {
+    Ed::Color(rgb(hex))
+}
+
 /// Whether a part shows its text `name` on the sheet, and with its name.
 pub(in crate::shell) fn shown(c: &sch::Component, name: &str) -> Option<bool> {
     match &c.shown {
@@ -110,7 +118,7 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
     let mut f = |section: &'static str, label: &str, prop: &str, ed: Ed, now: String| out.push(Field { section, label: label.into(), prop: prop.into(), ed, now });
     let g = "General";
     let at = coppercraft_engine::commands::sch_anchor(item);
-    let located = !matches!(item.kind, sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::CompileMask { .. } | sch::Kind::Blanket(_));
+    let located = !matches!(item.kind, sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::Blanket(_));
     let mut turn: Option<(String, &str)> = None;
     match &item.kind {
         sch::Kind::Component(c) => {
@@ -134,7 +142,7 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
             if let sch::Kind::Wire { style, .. } | sch::Kind::Bus { style, .. } = &item.kind {
                 let default = if matches!(item.kind, sch::Kind::Bus { .. }) { sch::LineWidth::Large } else { sch::LineWidth::Small };
                 f(g, "Width", "width", Ed::Pick(LINE_WIDTHS), lit(json!(style.width.unwrap_or(default).label())));
-                f(g, "Colour", "colour", Ed::Text, hex(style.color));
+                f(g, "Colour", "colour", color(palette::WIRE), hex(style.color));
             }
             let length: f64 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
             f(g, "Vertices", "", Ed::Info, points.len().to_string());
@@ -142,7 +150,7 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
         }
         sch::Kind::NetLabel(l) => {
             f(g, "Net Name", "text", Ed::Text, l.text.clone());
-            f(g, "Colour", "colour", Ed::Text, hex(item.style.color));
+            f(g, "Colour", "colour", color(palette::NET_LABEL), hex(item.style.color));
             f(g, "Justification", "justify", Ed::Pick(JUSTIFY), lit(json!(l.justify)));
             turn = Some((angle(l.angle), "angle"));
         }
@@ -151,7 +159,7 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
             f(g, "Style", "style", Ed::Pick(POWER_STYLES), lit(json!(p.style)));
             f(g, "Show Net Name", "show_net", Ed::Check, p.show_net.to_string());
             f(g, "Font Size", "font_size", Ed::Len, len(p.font.height()));
-            f(g, "Colour", "colour", Ed::Text, hex(item.style.color));
+            f(g, "Colour", "colour", color(palette::POWER), hex(item.style.color));
             turn = Some((angle(p.angle), "angle"));
         }
         sch::Kind::Port(p) => {
@@ -163,9 +171,9 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
             f(g, "Style", "style", Ed::Pick(PORT_STYLE), lit(json!(p.style)));
             f(g, "Alignment", "align", Ed::Pick(PORT_ALIGN), lit(json!(p.align)));
             f(g, "Font Size", "font_size", Ed::Len, len(p.font.height()));
-            f(g, "Border Colour", "border_colour", Ed::Text, hex(item.style.color));
-            f(g, "Fill Colour", "fill_colour", Ed::Text, hex(item.style.fill));
-            f(g, "Text Colour", "text_colour", Ed::Text, hex(p.text_color));
+            f(g, "Border Colour", "border_colour", color(palette::PORT_LINE), hex(item.style.color));
+            f(g, "Fill Colour", "fill_colour", color(palette::PORT_FILL), hex(item.style.fill));
+            f(g, "Text Colour", "text_colour", color(palette::PORT_TEXT), hex(p.text_color));
         }
         sch::Kind::SheetSymbol(x) => {
             f(g, "Designator", "name", Ed::Text, x.name.clone());
@@ -199,9 +207,10 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
             f("Text Frame", "Show Border", "border", Ed::Check, t.border.to_string());
             f("Text Frame", "Border Width", "border_width", Ed::Pick(LINE_WIDTHS), lit(json!(t.style.border_width.unwrap_or(sch::LineWidth::Small).label())));
             f("Text Frame", "Clip To Area", "clip", Ed::Check, t.style.clip.to_string());
-            f("Text Frame", "Border Colour", "border_color", Ed::Text, t.style.border_color.map_or(String::new(), |c| format!("#{c:06X}")));
+            let (fill, border) = t.box_colours((palette::DRAWING_FILL, palette::DRAWING));
+            f("Text Frame", "Border Colour", "border_color", color(border), hex(t.style.border_color));
             f("Text Frame", "Fill", "fill", Ed::Check, t.fill.to_string());
-            f("Text Frame", "Fill Colour", "fill_color", Ed::Text, t.style.fill_color.map_or(String::new(), |c| format!("#{c:06X}")));
+            f("Text Frame", "Fill Colour", "fill_color", color(fill), hex(t.style.fill_color));
             f("Text Frame", "Note", "note", Ed::Check, t.note.to_string());
             if t.note {
                 f("Text Frame", "Collapsed", "collapsed", Ed::Check, t.style.collapsed.to_string());
@@ -225,7 +234,7 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
         sch::Kind::Blanket(b) => {
             f(g, "Name", "name", Ed::Text, b.name.clone());
             for q in &b.params {
-                f("Parameters", &q.name, &q.name, Ed::Text, q.value.clone());
+                f("Parameters", value_label(&q.name), &q.name, Ed::Text, q.value.clone());
             }
         }
         sch::Kind::Shape(sh) => {
@@ -249,7 +258,12 @@ pub(in crate::shell) fn fields(item: &sch::Item, mm: bool, one: bool) -> Vec<Fie
             });
             f(g, "Violation", "violation", Ed::From(Of::Waived), rule);
         }
-        sch::Kind::BusEntry { .. } | sch::Kind::Junction { .. } | sch::Kind::CompileMask { .. } => {}
+        sch::Kind::CompileMask { a, b } => {
+            let ed = if one { Ed::Len } else { Ed::Info };
+            f(g, "Width", "width", ed, len((b.x - a.x).abs()));
+            f(g, "Height", "height", ed, len((b.y - a.y).abs()));
+        }
+        sch::Kind::BusEntry { .. } | sch::Kind::Junction { .. } => {}
     }
     if located {
         f("Location", "X", "x", Ed::Len, len(at.x));
@@ -323,5 +337,69 @@ mod tests {
             let row = fields(&s.project.sheets[0].items[0], false, true).into_iter().find(|f| f.prop == "violation").unwrap();
             assert_eq!((row.ed, row.now), (Ed::From(Of::Waived), name));
         }
+    }
+
+    #[test]
+    fn an_empty_color_field_shows_its_default_hint() {
+        let l = label(1, 0.0, "SDA");
+        let rows = fields(&l, false, true);
+        let row = rows.iter().find(|r| r.prop == "colour").unwrap();
+        assert_eq!((row.ed, row.now.as_str()), (color(palette::NET_LABEL), ""));
+        let lists = crate::shell::props::Lists::default();
+        let look = crate::shell::props::Look { group: 0, id: "test", lists: &lists, mm: false, note: None };
+        let mut cells: std::collections::HashMap<String, String> = Default::default();
+        let mut sets = vec![];
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 200.0))), ..Default::default() };
+        let mut frame = egui::Context::default().run_ui(input, |ui| look.lines(ui, &mut cells, &[row], &mut sets));
+        frame.textures_delta.clear();
+        fn texts(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let mut words = vec![];
+        frame.shapes.iter().for_each(|s| texts(&s.shape, &mut words));
+        assert!(words.iter().any(|w| w == "Default"), "{words:?}");
+    }
+
+    #[test]
+    fn a_compile_mask_shows_its_position_and_size() {
+        let item = sch::Item {
+            id: Id(1),
+            origin: None,
+            style: Default::default(),
+            kind: sch::Kind::CompileMask { a: pt(mil(100.0), mil(200.0)), b: pt(mil(300.0), mil(500.0)) },
+        };
+        let rows = fields(&item, false, true);
+        let get = |p: &str| rows.iter().find(|f| f.prop == p).unwrap_or_else(|| panic!("no {p} row"));
+        assert_eq!((get("x").now.as_str(), get("y").now.as_str()), ("100mil", "200mil"));
+        assert_eq!((get("width").now.as_str(), get("height").now.as_str()), ("200mil", "300mil"));
+        assert_eq!((get("width").ed, get("height").ed), (Ed::Len, Ed::Len));
+    }
+
+    #[test]
+    fn a_source_line_shows_once_under_its_last_value() {
+        use coppercraft_engine::commands::NetValue;
+        let value = |source: &str, fixed: bool| NetValue { name: "A".into(), value: "x".into(), source: source.into(), fixed: fixed.then(|| "shared".into()) };
+        let values = [value("Directive on Main", false), value("Directive on Main", false), value("Blanket on Main", true)];
+        let notes: Vec<_> = (0..values.len()).filter_map(|n| super::super::netprops::source_note(&values, n)).collect();
+        assert_eq!(notes, ["Directive on Main", "Blanket on Main, shared"]);
+    }
+
+    #[test]
+    fn a_blanket_labels_its_net_class() {
+        let item = sch::Item {
+            id: Id(1),
+            origin: None,
+            style: Default::default(),
+            kind: sch::Kind::Blanket(sch::Blanket {
+                params: vec![coppercraft_model::Param { name: "ClassName".into(), value: "Power".into() }],
+                ..Default::default()
+            }),
+        };
+        let rows = fields(&item, false, true);
+        assert_eq!(rows.iter().find(|r| r.prop == "ClassName").unwrap().label, "Net Class");
     }
 }
