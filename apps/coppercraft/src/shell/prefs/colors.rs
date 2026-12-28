@@ -5,7 +5,7 @@ use super::super::{Shell, prop_rows};
 use super::{Prefs, get, store};
 use crate::view::{self, ColorSet};
 use coppercraft_model::pcb::Layer;
-use egui::{Align2, Color32, CursorIcon, FontId, Rect, RichText, Sense, Stroke, StrokeKind, WidgetInfo, WidgetType, pos2, vec2};
+use egui::{Align2, Color32, CursorIcon, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Role, WidgetInfo, pos2, vec2};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -146,7 +146,7 @@ impl Shell {
 fn set_card(ui: &mut egui::Ui, width: f32, set: ColorSet, selected: bool) -> bool {
     let t = solidcraft_theme::Tokens::get();
     let (rect, r) = ui.allocate_exact_size(vec2(width, 86.0), Sense::click());
-    r.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, selected, set.title()));
+    r.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, set.title()));
     let (fill, edge) = if selected { (t.accent_soft, t.accent) } else { (t.control_fill, t.control_border) };
     let painter = ui.painter();
     painter.rect(rect, 8.0, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
