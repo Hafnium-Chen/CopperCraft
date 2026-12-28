@@ -67,7 +67,7 @@ struct PendingScene {
 impl PendingScene {
     /// Build the board's scene as a background job.
     fn start(view: View, key: BuildKey, source: Source, cache: BodyCache, ctx: &egui::Context, timing_note: &'static str) -> Self {
-        let job = Job::start("Building the 3D view", ctx, move |_| complete(source, cache));
+        let job = Job::start("Building the 3D view", ctx, move |worker| worker.watch(|| complete(source, cache)));
         Self { view, key, job, timing_note, discard: false }
     }
 }
