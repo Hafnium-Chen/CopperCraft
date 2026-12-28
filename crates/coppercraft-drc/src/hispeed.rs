@@ -7,7 +7,7 @@ use super::*;
 use crate::routing::on_layer;
 use coppercraft_model::pairs::scoped_pairs;
 use coppercraft_rules::values::MatchedLengths;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use rayon::prelude::*;
 
 /// The routed nets one MatchedLengths rule holds to the same length.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -237,32 +237,6 @@ fn runs(items: &length::NetItems, net: NetId) -> Vec<Run> {
         .collect()
 }
 
-fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len());
-    if workers < 2 {
-        return items.iter().map(f).collect();
-    }
-    let next = AtomicUsize::new(0);
-    let take = || {
-        let mut done = vec![];
-        loop {
-            let i = next.fetch_add(1, Ordering::Relaxed);
-            let Some(item) = items.get(i) else { return done };
-            done.push((i, f(item)));
-        }
-    };
-    let mut all: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let others: Vec<_> = (1..workers).map(|_| scope.spawn(take)).collect();
-        let mut all = take();
-        for o in others {
-            all.extend(o.join().expect("a worker of hispeed::parallel_map panicked"));
-        }
-        all
-    });
-    all.sort_unstable_by_key(|(i, _)| *i);
-    all.into_iter().map(|(_, r)| r).collect()
-}
-
 fn mm3(v: f64) -> String {
     format!("{:.3} mm", v / 1e6)
 }
@@ -434,8 +408,7 @@ impl<'a> Ctx<'a> {
     #[allow(clippy::type_complexity)]
     fn length_groups<'p>(&self, board: &Board, pairs: &'p [Pair], items: &length::NetItems) -> Vec<(&'a Rule, Option<&'p str>, Vec<(NetId, f64, Point, Id)>)> {
         let rules = of_kind(self.rules, &RuleKind::MatchedLengths);
-        let nets: Vec<NetId> = (0..board.nets.len()).map(|n| NetId(n as u32)).collect();
-        let per_net: Vec<Vec<(&'a Rule, Option<&'p str>, (NetId, f64, Point, Id))>> = parallel_map(&nets, |&net| {
+        let per_net: Vec<Vec<(&'a Rule, Option<&'p str>, (NetId, f64, Point, Id))>> = (0..board.nets.len() as u32).into_par_iter().map(NetId).map(|net| {
             let rs = runs(items, net);
             let Some(longest) = rs.iter().max_by(|a, b| a.len.total_cmp(&b.len)) else { return vec![] };
             let info = self.run_info(board, longest);
@@ -454,7 +427,7 @@ impl<'a> Ctx<'a> {
                 out.push((rule, key, (net, len, longest.mid(), longest.id)));
             }
             out
-        });
+        }).collect();
         let mut groups: Vec<(&'a Rule, Option<&'p str>, Vec<(NetId, f64, Point, Id)>)> = vec![];
         for (rule, key, entry) in per_net.into_iter().flatten() {
             match groups.iter_mut().find(|(r, p, _)| std::ptr::eq(*r, rule) && *p == key) {
