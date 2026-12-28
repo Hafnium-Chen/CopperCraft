@@ -6,6 +6,8 @@
 //! Dev (COPPERCRAFT_PANELS): `be:jump=U1` jumps, `be:dx=1mm` / `be:dy=2mm` fill Move by X, Y.
 
 use super::dialog::{Kept, Part, Popup, Size, button, keep_focus, main_button, problem};
+use super::prop_rows as rows;
+use super::tool_rows;
 use super::Shell;
 use super::tools::{Click, Tool, len};
 use crate::view;
@@ -584,36 +586,48 @@ impl Shell {
     /// Properties for these tools. False when the tool is not one.
     pub(super) fn edit_tool_props(&mut self, ui: &mut egui::Ui) -> bool {
         let Tool::Edit(e) = self.tool.clone() else { return false };
-        ui.strong(e.name());
-        ui.weak(e.hint());
+        let mm = self.units_mm;
         let nets: Vec<String> = self.be_board().map(|b| b.nets.iter().map(|n| n.name.clone()).collect()).unwrap_or_default();
+        let (title, next) = (e.name(), e.hint());
         let s = &mut self.be;
-        egui::Grid::new("edit_tool_props").num_columns(2).show(ui, |ui| match e {
-            Edit::Pad => {
-                ui.label("Size");
-                ui.text_edit_singleline(&mut s.pad_size);
-                ui.end_row();
-                ui.label("Hole");
-                ui.text_edit_singleline(&mut s.pad_hole).on_hover_text("0 or empty for an SMD pad on the active layer");
-                ui.end_row();
-                ui.label("Shape");
-                egui::ComboBox::from_id_salt("be_pad_shape").selected_text(SHAPES.iter().find(|x| x.0 == s.pad_shape).map_or("Round", |x| x.1)).show_ui(ui, |ui| {
-                    for (k, label) in SHAPES {
-                        ui.selectable_value(&mut s.pad_shape, k, label);
+        tool_rows::panel(ui, title, next, |ui| match e {
+            Edit::Pad => rows::section(ui, |ui| {
+                tool_rows::length(ui, "Size", "The width and height of the pad", &mut s.pad_size, "", mm);
+                tool_rows::length(ui, "Hole", "0 or empty makes a surface pad on the active layer", &mut s.pad_hole, "Surface", mm);
+                rows::row(ui, "Shape", "The shape of the pad", |ui| {
+                    let shown = SHAPES.iter().find(|x| x.0 == s.pad_shape).map_or("Round", |x| x.1);
+                    rows::dropdown(ui, ui.available_width(), shown, |ui| {
+                        for (k, label) in SHAPES {
+                            if ui.selectable_label(s.pad_shape == k, label).clicked() {
+                                s.pad_shape = k;
+                            }
+                        }
+                    });
+                });
+                rows::row(ui, "Net", "The net the pad joins; leave it blank to take the net under it", |ui| {
+                    let shown = s.pad_net.clone().unwrap_or_else(|| "From copper under it".into());
+                    let mut picked: Option<Option<String>> = None;
+                    rows::dropdown(ui, (ui.available_width() - 30.0).max(60.0), &shown, |ui| {
+                        if ui.selectable_label(s.pad_net.is_none(), "From copper under it").clicked() {
+                            picked = Some(None);
+                        }
+                        for n in &nets {
+                            if ui.selectable_label(s.pad_net.as_deref() == Some(n.as_str()), n).clicked() {
+                                picked = Some(Some(n.clone()));
+                            }
+                        }
+                    });
+                    if picked.is_none() {
+                        picked = super::net_pick::button(ui, "be_pad_net").map(Some);
+                    }
+                    if let Some(n) = picked {
+                        s.pad_net = n;
                     }
                 });
-                ui.end_row();
-                ui.label("Net");
-                if let Some(n) = super::net_pick::combo(ui, "be_pad_net", s.pad_net.as_deref(), &nets, Some("From copper under it")) {
-                    s.pad_net = n;
-                }
-                ui.end_row();
-            }
-            Edit::Draw { .. } | Edit::Arc { .. } => {
-                ui.label("Width");
-                ui.text_edit_singleline(&mut s.arc_width);
-                ui.end_row();
-            }
+            }),
+            Edit::Draw { .. } | Edit::Arc { .. } => rows::section(ui, |ui| {
+                tool_rows::length(ui, "Width", "The width of the line drawn", &mut s.arc_width, "", mm);
+            }),
             _ => {}
         });
         true
