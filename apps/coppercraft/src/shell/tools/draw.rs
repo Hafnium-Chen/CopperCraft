@@ -1,8 +1,9 @@
 //! What a tool shows: the selection, the preview under the pointer and its Properties.
 
 use super::*;
-use super::super::{prop_rows as rows, tool_rows};
+use super::super::{font_pick, prop_rows as rows, tool_rows};
 use coppercraft_keymap::Context;
+use coppercraft_model::pcb::TextFont;
 use solidcraft_theme::Tokens;
 
 impl Shell {
@@ -294,12 +295,23 @@ impl Shell {
                             super::super::panels::justify_pick(ui, &mut justify);
                         });
                         rows::row(ui, "Font", "The font of the label", |ui| {
-                            ui.vertical(|ui| {
-                                if let Some(f) = super::super::font_pick::picker_as(ui, "label_font", "", &font, "Default") {
+                            let now = font.clone();
+                            rows::dropdown(ui, ui.available_width(), font_pick::name(&now, "Default"), |ui| {
+                                if let Some(f) = font_pick::choices(ui, Some(&now), "Default") {
                                     font = f;
                                 }
                             });
                         });
+                        if let TextFont::TrueType { family, bold, italic } = &mut font {
+                            if coppercraft_gerber::ttf::has_bold(family)
+                                && let Some(on) = rows::toggle(ui, "Bold", "", *bold)
+                            {
+                                *bold = on;
+                            }
+                            if let Some(on) = rows::toggle(ui, "Italic", "", *italic) {
+                                *italic = on;
+                            }
+                        }
                     });
                 });
                 if renamed {
@@ -384,27 +396,24 @@ const COMMON_NETS: &[&str] = &["GND", "VBUS", "+3V3", "+5V", "+12V", "VCC", "AGN
 /// A net name field with the common names in a dropdown; `focus` puts the cursor in it (Tab while
 /// placing). Returns true when the name changed.
 pub(super) fn net_name(ui: &mut egui::Ui, name: &mut String, focus: bool) -> bool {
-    ui.horizontal(|ui| {
-        let gap = ui.spacing().item_spacing.x;
-        let width = (ui.available_width() - 52.0 - gap * 2.0).max(60.0);
-        let r = rows::entry(ui, egui::vec2(width, rows::CONTROL), name, "", false);
-        if focus {
-            r.request_focus();
-        }
-        let mut changed = r.changed();
-        rows::dropdown(ui, 32.0, "", |ui| {
-            for &n in COMMON_NETS {
-                if ui.selectable_label(name == n, n).clicked() {
-                    *name = n.to_string();
-                    changed = true;
-                }
+    let gap = ui.spacing().item_spacing.x;
+    let width = (ui.available_width() - 52.0 - gap * 2.0).max(60.0);
+    let r = rows::entry(ui, egui::vec2(width, rows::CONTROL), name, "", false);
+    if focus {
+        r.request_focus();
+    }
+    let mut changed = r.changed();
+    rows::dropdown(ui, 32.0, "", |ui| {
+        for &n in COMMON_NETS {
+            if ui.selectable_label(name == n, n).clicked() {
+                *name = n.to_string();
+                changed = true;
             }
-        });
-        if let Some(n) = super::super::net_pick::button(ui, "sch_net_name") {
-            *name = n;
-            changed = true;
         }
-        changed
-    })
-    .inner
+    });
+    if let Some(n) = super::super::net_pick::button(ui, "sch_net_name") {
+        *name = n;
+        changed = true;
+    }
+    changed
 }

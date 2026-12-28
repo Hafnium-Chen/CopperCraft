@@ -372,7 +372,7 @@ impl Shell {
         let mut t = (**t).clone();
         let focus = std::mem::take(&mut self.opts.focus);
         let mm = self.units_mm;
-        let name = t.name();
+        let name = t.name().trim_start_matches("Interactive ");
         let next = if t.start.is_some() {
             "Move along the track to grow the meanders, then click to keep them or right-click to drop them."
         } else {

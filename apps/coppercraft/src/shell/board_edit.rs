@@ -105,10 +105,10 @@ impl Draw {
         match (self, n) {
             (Draw::ArcEdge, 0) => "Click the start of the quarter arc",
             (Draw::ArcEdge, _) => "Click the end (right click cancels)",
-            (Draw::ArcAnyAngle | Draw::KeepoutArc, 0) => "Click the centre",
+            (Draw::ArcAnyAngle | Draw::KeepoutArc, 0) => "Click the center",
             (Draw::ArcAnyAngle | Draw::KeepoutArc, 1) => "Click the start (sets the radius)",
             (Draw::ArcAnyAngle | Draw::KeepoutArc, _) => "Click the end; the arc runs counter-clockwise",
-            (Draw::FullCircle | Draw::KeepoutCircle, 0) => "Click the centre",
+            (Draw::FullCircle | Draw::KeepoutCircle, 0) => "Click the center",
             (Draw::FullCircle | Draw::KeepoutCircle, _) => "Click a point on the circle",
             (Draw::Slot, 0) => "Click one end of the slot",
             (Draw::Slot, _) => "Click the other end",
@@ -140,7 +140,7 @@ impl Edit {
     fn hint(&self) -> &'static str {
         match self {
             Edit::Pad => "Click to place a pad",
-            Edit::Arc { centre: None, .. } => "Click the centre",
+            Edit::Arc { centre: None, .. } => "Click the center",
             Edit::Arc { start: None, .. } => "Click the start (sets the radius)",
             Edit::Arc { .. } => "Click the end; the arc runs counter-clockwise",
             Edit::Draw { kind, pts } => kind.hint(pts.len()),

@@ -15,7 +15,8 @@ pub(super) fn panel(ui: &mut Ui, title: &str, next: &str, sections: impl FnOnce(
     rows::body(ui, |ui| {
         rows::header(ui, title, "", None);
         if !next.is_empty() {
-            rows::note(ui, next);
+            let stop = if next.ends_with(['.', '!', '?']) { "" } else { "." };
+            rows::note(ui, &format!("{next}{stop}"));
             ui.add_space(12.0);
         }
         sections(ui);

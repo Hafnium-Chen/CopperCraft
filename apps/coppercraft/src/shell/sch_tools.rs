@@ -1106,7 +1106,8 @@ fn draw_next(id: &str) -> &'static str {
         "full_circle" | "ellipse" => "Click the center, then the edge.",
         "blanket" => "Click two corners, or drag: every net with a wire or label inside gets the class, pairs and impedance.",
         "compile_mask" => "Click two corners, or drag: parts wholly inside are left out of the netlist and PCB.",
-        "line" | "polygon" | "bezier" => "Click points, then right-click to finish. A Bezier takes 4, 7, 10... points.",
+        "line" | "polygon" => "Click points, then right-click to finish.",
+        "bezier" => "Click 4, 7, 10... points, then right-click to finish.",
         _ => "Click two corners, or drag.",
     }
 }
@@ -1118,7 +1119,7 @@ fn draw_props(ui: &mut Ui, id: &str, st: &mut State, focus: bool) {
     }
     rows::section(ui, |ui| match id {
         "text_frame" | "note" => rows::row(ui, "Text", "The text in the frame", |ui| {
-            ui.add(egui::TextEdit::multiline(&mut st.frame_text).desired_rows(3).desired_width(ui.available_width()));
+            rows::lines(ui, &mut st.frame_text, "");
         }),
         "off_sheet_connector" => {
             tool_rows::text(ui, "Name", "The connector name; same-named connectors join", &mut st.port, "", false);
@@ -1131,7 +1132,7 @@ fn draw_props(ui: &mut Ui, id: &str, st: &mut State, focus: bool) {
         }
         "blanket" => {
             tool_rows::text(ui, "Name", "The blanket name", &mut st.pset_name, "", focus);
-            tool_rows::text(ui, "Net class", "The net class the nets inside take", &mut st.pset_class, "", false);
+            tool_rows::text(ui, "Net Class", "The net class the nets inside take", &mut st.pset_class, "", false);
             if let Some(on) = rows::toggle(ui, "Diff pairs", "Pair the _P/_N nets inside", st.blanket_pairs) {
                 st.blanket_pairs = on;
             }
@@ -1142,7 +1143,7 @@ fn draw_props(ui: &mut Ui, id: &str, st: &mut State, focus: bool) {
         }
         "parameter_set" => {
             tool_rows::text(ui, "Name", "The parameter set name", &mut st.pset_name, "", focus);
-            tool_rows::text(ui, "Net class", "The net class the net goes in", &mut st.pset_class, "", false);
+            tool_rows::text(ui, "Net Class", "The net class the net goes in", &mut st.pset_class, "", false);
         }
         _ => {}
     });
@@ -1162,7 +1163,7 @@ fn paste_array_props(ui: &mut Ui, st: &mut State, fit: Option<([i64; 2], i64)>, 
     let before = (st.step, st.col_step);
     rows::section(ui, |ui| {
         rows::row(ui, "Rows", "How many copies go down each column", |ui| {
-            ui.add(egui::DragValue::new(&mut st.count).range(1..=PASTE_ARRAY_LIMIT as u32));
+            rows::number(ui, egui::DragValue::new(&mut st.count).range(1..=PASTE_ARRAY_LIMIT as u32));
         });
         let mut x = len_text(st.step[0].saturating_mul(MIL), mm);
         if tool_rows::length(ui, "Row step X", "The x offset from one row copy to the next", &mut x, "", mm)
@@ -1177,7 +1178,7 @@ fn paste_array_props(ui: &mut Ui, st: &mut State, fit: Option<([i64; 2], i64)>, 
             st.step[1] = mil;
         }
         rows::row(ui, "Columns", "How many copies go across", |ui| {
-            ui.add(egui::DragValue::new(&mut st.cols).range(1..=100));
+            rows::number(ui, egui::DragValue::new(&mut st.cols).range(1..=100));
         });
         let mut col = len_text(st.col_step.saturating_mul(MIL), mm);
         if tool_rows::length(ui, "Col step X", "The x offset from one column copy to the next", &mut col, "", mm)

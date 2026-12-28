@@ -315,44 +315,42 @@ impl Shell {
         let mut keepout_all = self.areas.keepout_all;
         let mut width = if kind == Area::KeepoutTrack { self.areas.keepout_width.clone() } else { self.areas.line_width.clone() };
         tool_rows::panel(ui, kind.name(), kind.hint(), |ui| {
-            rows::section(ui, |ui| match kind {
-                Area::BoardCutout => {
-                    rows::say(ui, "Layer", "A board cutout cuts through every layer of the board", "Every layer", Tokens::get().text);
-                }
-                Area::Keepout | Area::KeepoutFill | Area::KeepoutTrack => {
-                    let all = rows::row(ui, "Layers", "Keep every layer clear, or only the active layer", |ui| {
-                        rows::segmented(ui, ui.available_width(), keepout_all, &[(true, "All", "Keep every layer clear"), (false, "This layer", "Keep only the active layer clear")])
-                    });
-                    if let Some(all) = all {
-                        keepout_all = all;
+            rows::section(ui, |ui| {
+                match kind {
+                    Area::BoardCutout => {
+                        rows::say(ui, "Layer", "A board cutout cuts through every layer of the board", "Every layer", Tokens::get().text);
                     }
-                    if !keepout_all {
-                        self.tool_layer(ui, "The layer the keepout goes on", |_| true);
+                    Area::Keepout | Area::KeepoutFill | Area::KeepoutTrack => {
+                        let all = rows::row(ui, "Layers", "Keep every layer clear, or only the active layer", |ui| {
+                            rows::segmented(ui, ui.available_width(), keepout_all, &[(true, "All", "Keep every layer clear"), (false, "This layer", "Keep only the active layer clear")])
+                        });
+                        if let Some(all) = all {
+                            keepout_all = all;
+                        }
+                        if !keepout_all {
+                            self.tool_layer(ui, "The layer the keepout goes on", |_| true);
+                        }
+                    }
+                    _ => {
+                        let copper = kind == Area::PourCutout || (matches!(kind, Area::Fill | Area::Region) && active_copper);
+                        let tip = if copper { "The copper layer the shape goes on" } else { "The layer the shape goes on" };
+                        self.tool_layer(ui, tip, |l| !copper || l.is_copper());
                     }
                 }
-                _ => {
-                    let copper = kind == Area::PourCutout || (matches!(kind, Area::Fill | Area::Region) && active_copper);
-                    let tip = if copper { "The copper layer the shape goes on" } else { "The layer the shape goes on" };
-                    self.tool_layer(ui, tip, |l| !copper || l.is_copper());
+                let has_net = matches!(kind, Area::Fill | Area::Region) && active_copper;
+                let has_width = matches!(kind, Area::Line | Area::Rectangle | Area::KeepoutTrack);
+                if has_net {
+                    net_row(ui, "area_net", "The net it is on", "No Net", &mut net, &nets);
+                }
+                if has_width {
+                    let tip = match kind {
+                        Area::KeepoutTrack => "Width of the keepout line",
+                        Area::Rectangle => "Width of the rectangle outline",
+                        _ => "Width of the line",
+                    };
+                    tool_rows::length(ui, "Width", tip, &mut width, "", mm);
                 }
             });
-            let has_net = matches!(kind, Area::Fill | Area::Region) && active_copper;
-            let has_width = matches!(kind, Area::Line | Area::Rectangle | Area::KeepoutTrack);
-            if has_net || has_width {
-                rows::section(ui, |ui| {
-                    if has_net {
-                        net_row(ui, "area_net", "The net it is on", "No Net", &mut net, &nets);
-                    }
-                    if has_width {
-                        let tip = match kind {
-                            Area::KeepoutTrack => "Width of the keepout line",
-                            Area::Rectangle => "Width of the rectangle outline",
-                            _ => "Width of the line",
-                        };
-                        tool_rows::length(ui, "Width", tip, &mut width, "", mm);
-                    }
-                });
-            }
         });
         self.areas.net = net;
         self.areas.keepout_all = keepout_all;

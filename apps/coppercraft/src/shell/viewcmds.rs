@@ -149,7 +149,7 @@ impl Shell {
                 }
             }
             "view.area" => start(Pick::Area, &mut self.messages, "Zoom Area: click two corners, or drag from one to the other"),
-            "view.around_point" => start(Pick::AroundPoint, &mut self.messages, "Zoom Around Point: click the centre, then a corner"),
+            "view.around_point" => start(Pick::AroundPoint, &mut self.messages, "Zoom Around Point: click the center, then a corner"),
             "view.pan" => match self.cursor_mils {
                 // From a shortcut over the canvas, centre on the cursor at once, as Altium does.
                 Some(at) => self.vw_centre(at),

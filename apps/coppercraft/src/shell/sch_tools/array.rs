@@ -101,7 +101,7 @@ impl Smart {
     /// The options as rows of the tool's panel.
     pub fn ui(&mut self, ui: &mut Ui) {
         rows::row(ui, "Names", "One name per line; empty uses the names in the last copy", |ui| {
-            ui.add(egui::TextEdit::multiline(&mut self.names).hint_text("One per line, or empty for the last copy").desired_rows(3).desired_width(ui.available_width()));
+            rows::lines(ui, &mut self.names, "One per line, or empty for the last copy");
         });
         rows::row(ui, "Paste as", "What each name becomes", |ui| {
             rows::dropdown(ui, ui.available_width(), PASTE_AS[self.kind].1, |ui| {
@@ -113,7 +113,7 @@ impl Smart {
             });
         });
         let number = |ui: &mut Ui, label: &str, tip: &str, v: egui::DragValue| {
-            rows::row(ui, label, tip, |ui| ui.add(v));
+            rows::row(ui, label, tip, |ui| rows::number(ui, v));
         };
         let step = |v| egui::DragValue::new(v).speed(10).range(0..=1_000_000).custom_formatter(|n, _| if n == 0.0 { "Automatic".into() } else { format!("{n:.0} mil") }).custom_parser(|t| t.trim().trim_end_matches("mil").trim().parse().ok());
         number(ui, "Name step", "From one name to the next", egui::DragValue::new(&mut self.step).speed(10).range(10..=1_000_000).suffix(" mil"));
@@ -127,7 +127,7 @@ impl Smart {
 
 /// Text increment and its Direction, for both arrays.
 pub fn increment_ui(ui: &mut Ui, increment: &mut i64, direction: &mut usize) {
-    rows::row(ui, "Increment", "How much the trailing number of each copy counts up", |ui| ui.add(egui::DragValue::new(increment)));
+    rows::row(ui, "Increment", "How much the trailing number of each copy counts up", |ui| rows::number(ui, egui::DragValue::new(increment)));
     rows::row(ui, "Direction", "Which way the trailing number counts when the array repeats", |ui| {
         if let Some(i) = rows::segmented(ui, ui.available_width(), (*direction).min(2), &DIRECTION) {
             *direction = i;
