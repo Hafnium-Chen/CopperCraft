@@ -72,11 +72,11 @@ impl Shell {
         // Net colours need the netlist (kept until the next edit). The boxes on unconnected net labels
         // take the one that comes with the marks, so an edit does not wait for it.
         let net_colours = view::net_colours();
-        if net_colours && self.drag_view.is_none() && self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic) {
+        if net_colours && self.drag_view.is_none() && self.sheet_index().is_some() {
             self.sheet_netlist();
         }
-        let cover = self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| d.index).and_then(|si| self.covered(si));
-        let nav_lit = self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| self.nav_lit(d.index)).unwrap_or_default();
+        let cover = self.sheet_index().and_then(|si| self.covered(si));
+        let nav_lit = self.sheet_index().map(|si| self.nav_lit(si)).unwrap_or_default();
         self.ready_variant();
         let Some(doc) = self.docs.get_mut(self.active) else { return };
         let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
@@ -99,16 +99,18 @@ impl Shell {
         match kind {
             DocKind::Schematic => {
                 sheet_ground(&p, rect, doc, project);
-                if let Some(sheet) = project.sheets.get(doc.index) {
+                if let Some(si) = doc.sheet()
+                    && let Some(sheet) = project.sheets.get(si)
+                {
                     let preview = self.drag_view.as_ref().map(|(delta, _)| (*delta, self.opts.preview_plain));
-                    let key = Self::sheet_cache_key(self.session.edits, doc.index, sheet, preview);
+                    let key = Self::sheet_cache_key(self.session.edits, si, sheet, preview);
                     let committed = self.cross.netlist.as_ref()
                         .filter(|_| net_colours && self.drag_view.is_none()).map(|(_, nets)| nets);
-                    self.sheet_cache.update(key, project, doc.index, committed, self.rep.marks.built());
+                    self.sheet_cache.update(key, project, si, committed, self.rep.marks.built());
                     view::load_pictures(p.ctx(), &project.images);
                     view::sheet_cached(&p, &xf, &self.sheet_cache, sheet);
                     sch_snap::draw_guides(&p, &xf, rect, sheet);
-                    if let Some((ids, veil)) = self.pn.sch_masked(doc.index) {
+                    if let Some((ids, veil)) = self.pn.sch_masked(si) {
                         view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids, veil);
                     }
                     cover::dim(&p, &xf, &self.sheet_cache, sheet, cover.as_deref());
@@ -117,55 +119,56 @@ impl Shell {
             }
             DocKind::Pcb => {
                 board_ground(&p, rect, doc);
-                if let Some(board) = project.boards.get(doc.index).filter(|_| planning::is_on(doc.index)) {
-                    planning::draw(&p, &xf, doc.index, board);
-                } else if let Some(flat::Flat { board, refused }) = self.flats.get(project, doc.index) {
-                    // A panel shows every copy of its Embedded Board Arrays, drawn from the child board.
-                    let board = &*board;
-                    let shown = self.pn.board_view(board);
-                    let key = board_key(self.flats.mark(self.session.edits), doc.index, board, self.drag_view.as_ref().map(|v| v.0), &self.pn.show);
-                    let ready = self.board_open.ready(&mut self.board_cache, self.pn.show.rats.then_some(&mut self.rats), ui.ctx(), key, board, &shown);
-                    if ready.is_none() {
-                        return board_open::notice(ui, rect, &board.name);
-                    }
-                    if ready == Some(true) {
-                        let left = self.layers.iter().filter(|l| !l.visible).map(|l| l.id).collect();
-                        sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count());
-                        self.layer_views.open(&mut self.layers, left, board);
-                    }
-                    let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
-                    // A net under the pointer while one is being picked only dims the others, so they can still be found.
-                    let lit = match net_pick::hover_net(doc.index, board) {
-                        Some(net) => Some(net).into(),
-                        None => self.pn.lit(doc.index, self.net_hl.filter(|h| h.0 == doc.index).map(|h| h.1)),
-                    };
-                    view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, lit);
-                    let held = self.drag_view.as_ref().and_then(|v| v.1.boards.get(doc.index)).map(|b| &**b);
-                    if let Some(real) = self.session.project.boards.get(doc.index) {
-                        blocked_pours::draw(&p, &xf, &self.blocked.during(real, held, p.ctx()), &self.layers);
-                    }
-                    if self.pn.show.rats {
-                        viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board, self.drag_view.as_ref().and(self.session.project.boards.get(doc.index)).map(|b| &**b)));
-                    }
-                    if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == doc.index) {
-                        let mark_hover = (!over_panel && self.tool == tools::Tool::Select).then(|| resp.hover_pos()).flatten();
-                        checks::draw_marks(&p, &xf, doc.index, marks, mark_hover);
-                    }
-                    if let Some(e) = refused {
-                        flat::draw_refusal(&p, rect, &e);
+                if let Some(bi) = doc.board() {
+                    if let Some(board) = project.boards.get(bi).filter(|_| planning::is_on(bi)) {
+                        planning::draw(&p, &xf, bi, board);
+                    } else if let Some(flat::Flat { board, refused }) = self.flats.get(project, bi) {
+                        // A panel shows every copy of its Embedded Board Arrays, drawn from the child board.
+                        let board = &*board;
+                        let shown = self.pn.board_view(board);
+                        let key = board_key(self.flats.mark(self.session.edits), bi, board, self.drag_view.as_ref().map(|v| v.0), &self.pn.show);
+                        let ready = self.board_open.ready(&mut self.board_cache, self.pn.show.rats.then_some(&mut self.rats), ui.ctx(), key, board, &shown);
+                        if ready.is_none() {
+                            return board_open::notice(ui, rect, &board.name);
+                        }
+                        if ready == Some(true) {
+                            let left = self.layers.iter().filter(|l| !l.visible).map(|l| l.id).collect();
+                            sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count());
+                            self.layer_views.open(&mut self.layers, left, board);
+                        }
+                        let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
+                        // A net under the pointer while one is being picked only dims the others, so they can still be found.
+                        let lit = match net_pick::hover_net(bi, board) {
+                            Some(net) => Some(net).into(),
+                            None => self.pn.lit(bi, self.net_hl.filter(|h| h.0 == bi).map(|h| h.1)),
+                        };
+                        view::board_cached(&p, &xf, &mut self.board_cache, &shown, &looks, self.layers[self.active_layer].id, lit);
+                        let held = self.drag_view.as_ref().and_then(|v| v.1.boards.get(bi)).map(|b| &**b);
+                        if let Some(real) = self.session.project.boards.get(bi) {
+                            blocked_pours::draw(&p, &xf, &self.blocked.during(real, held, p.ctx()), &self.layers);
+                        }
+                        if self.pn.show.rats {
+                            viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board, self.drag_view.as_ref().and(self.session.project.boards.get(bi)).map(|b| &**b)));
+                        }
+                        if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == bi) {
+                            let mark_hover = (!over_panel && self.tool == tools::Tool::Select).then(|| resp.hover_pos()).flatten();
+                            checks::draw_marks(&p, &xf, bi, marks, mark_hover);
+                        }
+                        if let Some(e) = refused {
+                            flat::draw_refusal(&p, rect, &e);
+                        }
                     }
                 }
             }
         }
-        if kind == DocKind::Schematic {
-            let si = self.docs.get(self.active).map_or(0, |d| d.index);
+        if let Some(si) = self.sheet_index() {
             view::port_xrefs(&p, &xf, &self.session.project, si);
             self.cross_draw_sheet(&p, &xf, si);
             let pointer = self.dev.cursor.map(|q| xf.p(q)).or_else(|| resp.hover_pos()).filter(|_| !over_panel && self.tool == tools::Tool::Select && !self.opts.paused);
             self.sheet_marks_draw(&p, &xf, si, Some(pointer));
         }
-        if let Some(d) = self.docs.get(self.active) {
-            self.variant_marks(&p, &xf, kind, d.index);
+        if let Some(index) = self.sheet_index().or_else(|| self.board_index()) {
+            self.variant_marks(&p, &xf, kind, index);
         }
         self.compare_draw(&p, xf);
         if layer_wheel {
@@ -189,14 +192,17 @@ impl Shell {
 /// template, as the PDF draws them.
 pub(super) fn sheet_ground(p: &egui::Painter, rect: Rect, doc: &Doc, project: &coppercraft_model::Project) {
     p.rect_filled(rect, 0.0, Color32::from_gray(0xD8));
-    let sheet = project.sheets.get(doc.index);
+    let si = doc.sheet();
+    let sheet = si.and_then(|i| project.sheets.get(i));
     let size = sheet.map(|s| s.size).unwrap_or_default();
     let paper = Rect::from_two_pos(doc.to_screen(rect, pos2(0.0, 0.0)), doc.to_screen(rect, pos2(size.x as f32 / view::NM_PER_MIL, size.y as f32 / view::NM_PER_MIL)));
     p.rect_filled(paper, 0.0, view::rgb(sheet.map_or(coppercraft_model::frame::PAPER, |s| coppercraft_model::frame::paper_color(s))));
     if prefs::sheet_grid_visible() {
         grid(p, rect, doc, prefs::sheet_grid() as f32 / view::NM_PER_MIL, Color32::from_gray(0xE4));
     }
-    sheet_frame::paint(p, &doc.xf(rect), project, doc.index);
+    if let Some(i) = si {
+        sheet_frame::paint(p, &doc.xf(rect), project, i);
+    }
 }
 
 /// Under a board's drawing: black, with the Grid Manager's fine and coarse lines (board_props).

@@ -301,7 +301,7 @@ fn picks(f: u16) -> String {
 impl Shell {
     /// Whether Properties has only the sheet to show: no tool in hand and nothing selected.
     pub(super) fn sheet_idle(&self) -> bool {
-        self.kind() == DocKind::Schematic && self.session.selection.is_empty() && !self.tool_active() && self.st.tool.is_none() && self.selected_sheet_entry().is_none() && !self.has_picked_text()
+        self.sheet_index().is_some() && self.session.selection.is_empty() && !self.tool_active() && self.st.tool.is_none() && self.selected_sheet_entry().is_none() && !self.has_picked_text()
     }
 
     /// The sheet's Properties.
@@ -314,7 +314,7 @@ impl Shell {
     }
 
     fn sheet_rows(&mut self, ui: &mut Ui, run: &mut Run) {
-        let index = self.docs[self.active].index;
+        let Some(index) = self.sheet_index() else { return };
         let mm = self.units_mm;
         let id = egui::Id::unique("sheet-panel-folds");
         let was = ui.data(|d| d.get_temp::<Folds>(id)).unwrap_or_default();
