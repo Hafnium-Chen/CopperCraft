@@ -972,7 +972,7 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             layer,
             outline,
             net: netid,
-            order: pr.get_i64("POURINDEX").and_then(|v| u32::try_from(v).ok()).unwrap_or(i as u32),
+            order: pour_order(pr, i),
             remove_islands: pr.get_bool("REMOVEDEAD").unwrap_or(true),
             settings: if rev >= ISLANDS_REV { PourSettings { remove_dead: netid.is_none() && pr.get_bool("REMOVEDEAD") == Some(true), min_island: smallest_island(pr), ..pour_settings(pr) } } else { pour_settings(pr) },
             fill: if shelved { Default::default() } else { fill.into() },
@@ -984,6 +984,8 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
             b.shelved.push(it);
         }
     }
+    // By its numbers Altium would fill some pours after a larger one they lie in, and it does not.
+    coppercraft_pour::inner_first(&mut b);
     bodies(project, d, &cx, &frames, &mut b, warnings);
     let made = planes(d, &cx, &mut b, project, rev, warnings);
     if rev >= MASK_REV {
@@ -998,6 +1000,11 @@ pub(crate) fn unpoured(project: &mut Project, d: &PcbDoc, file: &str, warnings: 
         warnings.extend(lost.map(|w| format!("{file}: {w}")));
     }
     (b, made)
+}
+
+/// The place in the pour order that polygon record `i` gives itself.
+pub(crate) fn pour_order(r: &PropRecord, i: usize) -> u32 {
+    r.get_i64("POURINDEX").and_then(|v| u32::try_from(v).ok()).unwrap_or(i as u32)
 }
 
 /// A model's name without the folders it was picked from, which are somebody's own.
