@@ -178,45 +178,34 @@ fn install(target: &Path, temp: &Path, written: &[(String, PathBuf, u64)]) -> Re
     Ok(())
 }
 
-/// Names of files directly in `target` that an earlier Gerber export wrote and this run no longer
-/// writes: they start with its stem and a separator, end like a Gerber or drill file, and carry our
-/// writer's header. A file that does not clearly look like ours is left alone.
-pub(super) fn stale(target: &Path, written: &[String]) -> Vec<String> {
-    let Some(stem) = written.iter().find_map(|n| n.strip_suffix("-job.gbrjob")) else { return vec![] };
-    let Ok(entries) = std::fs::read_dir(target) else { return vec![] };
-    let mut out = vec![];
-    for entry in entries.flatten() {
-        let Ok(kind) = entry.file_type() else { continue };
-        if !kind.is_file() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if written.iter().any(|w| w == &name) {
-            continue;
-        }
-        let Some(rest) = name.strip_prefix(stem) else { continue };
-        if !rest.starts_with(['-', '.', '_']) {
-            continue;
-        }
-        if !(name.ends_with(".drl") || name.ends_with(".gbr") || name.ends_with(".gbrjob")) {
-            continue;
-        }
-        let mut head = vec![];
-        if std::fs::File::open(entry.path()).and_then(|f| f.take(2048).read_to_end(&mut head)).is_err() {
-            continue;
-        }
-        let head = String::from_utf8_lossy(&head);
-        let ours = if name.ends_with(".drl") {
-            head.contains("CopperCraft")
-        } else if name.ends_with(".gbr") {
-            head.contains("GenerationSoftware,CopperCraft")
-        } else {
-            head.contains("GenerationSoftware") && head.contains("CopperCraft")
-        };
-        if ours {
-            out.push(name);
-        }
+/// Whether `suffix` is a file that only some boards get, as [`coppercraft_gerber::plot`] names them:
+/// an inner copper layer, a mechanical layer, the V-score lines or the holes between two layers.
+fn comes_and_goes(suffix: &str) -> bool {
+    let number = |t: &str| !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit());
+    if let Some(layer) = suffix.strip_suffix(".gbr") {
+        return layer == "V_Score" || layer.strip_prefix("Mechanical_").is_some_and(number) || layer.strip_prefix("In").and_then(|t| t.strip_suffix("_Cu")).is_some_and(number);
     }
+    let span = suffix.strip_suffix(".drl").and_then(|t| t.strip_prefix('L')).and_then(|t| t.split_once("-L"));
+    span.is_some_and(|(a, b)| number(a) && number(b))
+}
+
+/// Names of files directly in `target` that an earlier Gerber export of this board wrote and this
+/// run no longer writes. The whole name has to match, so another board's files (`Main-2` beside
+/// `Main`) stay, and the file has to say that CopperCraft made it.
+pub(super) fn stale(target: &Path, written: &[String]) -> Vec<String> {
+    let Some(stem) = written.iter().find_map(|n| n.strip_suffix("job.gbrjob")) else { return vec![] };
+    let Ok(entries) = std::fs::read_dir(target) else { return vec![] };
+    let ours = |path: PathBuf| {
+        let mut head = vec![];
+        std::fs::File::open(path).and_then(|f| f.take(2048).read_to_end(&mut head)).is_ok() && String::from_utf8_lossy(&head).contains("CopperCraft")
+    };
+    let mut out: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| Some((e.file_name().into_string().ok()?, e.path())))
+        .filter(|(name, path)| !written.contains(name) && name.strip_prefix(stem).is_some_and(comes_and_goes) && ours(path.clone()))
+        .map(|(name, _)| name)
+        .collect();
     out.sort();
     out
 }
@@ -421,6 +410,9 @@ mod tests {
         b.items.push(Item { id, origin: None, net: None, kind: Kind::Via(via) }.into());
         let first = s.run("export.gerbers", json!({"dir": target})).unwrap();
         assert!(target.join("B-L2-L3.drl").is_file());
+        // Another board's files, whose name starts the same.
+        std::fs::copy(target.join("B-L2-L3.drl"), target.join("B-2-L2-L3.drl")).unwrap();
+        std::fs::copy(target.join("B-In1_Cu.gbr"), target.join("B-2-In1_Cu.gbr")).unwrap();
         assert_eq!(first["removed"], json!([]));
         s.project.boards[0].items.retain(|i| !matches!(i.kind, Kind::Via(_)));
         let preview = s.run("export.gerbers", json!({"dir": target, "preview": true})).unwrap();
@@ -430,6 +422,7 @@ mod tests {
         assert_eq!(second["removed"], json!(["B-L2-L3.drl"]));
         assert!(!target.join("B-L2-L3.drl").exists());
         assert!(target.join("trash/B-L2-L3.drl").is_file());
+        assert!(target.join("B-2-L2-L3.drl").is_file() && target.join("B-2-In1_Cu.gbr").is_file(), "another board's files went");
         assert_eq!(std::fs::read_to_string(target.join("notes.drl")).unwrap(), "my notes");
         assert_eq!(std::fs::read_to_string(target.join("B-L2-L3.drl.txt")).unwrap(), "keep");
         let _ = std::fs::remove_dir_all(&root);
