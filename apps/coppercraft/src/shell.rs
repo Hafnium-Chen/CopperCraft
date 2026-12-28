@@ -141,6 +141,7 @@ mod set_up;
 mod new_project;
 pub(crate) mod prefs;
 mod presets;
+mod tool_bar;
 mod tools;
 mod turn;
 mod two_points;
@@ -395,6 +396,7 @@ pub struct Shell {
     /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
     st: sch_tools::State,
     ssnap: sch_snap::State,
+    bar: tool_bar::State,
     lining: lining::State,
     poly: poly_grips::State,
     /// The press of a two-point tool's drag (shell/two_points.rs).
@@ -531,6 +533,7 @@ impl Shell {
             bom: Default::default(),
             st: Default::default(),
             ssnap: Default::default(),
+            bar: Default::default(),
             lining: Default::default(),
             poly: Default::default(),
             two: Default::default(),
@@ -585,9 +588,14 @@ impl Shell {
         shell
     }
 
-    /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
-    /// logged until the engine (day 8) owns them.
+    /// Every menu item, tool and shortcut ends here.
     pub fn dispatch(&mut self, command: &str) {
+        self.run_command(command);
+        self.bar_started(command);
+    }
+
+    /// Shell-level commands run now; the rest are logged until the engine (day 8) owns them.
+    fn run_command(&mut self, command: &str) {
         // The project on screen is about to be replaced: a menu or shortcut must not change it.
         if self.job_running() && command != "app.exit" {
             return;
@@ -877,7 +885,7 @@ impl Shell {
 
 #[cfg(test)]
 mod active_bar_tests {
-    use super::canvas::active_bar_hold;
+    use super::tool_bar::hold as active_bar_hold;
     use super::*;
 
     #[test]
@@ -912,10 +920,6 @@ fn board_key(edits: u64, index: usize, board: &pcb::Board, drag: Option<coppercr
     (edits, index, board.id.0, board.items.len(), board.components.len()).hash(&mut h);
     (drag.map(|d| (d.x, d.y)), show.kinds, view::SHOW_SPECIAL.load(std::sync::atomic::Ordering::Relaxed)).hash(&mut h);
     h.finish()
-}
-
-fn soon_heading(ui: &mut egui::Ui, label: &str) {
-    ui.label(egui::RichText::new(label).small().color(solidcraft_theme::Tokens::get().form_dim));
 }
 
 /// Height a menu may take below the cursor without leaving the window, with room for its frame.

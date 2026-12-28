@@ -9,6 +9,7 @@ Edit Board Shape
 Split Lines
   Define Split Line                             pcb.design.board_shape.define_split_line icon=split-line
   Remove Split Line                             pcb.board.split_line.remove icon=split-line-remove
+---
 Layer Stack
   Layer Stack Manager                           pcb.layer_stack icon=layer-stack
   New Sub-Stack (Rigid-Flex)                    pcb.board.region.new_sub_stack icon=sub-stack

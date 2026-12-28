@@ -41,7 +41,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn title(self) -> &'static str {
+    pub(super) fn title(self) -> &'static str {
         match self {
             Kind::Linear => "Linear Dimension",
             Kind::Angular => "Angular Dimension",
