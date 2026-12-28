@@ -453,7 +453,7 @@ pub(super) fn prim(p: &mut Sink, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c:
             let mut pts: Vec<Pos2> = pour.outline.iter().map(|q| xf.p(*q)).collect();
             if let Some(&first) = pts.first() {
                 pts.push(first);
-                p.extend(Shape::dashed_line(&pts, Stroke::new(1.0, c), 6.0, 4.0));
+                p.extend(dashes(p.clip_rect(), &pts, Stroke::new(1.0, c), 6.0, 4.0));
             }
         }
         // Faded already: draw its lines, arrows and text at full strength of that colour.

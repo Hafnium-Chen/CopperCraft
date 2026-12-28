@@ -148,7 +148,8 @@ cmd!(PART_PADS_SET, "part.pads.set", "Edit Pads", "Change several pads of an ope
         enum Row { Name(String), One { pad: String, #[serde(flatten)] change: serde_json::Map<String, Value> } }
         #[derive(Deserialize)]
         struct A { part: String, pads: Vec<Row>, #[serde(flatten)] all: serde_json::Map<String, Value> }
-        let a: A = params("part.pads.set", v)?;
+        // Each pad's fields are checked below, with the ones given beside `pads`.
+        let a: A = params_part("part.pads.set", &v)?;
         if a.pads.is_empty() {
             return Err(Error::Refused("`pads` is empty: list the pads to change, such as [\"1\", \"2\"] (part.get shows them)".into()));
         }

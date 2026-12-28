@@ -849,6 +849,7 @@ dependencies = [
  "earcutr",
  "foldhash 0.2.0",
  "i_overlay",
+ "rayon",
  "serde_json",
  "solidcraft-viewport",
 ]
@@ -1068,6 +1069,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "syn 2.0.119",
  "thiserror 2.0.21",
 ]
 

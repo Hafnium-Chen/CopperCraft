@@ -1,7 +1,7 @@
 use super::*;
 
 /// The USB-C LED board example, built from its script up to the first save.
-fn usb_board() -> pcb::Board {
+pub(crate) fn usb_board() -> pcb::Board {
     let script: serde_json::Value = serde_json::from_str(include_str!("../../../examples/usb_led_board.json")).unwrap();
     let steps = script.as_array().unwrap();
     let at = steps.iter().position(|c| c["command"] == "project.save").unwrap_or(steps.len());
