@@ -1,5 +1,6 @@
-//! The window that says why a bill of materials would build the wrong board, before the file is
-//! written: line by line with the way to put each right, then Cancel, or Export Anyway.
+//! The window that says why files would build the wrong board, before they are written: what the
+//! Altium import could not hold, and the lines of the bill of materials that do not match with the way
+//! to put each right, then Cancel, or Export Anyway.
 
 use super::bom_doc::{Fix, Said, everything, named, read};
 use super::bom_table::{count, square};
@@ -26,8 +27,10 @@ pub struct Stopped {
     found: Option<Found>,
 }
 
-/// What does not match in the bills a command would write.
+/// What is wrong in the files a command would write.
 struct Found {
+    /// What the import could not hold of a board, so its copper or holes would be wrong.
+    held: Vec<String>,
     rows: Vec<Row>,
     variants: Vec<Option<String>>,
 }
@@ -82,7 +85,13 @@ impl Stopped {
 
     /// Work out, line by line, what the refusal says of whole checks.
     fn find(&self, s: &mut Session) -> Found {
-        let mut found = Found { rows: vec![], variants: vec![] };
+        let error = self.error.to_string();
+        let said = export_problems(&error);
+        let (held, bill): (Vec<&str>, Vec<&str>) = said.into_iter().partition(|p| s.project.boards.iter().any(|b| b.not_held.iter().any(|w| w == p)));
+        let mut found = Found { held: held.into_iter().map(String::from).collect(), rows: vec![], variants: vec![] };
+        if bill.is_empty() {
+            return found;
+        }
         for (board, variant) in self.bills(s) {
             let mut ask = json!({"board": board, "variant": variant.as_deref().unwrap_or("")});
             for key in ["group", "columns", "group_by", "include_not_fitted"] {
@@ -139,8 +148,15 @@ impl Shell {
         let listed = found.rows.iter().any(|r| r.said.error);
         let subtitle = if listed { found.subtitle() } else { stopped.command.title.to_string() };
         let mut act = None;
-        let shown = Popup { id: "export_anyway", title: "The BOM does not match", subtitle: &subtitle, size: Size::Medium }.show_blocking(ctx, |ui, part| match part {
+        let (held, bill) = (!found.held.is_empty(), export_problems(&error).len() > found.held.len());
+        let title = if held { "These files would be wrong" } else { "The BOM does not match" };
+        let shown = Popup { id: "export_anyway", title, subtitle: &subtitle, size: Size::Medium }.show_blocking(ctx, |ui, part| match part {
+            Part::Body if held && !bill => copper(ui, &found.held),
             Part::Body if listed => {
+                if held {
+                    copper(ui, &found.held);
+                    ui.add_space(8.0);
+                }
                 ui.label(found.heading());
                 table(ui, &found.rows, &mut act);
                 if found.rows.len() > MOST {
@@ -149,13 +165,7 @@ impl Shell {
             }
             Part::Body => {
                 ui.label("Nothing was written yet. These would build the wrong board:");
-                for p in export_problems(&error) {
-                    ui.horizontal_top(|ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                        square(ui, r.center(), Tokens::get().error);
-                        ui.add(egui::Label::new(p).wrap());
-                    });
-                }
+                export_problems(&error).into_iter().for_each(|p| problem(ui, p));
             }
             Part::Buttons => {
                 if main_button(ui, "Cancel", true).clicked() {
@@ -164,7 +174,7 @@ impl Shell {
                 if button(ui, "Export Anyway").on_hover_text("Write the files with these errors in them").clicked() {
                     act = Some(Act::Anyway);
                 }
-                if button(ui, "Show In BOM").on_hover_text("Write nothing, and show these lines in the BOM tab").clicked() {
+                if bill && button(ui, "Show In BOM").on_hover_text("Write nothing, and show these lines in the BOM tab").clicked() {
                     act = Some(Act::Show);
                 }
             }
@@ -213,12 +223,29 @@ impl Shell {
         let Some(Stopped { command, mut params, before, error, then, .. }) = self.stopped.take() else { return };
         if anyway {
             params["export_anyway"] = json!(true);
-            self.engine_job(command.id, params, then);
+            let known = export_problems(&error.to_string()).into_iter().map(String::from).collect();
+            self.engine_job_known(command.id, params, known, then);
         } else {
             let value = self.engine_done(command.id, before, Err(error));
             then(self, value);
         }
     }
+}
+
+/// What the import could not hold, and what to do.
+fn copper(ui: &mut egui::Ui, held: &[String]) {
+    ui.label("Nothing was written yet. The import could not hold these, so the copper or holes would be wrong:");
+    held.iter().for_each(|w| problem(ui, w));
+    ui.label("Make these files in Altium or KiCad, from the original project.");
+}
+
+/// One thing that is wrong, with its red mark.
+fn problem(ui: &mut egui::Ui, text: &str) {
+    ui.horizontal_top(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+        square(ui, r.center(), Tokens::get().error);
+        ui.add(egui::Label::new(text).wrap());
+    });
 }
 
 /// The rows in one box: how bad, which parts, what is wrong, and the way to put it right.
@@ -306,5 +333,31 @@ mod tests {
         }
         assert!(std::fs::read_to_string(&path).unwrap().contains("R1"));
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// One question for the whole job, and nothing said again once it is answered.
+    #[test]
+    fn copper_the_import_could_not_hold_is_asked_about_once_and_not_warned_of_after() {
+        const HELD: &str = "L.PcbDoc: 1 pad with a square hole (J1.1)";
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.session.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
+        shell.session.project.boards[0].not_held = vec![HELD.into()];
+        let dir = std::env::temp_dir().join(format!("cc-export-held-{}", std::process::id()));
+        for (command, folder) in [("outjob.run", "dir"), ("export.gerbers", "dir"), ("export.kicad", "dir"), ("export.ipc2581", "path")] {
+            let to = dir.join(command);
+            shell.engine_job(command, json!({folder: to}), |shell, v| shell.transfer_warnings("Exported", "Test", &v.unwrap()));
+            finish(&ctx, &mut shell);
+            assert!(shell.stopped.is_some() && !to.exists(), "{command} asks first");
+            let from = shell.messages.len();
+            let found = shell.stopped.as_ref().unwrap().find(&mut shell.session);
+            assert!(found.held == [HELD] && found.rows.is_empty());
+            shell.export_anyway_answer(true);
+            finish(&ctx, &mut shell);
+            assert!(shell.stopped.is_none() && to.exists(), "{command} is written");
+            let said: Vec<&String> = shell.messages.items[from..].iter().map(|m| &m.text).filter(|t| t.contains("square hole")).collect();
+            assert!(said.is_empty(), "{command}: {said:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

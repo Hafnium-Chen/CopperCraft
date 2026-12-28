@@ -15,7 +15,7 @@ use std::sync::Arc;
 pub use cad_mesh::Mesh;
 pub use cad_values::Vec3;
 use coppercraft_model::pcb;
-pub use solidcraft_viewport::{Camera, Rgb, Scene, SceneMesh, StandardView};
+pub use solidcraft_viewport::{Camera, Rgb, Scene, SceneMesh, StandardView, ease_in_out};
 use solidcraft_viewport::vec::Bounds;
 
 pub use bodies::{Body3d, ModelRef, ModelStatus, Models, NoModels, Source, Xf};
@@ -193,13 +193,6 @@ pub fn build(b: &pcb::Board, models: &dyn Models) -> Board3d {
     build_cached(b, models, &mut BodyCache::default())
 }
 
-/// The board outline and routed cutouts, shown while the detailed scene is prepared.
-pub fn preview(b: &pcb::Board) -> Board3d {
-    let t = board::thickness(b);
-    let piece = Piece::new(What::Board(Material::Mask), Look::of(b).colour(Material::Mask), Arc::new(board::preview_mesh(b, t)));
-    assembled(vec![piece], vec![], t, 0, 0, 0)
-}
-
 /// [`build`], taking the bodies of unchanged parts from `cache` and leaving this build's there.
 pub fn build_cached(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache) -> Board3d {
     build_scene(b, models, cache, false)
@@ -238,13 +231,15 @@ fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, displ
         None if display && b.items.len() >= 4_096 && !wanted.is_empty()
             && std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 4) =>
         {
-            // The board and model builders share immutable design data. Keep the
-            // model provider on the worker that owns it, alongside its body cache.
-            std::thread::scope(|scope| {
-                let board = scope.spawn(build_board);
-                let parts = build_parts();
-                (board.join().unwrap(), parts)
-            })
+            // The board and model builders share immutable design data. Keep the model provider on
+            // this thread, which owns it, alongside its body cache, and the board on the threads
+            // this one belongs to: a window's job must not take the ones the window draws with.
+            let mut board = None;
+            let parts = rayon::in_place_scope(|scope| {
+                scope.spawn(|_| board = Some(build_board()));
+                build_parts()
+            });
+            (board.expect("the scope waited for the board"), parts)
         }
         None => (build_board(), build_parts()),
     };
@@ -526,6 +521,13 @@ pub fn highlighted(b: &Board3d, sel: &[usize]) -> Board3d {
             p.color = Rgb(mix(p.color.0, 120), mix(p.color.1, 200), mix(p.color.2, 255));
         }
     }
+    out
+}
+
+/// The board without its parts: the 3D view with 3D Bodies off. Meshes are shared.
+pub fn without_bodies(b: &Board3d) -> Board3d {
+    let mut out = b.clone();
+    out.pieces.retain(|p| !matches!(p.what, What::Body(_)));
     out
 }
 

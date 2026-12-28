@@ -73,8 +73,6 @@ pub struct MarkColors {
     thermal: u32,
     open: u32,
     ground: u32,
-    /// Whether a rule's mark stands on `ground`, to read over filled copper.
-    backed: bool,
 }
 
 pub struct Palette {
@@ -156,11 +154,6 @@ impl Palette {
 
     pub fn mark_ground(&self) -> Color32 {
         rgb(self.marks.ground)
-    }
-
-    /// Under a rule's mark, if anything is.
-    pub fn rule_ground(&self) -> Option<Color32> {
-        self.marks.backed.then(|| self.mark_ground())
     }
 
     fn is_classic(&self) -> bool {

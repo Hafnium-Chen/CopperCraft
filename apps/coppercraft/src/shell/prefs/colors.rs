@@ -90,7 +90,7 @@ impl Shell {
     pub(super) fn colors_page(&mut self, ui: &mut egui::Ui, p: &mut Prefs) {
         let t = solidcraft_theme::Tokens::get();
         ui.label(RichText::new("Layer Colors").size(t.font_heading).strong());
-        ui.label(RichText::new("The colours a board is drawn in. They change the screen only, not exports or the 3D view.").color(t.form_dim));
+        ui.label(RichText::new("The colors a board is drawn in. They change the screen only, not exports or the 3D view.").color(t.form_dim));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label("Board Colors");
@@ -109,7 +109,7 @@ impl Shell {
         if self.board_index().is_none() {
             layers = (0..copper as u8).map(Layer::Copper).chain(layers.into_iter().filter(|l| !matches!(l, Layer::Copper(_)))).collect();
         }
-        if ui.add_enabled(!p.changed().is_empty(), egui::Button::new("Reset All")).on_hover_text("Every layer back to the set's own colour").clicked() {
+        if ui.add_enabled(!p.changed().is_empty(), egui::Button::new("Reset All")).on_hover_text("Every layer back to the set's own color").clicked() {
             p.changed_mut().clear();
         }
         ui.add_space(4.0);

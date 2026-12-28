@@ -2,7 +2,7 @@
 //! and pull to a remote). Commit saves first, so a revision is always what is on disk; diff
 //! compares objects, not lines.
 
-use crate::{Command, Error, Result, Session, params};
+use crate::{no_params, Command, Error, Result, Session, params};
 use coppercraft_model::Project;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -35,6 +35,7 @@ fn save_parts(s: &mut Session, done: &str, again: &str) -> Result<Vec<String>> {
 fn design_unsaved(s: &Session, file: &Path) -> bool {
     s.dirty && !coppercraft_model::file::open(file).is_ok_and(|mut p| {
         coppercraft_connect::variants::load(&mut p);
+        p.altium = p.altium.take().map(|l| l.found(s.altium_originals.as_deref(), Some(file)));
         p == s.project
     })
 }
@@ -82,7 +83,8 @@ cmd!(VCS_INIT, "vcs.init", "Start Version Control", "Make the project's folder (
 
 cmd!(VCS_STATUS, "vcs.status", "Changes", "List the files in the project's folder that differ from the last revision (added, modified, deleted): what vcs.commit would record. Other files in the same git repository are left out. `unsaved` is true when there are edits not yet saved to disk, open parts and footprints included.", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("vcs.status", v)?;
         let r = repo(s)?;
         Ok(json!({"root": r.root(), "branch": r.branch(), "files": r.status().map_err(refused)?, "unsaved": s.dirty || !s.unsaved_parts().is_empty()}))
     });
@@ -161,6 +163,9 @@ cmd!(VCS_OPEN, "vcs.open", "Open a Copy", "Open the project as it was at revisio
         struct A { rev: String }
         let a: A = params("vcs.open", v)?;
         let mut p = repo(s)?.project_at(&a.rev, &project_file(s)?).map_err(refused)?;
+        // It is this project's, so its Altium files are too.
+        let file = project_file(s)?;
+        p.altium = p.altium.take().map(|l| l.found(s.altium_originals.as_deref(), Some(&file)));
         p.name = format!("{} at {}", p.name, a.rev.rsplit('/').next().unwrap_or(&a.rev));
         let (closed, name) = (super::close_parts(s), p.name.clone());
         s.replace(p, None);
@@ -170,7 +175,8 @@ cmd!(VCS_OPEN, "vcs.open", "Open a Copy", "Open the project as it was at revisio
 
 cmd!(VCS_DISCARD, "vcs.discard", "Discard Changes", "Throw away every change since the last revision: modified and deleted files are put back as they were and the project is reopened. New files are left alone. Only files in the project's folder; other files in the same git repository are left alone. This cannot be undone. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Files,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("vcs.discard", v)?;
         let (r, file) = (repo(s)?, project_file(s)?);
         let restored = r.discard().map_err(refused)?;
         let mut p = coppercraft_model::file::open(&file).map_err(refused)?;
@@ -210,7 +216,8 @@ cmd!(VCS_REMOTE_SET, "vcs.remote.set", "Set Remote", "Say where the shared copy 
 
 cmd!(VCS_PUSH, "vcs.push", "Push", "Send this branch's revisions to the remote (vcs.remote.set) so others can pull them. Only committed revisions go; `uncommitted` counts the changed files that stay here until vcs.commit. Refused, with the fix, when the remote has revisions you have not pulled yet.", edits: false, effect: Files,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("vcs.push", v)?;
         let p = repo(s)?.push().map_err(refused)?;
         Ok(serde_json::to_value(p).unwrap_or_default())
     });
@@ -284,11 +291,11 @@ fn release_job(s: &Session, job: Option<PathBuf>) -> Result<Option<PathBuf>> {
     }
 }
 
-cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab: checks that the design is saved and committed, saves the parts and footprints open with edits (`parts_saved`; one that cannot be saved stops the release and is named), checks that design.check says ready, runs the project's output job (its only .ccoutjob, `job`, or the default fab set) into Project Outputs/<name>/, saves those outputs and parts as a revision and tags it release/<name>. `notes` go in the revision message. A refused release commits and tags nothing.", edits: false, effect: Files,
+cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab: checks that the design is saved and committed, saves the parts and footprints open with edits (`parts_saved`; one that cannot be saved stops the release and is named), checks that design.check says ready, runs the project's output job (its only .ccoutjob, `job`, or the default fab set) into Project Outputs/<name>/, saves those outputs and parts as a revision and tags it release/<name>. `notes` go in the revision message. A refused release commits and tags nothing. `export_anyway: true` goes to the output job (outjob.run), which otherwise stops on a wrong bill of materials or on copper the Altium import could not hold.", edits: false, effect: Files,
     example: json!({"name": "v1.0", "notes": "First boards for JLCPCB"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { name: String, notes: Option<String>, #[serde(default)] board: usize, job: Option<PathBuf> }
+        struct A { name: String, notes: Option<String>, #[serde(default)] board: usize, job: Option<PathBuf>, #[serde(default)] export_anyway: bool }
         let a: A = params("vcs.release", v)?;
         let name = a.name.trim();
         if name.is_empty() || !name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) || name.contains("..") || !name.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)) {
@@ -318,12 +325,12 @@ cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab
             s.run("project.save", json!({}))?;
         }
         super::needs::ready(s)?;
-        let check = s.run("design.check", json!({"board": a.board}))?;
-        if check["ready"] != json!(true) {
-            let failing: Vec<String> = check["checks"].as_array().into_iter().flatten().filter(|c| c["blocking"] == json!(true) && c["ok"] != json!(true)).map(|c| format!("{} ({})", c["name"].as_str().unwrap_or("?"), c["fix"].as_str().unwrap_or(""))).collect();
+        let check = super::check::design_check(s, a.board, None, 50)?;
+        if !check.ready {
+            let failing: Vec<String> = check.checks.iter().filter(|c| c.blocking && !c.ok).map(|c| format!("{} ({})", c.name, c.fix)).collect();
             return Err(Error::Refused(format!("design.check is not ready, so nothing was released: {}", failing.join("; "))));
         }
-        let mut params = json!({"board": a.board, "dir": dir});
+        let mut params = json!({"board": a.board, "dir": dir, "export_anyway": a.export_anyway});
         if let Some(j) = &job { params["job"] = json!(j) }
         let ran = s.run("outjob.run", params).inspect_err(|_| { let _ = std::fs::remove_dir_all(&dir); })?;
         let rel = r.relative(&dir).map_err(refused)?;
@@ -338,6 +345,7 @@ cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab
 
 cmd!(VCS_RELEASES, "vcs.releases", "Releases", "Every release made with vcs.release, newest first: its name, tag, revision, date, notes and the folder its outputs are in (`exists` is false when that folder was deleted; its files are still in the tagged revision).", edits: false, effect: Reads,
     example: json!({}),
-    run: |s, _| {
+    run: |s, v| {
+        no_params("vcs.releases", v)?;
         Ok(json!({"releases": releases(&repo(s)?, &project_file(s)?)?}))
     });

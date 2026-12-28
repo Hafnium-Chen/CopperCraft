@@ -1,0 +1,345 @@
+//! Drawing a sheet: colours, extent, line styles and part text.
+
+use super::*;
+
+/// Schematic colours, shared by the app canvas and the sheet pictures so the two never drift.
+/// They are Altium's defaults for a new object of each kind.
+pub mod sch_palette {
+    pub const WIRE: u32 = 0x000080;
+    /// Signal harnesses and their connectors: our own teal, so a harness never reads as a bus.
+    pub const HARNESS: u32 = 0x00776B;
+    pub const HARNESS_FILL: u32 = 0xD9F2EE;
+    /// A symbol's rectangle: dark red on pale yellow.
+    pub const BODY_FILL: u32 = 0xFFFFB0;
+    pub const BODY_LINE: u32 = 0x800000;
+    /// A symbol's lines, arcs, polylines and polygons.
+    pub const SYMBOL_LINE: u32 = 0x0000FF;
+    pub const DRAWING: u32 = 0x0000FF;
+    pub const DRAWING_FILL: u32 = 0xE8F0FF;
+    pub const DIRECTIVE: u32 = 0xC00000;
+    pub const PIN: u32 = 0x000000;
+    pub const NET_LABEL: u32 = 0x800000;
+    pub const POWER: u32 = 0x800000;
+    pub const PORT_FILL: u32 = 0xFFFF80;
+    pub const PORT_LINE: u32 = 0x800000;
+    pub const PORT_TEXT: u32 = 0x800000;
+    pub const SHEET_FILL: u32 = 0x80FF80;
+    pub const SHEET_LINE: u32 = 0x800000;
+    /// A sheet symbol's designator and file name.
+    pub const SHEET_TEXT: u32 = 0x000080;
+    pub const ENTRY_FILL: u32 = 0xFFFF80;
+    pub const ENTRY_LINE: u32 = 0x800000;
+    /// Designators, comments and other visible parameters, and free text.
+    pub const DESIGNATOR: u32 = 0x000080;
+    pub const PARAMETER: u32 = 0x000080;
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        /// Altium stores colours as B<<16 | G<<8 | R.
+        fn altium(c: u32) -> u32 { (c & 0xFF) << 16 | (c & 0xFF00) | c >> 16 }
+
+        #[test]
+        fn defaults_match_altium() {
+            assert_eq!(altium(8_388_608), WIRE);
+            assert_eq!(altium(128), NET_LABEL);
+            assert_eq!(altium(128), POWER);
+            assert_eq!(altium(8_454_143), PORT_FILL);
+            assert_eq!(altium(8_454_016), SHEET_FILL);
+            assert_eq!(altium(11_599_871), BODY_FILL);
+            assert_eq!(altium(16_711_680), SYMBOL_LINE);
+            assert_eq!(altium(8_388_608), DESIGNATOR);
+        }
+    }
+}
+pub(super) const BLANKET_LINE: u32 = 0x1F5FA8;
+const MASK: u32 = 0xB0B0B0;
+const MASK_LINE: u32 = 0x808080;
+/// The paper colour of a sheet picture.
+pub const SHEET_BG: u32 = coppercraft_model::frame::PAPER;
+/// The thinnest schematic line drawn.
+pub(super) const THIN: Coord = look::LINE_W;
+
+pub(super) fn anchor(j: sch::Justify) -> (f64, f64) {
+    use sch::Justify::*;
+    match j {
+        BottomLeft => (0.0, 0.0),
+        BottomCentre => (0.5, 0.0),
+        BottomRight => (1.0, 0.0),
+        MiddleLeft => (0.0, 0.5),
+        MiddleCentre => (0.5, 0.5),
+        MiddleRight => (1.0, 0.5),
+        TopLeft => (0.0, 1.0),
+        TopCentre => (0.5, 1.0),
+        TopRight => (1.0, 1.0),
+    }
+}
+
+/// The area a sheet's objects cover.
+pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
+    let mut r = Rect::EMPTY;
+    for item in &sheet.items {
+        match &item.kind {
+            sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.iter().for_each(|q| r.add(*q)),
+            sch::Kind::Component(c) => {
+                r.add(c.placement.at);
+                c.symbol.pins.iter().for_each(|p| r.add(c.placement.apply(p.hot())));
+            }
+            sch::Kind::NetLabel(l) => r.add(l.at),
+            sch::Kind::PowerPort(p) => {
+                r.add(p.at);
+                r.add(Point::polar(p.at, 5_842_000, p.angle));
+            }
+            sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => r.add(*at),
+            sch::Kind::Port(p) => p.shape().into_iter().for_each(|q| r.add(q)),
+            sch::Kind::SheetSymbol(s) => {
+                r.add(s.at);
+                r.add(s.at + pt(s.size.x, -s.size.y));
+            }
+            sch::Kind::HarnessConnector(c) => {
+                r.add(c.at);
+                r.add(c.at + pt(c.size.x, -c.size.y));
+            }
+            sch::Kind::Text(t) => r.add(t.at),
+            sch::Kind::BusEntry { a, b } => {
+                r.add(*a);
+                r.add(*b);
+            }
+            sch::Kind::Shape(s) => r = r.union(s.bbox()),
+            sch::Kind::TextFrame(f) => {
+                let (lo, hi) = f.shown_box();
+                r = r.union(Rect::new(lo, hi));
+            }
+            sch::Kind::Image(m) => r = r.union(Rect::new(m.a, m.b)),
+            sch::Kind::ParameterSet(p) => r.add(p.at),
+            sch::Kind::CompileMask { a, b } => r = r.union(Rect::new(*a, *b)),
+            sch::Kind::Blanket(b) => r = r.union(b.bbox()),
+        }
+    }
+    // Text reaches past the points above: a long note or a part's value must not be cut off.
+    for t in sch::sheet_texts(sheet) {
+        r.add(t.rect.min);
+        r.add(t.rect.max);
+    }
+    r
+}
+
+/// Sheet `i` of `project` as a PNG, pictures and port cross references included.
+pub fn sheet_png(project: &coppercraft_model::Project, i: usize, size: u32) -> Result<Vec<u8>, String> {
+    let sheet = project.sheets.get(i).ok_or_else(|| format!("no sheet {i}"))?;
+    let images: &Images = &project.images;
+    let extent = sheet_extent(sheet);
+    if extent.is_empty() {
+        return Err(format!("sheet `{}` is empty: place parts first (sch.place.part)", sheet.name));
+    }
+    let extent = extent.inflate(5_080_000);
+    let mut pm = png_view(extent, size, coppercraft_model::frame::paper_color(sheet)).ok_or("picture too large")?;
+    let (w, h) = (pm.width() as f32, pm.height() as f32);
+    let mut v = View::fit(&mut pm, extent, (MARGIN_PX, MARGIN_PX, w - 2.0 * MARGIN_PX, h - 2.0 * MARGIN_PX), true, false).with_images(images);
+    draw_sheet(&mut v, sheet);
+    draw_port_xrefs(&mut v, project, i);
+    encode(&pm)
+}
+
+/// The port cross references of sheet `i`, if it shows them ([`coppercraft_connect::xref`]).
+pub fn draw_port_xrefs(v: &mut View, project: &coppercraft_model::Project, i: usize) {
+    let thin = v.len(THIN).max(v.px(1.0));
+    for x in coppercraft_connect::xref::port_xrefs(project, i) {
+        v.text(&x.text, x.at, look::TEXT_H, 0.0, false, anchor(x.justify), thin, PORT_TEXT);
+    }
+}
+
+/// The PDF layer an object is drawn on (what Altium's Smart PDF lists as layers).
+fn pdf_layer(k: &sch::Kind) -> &'static str {
+    match k {
+        sch::Kind::Component(_) => "Components",
+        sch::Kind::Wire { .. } | sch::Kind::Junction { .. } | sch::Kind::BusEntry { .. } => "Wires",
+        sch::Kind::Bus { .. } => "Buses",
+        sch::Kind::SignalHarness { .. } | sch::Kind::HarnessConnector(_) => "Harnesses",
+        sch::Kind::NetLabel(_) => "Net Labels",
+        sch::Kind::PowerPort(_) => "Power Ports",
+        sch::Kind::Port(_) => "Ports",
+        sch::Kind::SheetSymbol(_) => "Sheet Symbols",
+        sch::Kind::Shape(_) | sch::Kind::Text(_) | sch::Kind::TextFrame(_) | sch::Kind::Image(_) => "Text and Shapes",
+        sch::Kind::NoErc { .. } | sch::Kind::ParameterSet(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. } => "Directives",
+    }
+}
+
+/// Everything on a sheet, in Altium's default schematic colours (the paper is the caller's).
+pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
+    v.box_bottom = true;
+    let thin = v.len(THIN).max(v.px(1.0));
+    let room = sch::LabelRoom::new(sheet);
+    for item in &sheet.items {
+        if matches!(item.kind, sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. }) {
+            v.canvas.layer(Some(pdf_layer(&item.kind)));
+        }
+        v.tint = item_tint(item);
+        match &item.kind {
+            sch::Kind::Component(c) => component(v, c, room.labels(c), &sheet.system_font),
+            sch::Kind::Shape(s) => sheet_shape(v, s, &sheet.params),
+            sch::Kind::TextFrame(f) => text_frame(v, f),
+            sch::Kind::Image(m) => image(v, m, thin),
+            sch::Kind::Blanket(bl) => blanket(v, bl, thin, &sheet.system_font),
+            sch::Kind::CompileMask { a, b } => {
+                let r = [*a, pt(b.x, a.y), *b, pt(a.x, b.y)];
+                v.fill(&[&r], MASK, 60);
+                v.polyline(&r, thin, MASK_LINE, 255, true);
+            }
+            _ => {}
+        }
+    }
+    for item in &sheet.items {
+        if !matches!(item.kind, sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. }) {
+            v.canvas.layer(Some(pdf_layer(&item.kind)));
+        }
+        v.tint = item_tint(item);
+        match &item.kind {
+            sch::Kind::Wire { points, style } => v.polyline(points, if style.width.is_some() { v.len(style.width_nm(THIN)).max(v.px(1.0)) } else { thin }, style.color.unwrap_or(WIRE), 255, false),
+            sch::Kind::Bus { points, style } => v.polyline(points, v.len(style.width_nm(look::BUS_W)).max(v.px(2.0)), style.color.unwrap_or(WIRE), 255, false),
+            sch::Kind::SignalHarness { points, name } => {
+                v.polyline(points, v.len(look::HARNESS_W).max(v.px(4.0)), item.style.color.unwrap_or(HARNESS), 255, false);
+                if let Some(q) = points.first() {
+                    v.text(name, *q + pt(0, 254_000), look::TEXT_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
+                }
+            }
+            sch::Kind::HarnessConnector(c) => {
+                use coppercraft_connect::harness::{entry_point, entry_side, exit_point};
+                let r = [c.at, c.at + pt(c.size.x, 0), c.at + pt(c.size.x, -c.size.y), c.at - pt(0, c.size.y)];
+                v.fill(&[&r], HARNESS_FILL, 255);
+                v.polyline(&r, thin, HARNESS, 255, true);
+                v.text(&c.type_name, c.at + pt(0, 254_000), look::TEXT_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
+                let (inward, anchor) = match entry_side(c) {
+                    sch::Side::Left => (pt(1_524_000, 0), (0.0, 0.5)),
+                    sch::Side::Right => (pt(-1_524_000, 0), (1.0, 0.5)),
+                    sch::Side::Top => (pt(0, -1_524_000), (0.5, 1.0)),
+                    sch::Side::Bottom => (pt(0, 1_524_000), (0.5, 0.0)),
+                };
+                for e in &c.entries {
+                    let at = entry_point(c, e);
+                    v.disc(at, 508_000, v.px(3.0), HARNESS, 255);
+                    v.text(&e.name, at + inward, look::TEXT_H, 0.0, false, anchor, thin, HARNESS);
+                }
+                v.disc(exit_point(c), 762_000, v.px(4.0), HARNESS, 255);
+            }
+            sch::Kind::BusEntry { a, b } => v.polyline(&[*a, *b], thin, WIRE, 255, false),
+            sch::Kind::Junction { at } => v.disc(*at, look::JUNCTION_R, v.px(2.5), WIRE, 255),
+            sch::Kind::NoErc { at, violation } => {
+                let d = 762_000;
+                v.polyline(&[*at - pt(d, d), *at + pt(d, d)], v.px(1.5), 0xFF0000, 255, false);
+                v.polyline(&[*at - pt(d, -d), *at + pt(d, -d)], v.px(1.5), 0xFF0000, 255, false);
+                if violation.is_some() {
+                    let corners = [*at + pt(-d, -d), *at + pt(-d, d), *at + pt(d, d), *at + pt(d, -d)];
+                    v.polyline(&corners, v.px(1.5), 0xFF0000, 255, true);
+                }
+            }
+            sch::Kind::NetLabel(l) => {
+                // Upright, just off the hot spot, where the canvas draws it and `Label::rect` hits it.
+                let (angle, anchor) = l.readable();
+                v.name_in(&l.font, sch::LabelPlace { text: l.text.clone(), at: l.box_bottom(), anchor, size: l.height(), angle, flipped: false }, thin, NET_LABEL);
+            }
+            sch::Kind::PowerPort(pp) => power_port(v, pp, thin),
+            sch::Kind::Port(p) => {
+                let r = p.shape();
+                v.fill(&[&r], PORT_FILL, 255);
+                v.polyline(&r, thin, PORT_LINE, 255, true);
+                let (at, angle, anchor) = p.text_place(look::TEXT_GAP);
+                // The item's colour is the outline's.
+                v.tint.color = None;
+                v.name_in(&p.font.face, sch::LabelPlace { text: p.name.clone(), at, anchor: (anchor, 0.5), size: p.font.height(), angle, flipped: false }, thin, p.text_color.unwrap_or(PORT_TEXT));
+            }
+            sch::Kind::SheetSymbol(s) => {
+                let r = [s.at, s.at + pt(s.size.x, 0), s.at + pt(s.size.x, -s.size.y), s.at - pt(0, s.size.y)];
+                v.fill(&[&r], SHEET_FILL, 255);
+                v.polyline(&r, thin, SHEET_LINE, 255, true);
+                v.tint.color = None;
+                v.text_in(&s.name_font.face, &s.name, s.at + pt(0, look::TEXT_GAP), s.name_font.height(), 0.0, (0.0, 0.0), thin, SHEET_TEXT);
+                v.text_in(&s.file_font.face, &s.file, s.at - pt(0, s.size.y + look::TEXT_GAP), s.file_font.height(), 0.0, (0.0, 1.0), thin, SHEET_TEXT);
+                for e in &s.entries {
+                    let h = e.font.height();
+                    let el = sch::entry_look(s, e, h);
+                    v.fill(&[el.outline()], ENTRY_FILL, 255);
+                    v.polyline(el.outline(), thin, ENTRY_LINE, 255, true);
+                    v.name_in(&e.font.face, sch::LabelPlace { text: e.name.clone(), at: el.text_at, anchor: el.anchor, size: h, angle: el.angle, flipped: false }, thin, ENTRY_LINE);
+                }
+            }
+            sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, look::text_height(t.size), t.angle, anchor(t.justify), thin, DESIGNATOR),
+            sch::Kind::ParameterSet(p) => parameter_set(v, p, thin, &sheet.system_font),
+            sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::CompileMask { .. } | sch::Kind::Blanket(_) | sch::Kind::Image(_) => {}
+        }
+    }
+    v.tint = sch::Style::default();
+    v.canvas.layer(Some("Wires"));
+    for q in sch::junction_points(sheet) {
+        v.disc(q, look::JUNCTION_R, v.px(2.5), WIRE, 255);
+    }
+    v.canvas.layer(None);
+    v.box_bottom = false;
+}
+
+/// What an item is drawn with: its own colours and line style (a part's symbol and a blanket's
+/// edge are drawn by their own code).
+fn item_tint(item: &sch::Item) -> sch::Style {
+    match item.kind {
+        sch::Kind::Component(_) => sch::Style::default(),
+        _ => item.style,
+    }
+}
+
+/// On and off lengths (canvas units) of a line style, for a line `width` wide; None for solid.
+pub(super) fn dash_pattern(d: sch::Dash, width: f32) -> Option<Vec<f32>> {
+    let u = width.max(0.01);
+    match d {
+        sch::Dash::Solid => None,
+        // Measured from Altium's own PDF: a dash is 3.6 line widths, the gap 2.4 (a 10 mil line is 36 mil on, 24 off).
+        sch::Dash::Dashed => Some(vec![3.6 * u, 2.4 * u]),
+        sch::Dash::Dotted => Some(vec![u, 2.4 * u]),
+        sch::Dash::DashDot => Some(vec![3.6 * u, 2.4 * u, u, 2.4 * u]),
+    }
+}
+
+/// The dashes of a path: alternate on and off lengths from `pattern`, starting on at its start.
+pub(super) fn dash_path(p: &[Xy], close: bool, pattern: &[f32]) -> Vec<Vec<Xy>> {
+    let mut pts = p.to_vec();
+    if close && let Some(&first) = p.first() {
+        pts.push(first);
+    }
+    let (mut out, mut cur): (Vec<Vec<Xy>>, Vec<Xy>) = (vec![], vec![]);
+    let (mut k, mut left) = (0, pattern[0]);
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+        let mut t = 0.0;
+        while len - t > 1e-6 {
+            let step = left.min(len - t);
+            let at = |s: f32| (a.0 + (b.0 - a.0) * s / len, a.1 + (b.1 - a.1) * s / len);
+            if k % 2 == 0 {
+                if cur.is_empty() {
+                    cur.push(at(t));
+                }
+                cur.push(at(t + step));
+            }
+            t += step;
+            left -= step;
+            if left <= 1e-6 {
+                if k % 2 == 0 && !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                k = (k + 1) % pattern.len();
+                left = pattern[k];
+            }
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// One of a part's texts; one Altium keeps upside down turns about the anchor it was set by.
+pub(super) fn label(v: &mut View, font: &coppercraft_model::pcb::TextFont, l: &sch::LabelPlace, width: f32, rgb: u32) {
+    let (angle, anchor) = if l.flipped { (l.angle + 180.0, (1.0 - l.anchor.0, 1.0 - l.anchor.1)) } else { (l.angle, l.anchor) };
+    v.as_is = l.flipped;
+    v.text_in(font, &l.text, l.at, l.size, angle, anchor, width, rgb);
+    v.as_is = false;
+}

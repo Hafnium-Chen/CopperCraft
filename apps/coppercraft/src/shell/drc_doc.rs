@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 pub(super) const DRC_DOC: usize = PART_DOC + PART_DOC / 8;
 const _: () = assert!(DRC_DOC > PART_DOC && DRC_DOC + 1_000_000 < super::gerber_doc::GERBER_DOC);
 
+/// The green of a check that passed.
+pub(super) const PASS: Color32 = Color32::from_rgb(0x2E, 0x9E, 0x4F);
+
 /// One open report: the board it covers and what the last run found.
 #[derive(Clone)]
 pub(super) struct Report {
@@ -96,10 +99,9 @@ impl Shell {
         })
     }
 
-    /// Show the report of the check `drc` (a `pcb.drc` result) on `board` in its tab, opening the
-    /// tab or refreshing it.
-    pub(super) fn dr_open(&mut self, board: usize, drc: &Value) {
-        let report = Report {
+    /// The report of the check `drc` (a `pcb.drc` result) on `board`.
+    pub(super) fn drc_report(&self, board: usize, drc: &Value) -> Report {
+        Report {
             board_id: self.session.project.boards.get(board).map_or(Id(0), |b| b.id),
             board,
             board_name: self.session.project.boards.get(board).map(|b| b.name.clone()).unwrap_or_default(),
@@ -110,13 +112,12 @@ impl Shell {
             totals: if drc["capped"] == true { totals(drc) } else { vec![] },
             sheet_ids: vec![],
             note: drc["judged_by_box"]["message"].as_str().unwrap_or_default().into(),
-        };
-        self.add_check_report(report);
+        }
     }
 
-    /// Tools > ERC: show the result `erc` (a `sch.erc` result) of the project in its tab.
-    pub(super) fn er_open(&mut self, erc: &Value) {
-        let report = Report {
+    /// The report of the check `erc` (a `sch.erc` result) of the project.
+    pub(super) fn erc_report(&self, erc: &Value) -> Report {
+        Report {
             board_id: Id(0),
             board: 0,
             board_name: self.session.project.name.clone(),
@@ -127,13 +128,25 @@ impl Shell {
             totals: vec![],
             sheet_ids: self.session.project.sheets.iter().map(|s| s.id).collect(),
             note: String::new(),
-        };
-        self.add_check_report(report);
+        }
     }
 
-    fn add_check_report(&mut self, report: Report) {
-        let i = self.check_reports.iter().position(|r| r.erc == report.erc && (r.erc || r.board == report.board))
-            .unwrap_or(self.check_reports.len());
+    /// The open report that `report` is a newer run of.
+    fn check_report_at(&self, report: &Report) -> Option<usize> {
+        self.check_reports.iter().position(|r| r.erc == report.erc && (r.erc || r.board == report.board))
+    }
+
+    /// Put `report` in the tab of the earlier run, if one is open, without showing it.
+    pub(super) fn refresh_check_report(&mut self, report: &Report) {
+        if let Some(i) = self.check_report_at(report) {
+            self.check_reports[i] = report.clone();
+        }
+    }
+
+    /// Show `report` in its tab, opening the tab or refreshing it.
+    pub(super) fn add_check_report(&mut self, report: Report) {
+        self.clean = None;
+        let i = self.check_report_at(&report).unwrap_or(self.check_reports.len());
         if i == self.check_reports.len() {
             self.check_reports.push(report);
         } else {
@@ -160,7 +173,7 @@ impl Shell {
             let name = if report.erc { "ERC" } else { "DRC" };
             let n = report.found();
             ui.separator();
-            let colour = if n == 0 { Color32::from_rgb(0x2E, 0x9E, 0x4F) } else { t.error };
+            let colour = if n == 0 { PASS } else { t.error };
             let resp = ui.add(egui::Label::new(RichText::new(format!("{name}: {}", report.count_label())).monospace().color(colour)).sense(Sense::click())).on_hover_text(format!("{n} violation(s) in the last {name} run. Click to open the report"));
             if resp.clicked() {
                 show = Some(i);
@@ -220,7 +233,7 @@ impl Shell {
         ui.allocate_rect(full, Sense::hover());
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
         let warn = Color32::from_rgb(0xB5, 0x7F, 0x00);
-        let pass = Color32::from_rgb(0x2E, 0x9E, 0x4F);
+        let pass = PASS;
         let total = report.found();
         let label = report.count_label();
         let rules = report.summary();
@@ -290,7 +303,6 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::DocKind;
 
     #[test]
     fn running_the_check_opens_the_report_tab_with_pcb_drc_counts_and_a_click_selects_the_objects() {
@@ -303,7 +315,7 @@ mod tests {
         s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["30mm", "30mm"], ["35mm", "30mm"]], "width": "0.25mm", "net": "GND"})).unwrap();
         s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["30mm", "30.35mm"], ["35mm", "30.35mm"]], "width": "0.25mm", "net": "VBUS"})).unwrap();
         s.rebuild_docs();
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the board has a tab");
+        s.active = s.docs.iter().position(|d| d.board().is_some()).expect("the board has a tab");
         let want = s.session.run("pcb.drc", json!({"board": 0})).unwrap();
         let n = want["count"].as_u64().unwrap() as usize;
         assert!(n > 0, "the fixture must have violations: {want}");
@@ -325,7 +337,7 @@ mod tests {
         // Clicking a violation goes to the board and selects what it names.
         let row = r.rows.iter().find(|x| !x.objs.is_empty()).expect("a violation names objects").clone();
         s.dr_jump(&r, &row);
-        assert!(s.docs[s.active].kind == DocKind::Pcb && !s.dr_is(s.active), "back on the board");
+        assert!(s.docs[s.active].board().is_some() && !s.dr_is(s.active), "back on the board");
         assert!(!s.session.selection.is_empty(), "its objects are selected");
         // Closing the tab releases the report.
         let tab = s.docs.iter().position(|d| d.index >= DRC_DOC && d.index < DRC_DOC + 10).unwrap();
@@ -341,8 +353,10 @@ mod tests {
         s.session.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.session.run("sch.place.net_label", json!({"sheet": sheet, "at": ["1500mil", "3000mil"], "text": "LOOSE"})).unwrap();
         s.session.run("sch.place.no_erc", json!({"sheet": sheet, "at": ["1500mil", "3000mil"], "violation": "floating_net_label"})).unwrap();
+        // A live violation too: with only waived ones the popup comes instead of the report (#1170).
+        s.session.run("sch.place.part", json!({"sheet": sheet, "part": "CAP-0603", "at": ["1000mil", "2000mil"]})).unwrap();
         s.rebuild_docs();
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).expect("the sheet has a tab");
+        s.active = s.docs.iter().position(|d| d.sheet().is_some()).expect("the sheet has a tab");
         s.dispatch("sch.tools.erc");
         let row = s.messages.items.iter().find(|m| m.rule == "Floating net labels").expect("the waived row is kept");
         assert!(row.suppressed && row.waive.is_none());
@@ -360,7 +374,7 @@ mod tests {
         s.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
         s.session.run("sch.place.part", json!({"sheet": sheet, "part": "CAP-0603", "at": ["1000mil", "2000mil"]})).unwrap();
         s.rebuild_docs();
-        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).expect("the sheet has a tab");
+        s.active = s.docs.iter().position(|d| d.sheet().is_some()).expect("the sheet has a tab");
         let want = s.session.run("sch.erc", json!({})).unwrap();
         let n = want["count"].as_u64().unwrap() as usize;
         assert!(n > 0, "the fixture must have violations: {want}");
@@ -378,7 +392,7 @@ mod tests {
         s.engine("sch.sheet.remove", json!({"sheet": 0})).unwrap();
         s.dr_jump(&r, &row);
         let d = &s.docs[s.active];
-        assert!(d.kind == DocKind::Schematic && s.session.project.sheets[d.index].id == id, "back on the original sheet after it was renumbered");
+        assert!(d.sheet().is_some_and(|i| s.session.project.sheets[i].id == id), "back on the original sheet after it was renumbered");
         assert!(!s.session.selection.is_empty(), "its objects are selected");
 
         s.messages.push("Log entry from the previous project".into());

@@ -14,6 +14,7 @@ mod join;
 mod pair;
 mod pairck;
 mod push;
+mod room;
 mod search;
 mod shove;
 mod stitch;
@@ -25,9 +26,10 @@ pub use coppercraft_drc::ItemRef;
 pub use join::{Tie, Ties, join_duplicates};
 pub use pairck::pair_geometry;
 pub use push::{Dragged, ends, new_clash, push_aside};
+pub use room::{ARC_TOLERANCE, Room, extent};
 pub use pair::{Pair, PairEnd, PairOptions, PairRoute, PairRules, Skew, pair_end, pair_rules, pairs, route_pair, skew};
 pub use stitch::{Anchor, Teardrop, TeardropOptions, Teardrops, ViaSpec, preferred_via, shield, stitch, stitching_vias, teardrops};
-pub use tune::{Along, Style, TuneOptions, Tuned, tune_length, tune_pair};
+pub use tune::{Along, Corners, Style, TuneOptions, Tuned, tune_length, tune_pair};
 
 use coppercraft_drc::Info;
 use coppercraft_drc::world::Shape;
@@ -388,9 +390,6 @@ impl InteractiveRoute {
     }
     pub fn set_mode(&mut self, m: Mode) {
         self.opts.mode = m;
-    }
-    pub fn set_corner(&mut self, c: Corner) {
-        self.opts.corner = c;
     }
     pub fn set_width(&mut self, w: Coord) {
         self.width = w.max(1);

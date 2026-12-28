@@ -3,6 +3,7 @@
 //! Every imported object carries an [`Origin`] (file, stream, record index) so a writer can tell
 //! where it came from. The codecs in `coppercraft-altium` read the files; this crate only maps them.
 
+pub(crate) use coppercraft_model::altium_link::{base_name, document};
 use coppercraft_model::pcb::Board;
 use coppercraft_model::sch::{Kind, Sheet};
 use coppercraft_model::{Id, Origin, Param, Project, Shared};
@@ -24,7 +25,7 @@ mod top;
 mod variants;
 mod wrapped;
 
-pub use pcb::board;
+pub use pcb::{ISLANDS_REV, OWN_REV, board};
 pub use sch::sheet;
 
 #[derive(Debug, thiserror::Error)]
@@ -83,23 +84,10 @@ pub(crate) fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// The file name in `file`, which may have folders before it ([`document_names`]).
-pub(crate) fn base_name(file: &str) -> &str {
-    file.rsplit('/').next().unwrap_or(file)
-}
-
-/// What each of `docs` is called in the project: its file name, or for a second one of the same
-/// name its path from `dir`, so each keeps to its own file. One in `dir` itself has no other name,
-/// so it is never the second.
+/// What each of `docs` is called in the project: see [`coppercraft_model::altium_link::document_names`].
 pub(crate) fn document_names(dir: &Path, docs: &[PathBuf]) -> Vec<String> {
-    let beside = |d: &Path| d.parent() == Some(dir);
-    let mut taken: std::collections::BTreeSet<String> = docs.iter().filter(|d| beside(d)).map(|d| file_name(d).to_lowercase()).collect();
-    docs.iter()
-        .map(|d| {
-            let name = file_name(d);
-            if beside(d) || taken.insert(name.to_lowercase()) { name } else { d.strip_prefix(dir).unwrap_or(d).to_string_lossy().replace('\\', "/") }
-        })
-        .collect()
+    let from = |d: &PathBuf| d.strip_prefix(dir).unwrap_or(d).to_string_lossy().replace('\\', "/");
+    coppercraft_model::altium_link::document_names(&docs.iter().map(from).collect::<Vec<_>>())
 }
 
 /// The sheet symbols whose file name several sheets have, so the wrong one may be under them.
@@ -130,6 +118,8 @@ pub fn board_read_otherwise(was: u32, fresh: &Project) -> Option<String> {
         pcb::PART_NAMES_REV => channel_part(fresh),
         pcb::SPLIT_REV => split_plane(fresh).or_else(|| high_mechanical(fresh)).or_else(|| tenting_rule(fresh)),
         pcb::PADS_REV => removed_pads(fresh).or_else(|| boxed_text(fresh)),
+        // A comparison gives the pours and tracks of an older import what was not read.
+        pcb::ISLANDS_REV | pcb::OWN_REV => None,
         _ => Some(OTHERWISE.into()),
     })
 }
@@ -194,7 +184,9 @@ fn read_otherwise(was: u32, newest: u32, change: impl Fn(u32) -> Option<String>)
 /// Documents of one name were not told apart before `NAMES_REV`.
 fn shared_name(fresh: &Project) -> Option<String> {
     let mut files = fresh.sheets.iter().map(|s| &s.file).chain(fresh.boards.iter().map(|b| &b.file));
-    let name = base_name(files.find(|f| f.contains('/'))?);
+    // One outside the project's folder has a name of its own.
+    let numbered = || fresh.altium.as_ref()?.away.iter().find(|(name, path)| *name != base_name(path)).map(|(_, path)| path);
+    let name = base_name(files.find(|f| f.contains('/')).or_else(numbered)?);
     Some(format!("this design was imported by an older CopperCraft, and the Altium project has more than one document called {name}, so which one a sheet or board here came from is not known; import it again"))
 }
 
@@ -209,28 +201,6 @@ fn channel_part(fresh: &Project) -> Option<String> {
 
 fn ext(p: &Path) -> String {
     p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
-}
-
-/// The project's document `d`, written the Windows way, in `dir`. Windows ignores case, so a name
-/// that differs from the file's only in case is that file on every system.
-pub(crate) fn document(dir: &Path, d: &str) -> PathBuf {
-    let slashed = d.replace('\\', "/");
-    let exact = dir.join(&slashed);
-    if exact.exists() {
-        return exact;
-    }
-    let mut at = dir.to_path_buf();
-    for step in slashed.split('/').filter(|s| !s.is_empty() && *s != ".") {
-        let to = at.join(step);
-        let same = |n: &str| n.to_lowercase() == step.to_lowercase();
-        at = if to.exists() { to } else {
-            match std::fs::read_dir(&at).into_iter().flatten().flatten().find(|e| e.file_name().to_str().is_some_and(same)) {
-                Some(e) => e.path(),
-                None => return exact,
-            }
-        };
-    }
-    at
 }
 
 /// Those of `files`, given from the folder of the `.PrjPcb` at `prj`, that it lists as documents.
@@ -305,7 +275,9 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     let mut special = vec![];
     let mut symbols = std::collections::HashMap::new();
     let names = document_names(path.parent().unwrap_or(Path::new("")), &docs);
-    for (d, name) in docs.into_iter().zip(names) {
+    let total = docs.len();
+    for (i, (d, name)) in docs.into_iter().zip(names).enumerate() {
+        coppercraft_model::progress::go_on(&format!("Reading {name}"), i, total).map_err(|msg| Error::Read { path: name.clone(), msg })?;
         let read_err = |e: coppercraft_altium::Error| Error::Read { path: name.clone(), msg: e.to_string() };
         let t = std::time::Instant::now();
         if ext(&d) == "schdoc" {
@@ -319,6 +291,9 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             spent[1] += m.elapsed();
         } else {
             let doc = coppercraft_altium::pcb::PcbDoc::read(&d).map_err(read_err)?;
+            if let Some(e) = pcb::damaged(&name, &doc) {
+                return Err(e);
+            }
             let m = std::time::Instant::now();
             spent[2] += m - t;
             let b = board(&mut out.project, &doc, &name, &mut out.warnings);
@@ -336,6 +311,8 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
         let more = if special.len() > 10 { format!(" and {} more", special.len() - 10) } else { String::new() };
         out.warnings.push(format!("{}{more}: Altium gives these parts a special type whose number CopperCraft does not know. They were imported as Standard, so they will be in the BOM; check them in Altium and set each one's Type in Properties", special[..special.len().min(10)].join(", ")));
     }
+    let away = out.project.altium.as_ref().map(|l| l.away.clone()).unwrap_or_default();
+    out.project.sheets.iter_mut().for_each(|s| coppercraft_model::altium_link::plain_symbols(s, &away));
     out.warnings.extend(sheets_in_doubt(&out.project));
     out.warnings.extend(top::choose(&mut out.project, path, &symbols));
     file.iter().for_each(|prj| prj.settle_scope(&mut out.project));

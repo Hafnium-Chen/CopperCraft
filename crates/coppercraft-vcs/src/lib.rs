@@ -20,7 +20,7 @@ mod library;
 pub mod merge;
 mod nets;
 mod remote;
-pub use diff::{Change, ChangeKind, Detail, alike, diff, pcb_object, same_nets, sch_object};
+pub use diff::{Change, ChangeKind, Detail, alike, at as place_text, diff, pcb_object, same_nets, sch_object};
 pub use remote::{FileConflict, Pulled, Pushed, REMOTE, hide, redact, shown};
 
 /// The author used when git has no `user.name` / `user.email` configured.
@@ -139,7 +139,14 @@ pub fn driver_command() -> String {
 pub fn open(path: &Path) -> Result<Repo> {
     let start = if path.is_file() { path.parent().unwrap_or(Path::new(".")) } else { path };
     let start = if start.as_os_str().is_empty() { Path::new(".") } else { start };
-    let repo = gix::discover(start).map_err(|e| msg(format!("{} is not in a git repository ({e}); use vcs.init first", path.display())))?;
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let repo = gix::discover(start).map_err(|e| {
+        // A repository that is there but cannot be opened needs its own reason, not a new one.
+        if full.ancestors().any(|d| d.join(".git").exists()) {
+            return msg(format!("the git repository of {} could not be opened: {e}", full.display()));
+        }
+        msg(format!("{} is not in a git repository yet. Start one with vcs.init (File > Storage Manager > Start version control)", full.display()))
+    })?;
     let root = repo.workdir().ok_or_else(|| msg("the repository has no work tree"))?.to_path_buf();
     let root = root.canonicalize().unwrap_or(root);
     let folder = start.canonicalize()?;
@@ -407,6 +414,10 @@ impl Repo {
                     }
                     stack.push((entry.path(), d));
                 } else if (ft.is_file() || ft.is_symlink()) && rel.starts_with(&self.scope) {
+                    // What a stopped save left; one recorded before stays, as an ignored file does.
+                    if coppercraft_model::file::is_leftover(&name) && !head.contains_key(&rel) {
+                        continue;
+                    }
                     if excludes.at_path(&rel, Some(gix::index::entry::Mode::FILE)).map_err(git)?.is_excluded() && !kept(&rel, false) {
                         continue;
                     }

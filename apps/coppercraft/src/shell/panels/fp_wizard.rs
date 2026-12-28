@@ -223,7 +223,7 @@ fn search_row(ui: &mut Ui, w: &mut Wizard, asked: &mut Asked) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let busy = w.look.is_some();
             let look = ui.add_enabled_ui(!busy, |ui| button(ui, if busy { "Looking it up..." } else { "Look up a part number" })).inner;
-            let search = ui.add_sized(vec2(ui.available_width(), 34.0), text_box(&mut w.search, "Search, or type the name on your datasheet, such as VQFN-16", false, false).id(Id::unique("fpw_search")));
+            let search = ui.add_sized(vec2(ui.available_width(), 34.0), text_box(ui, &mut w.search, "Search, or type the name on your datasheet, such as VQFN-16", false, false).id(Id::unique("fpw_search")));
             if search.changed() {
                 w.note = None;
                 w.card = if w.search.trim().is_empty() { None } else { fields::cards().find(|c| fields::matches(c, &w.search)) };
@@ -436,7 +436,7 @@ impl Rows<'_> {
             let focused = ui.memory(|m| m.has_focus(id));
             let hint = self.hint(key);
             let c = &mut self.form.cells[i];
-            let edit = text_box(if n == 0 { &mut c.min } else { &mut c.max }, &hint, focused, wrong.is_some()).id(id);
+            let edit = text_box(ui, if n == 0 { &mut c.min } else { &mut c.max }, &hint, focused, wrong.is_some()).id(id);
             let r = ui.put(at, edit.min_size(at.size()).desired_width(at.width() - 20.0));
             let unit = match row.ask {
                 Ask::One => "mm",

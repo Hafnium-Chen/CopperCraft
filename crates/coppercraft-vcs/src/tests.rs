@@ -309,7 +309,7 @@ fn init_commit_status_log_read_discard_tag() {
 fn opening_outside_a_repository_says_how_to_fix() {
     let d = scratch("none");
     let e = open(&d).err().unwrap().to_string();
-    assert!(e.contains("vcs.init"), "{e}");
+    assert_eq!(e, format!("{} is not in a git repository yet. Start one with vcs.init (File > Storage Manager > Start version control)", d.display()));
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -994,17 +994,55 @@ mod libraries {
     }
 }
 
-/// Both sides add a keepout, which get one id, and one of them is for vias only.
+/// Both sides add an object, which get one id, and one of them has a line that says more of it: what
+/// a keepout keeps out, or that a track has settings of its own in Altium.
 #[test]
-fn what_a_keepout_keeps_out_stays_with_it() {
+fn what_a_line_says_of_an_object_stays_with_it() {
     let file = |lines: &str| format!("{{\"format\":\"ccprj 1\",\"name\":\"P\"}}\n{{\"item\":{{\"id\":1,\"text\":\"a\"}}}}\n{lines}");
-    let vias = "{\"item\":{\"id\":2,\"text\":\"vias\"}}\n{\"keepout_kinds\":{\"id\":2,\"kinds\":[\"via\"]}}\n";
-    let all = "{\"item\":{\"id\":2,\"text\":\"all\"}}\n";
-    for (ours, theirs) in [(vias, all), (all, vias)] {
-        let m = crate::merge::merge(&file(""), &file(ours), &file(theirs));
-        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
-        let lines: Vec<serde_json::Value> = m.text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        let kept = lines.iter().find(|l| l["item"]["text"] == "vias").unwrap()["item"]["id"].clone();
-        assert_eq!(lines.iter().filter(|l| !l["keepout_kinds"].is_null()).map(|l| l["keepout_kinds"]["id"].clone()).collect::<Vec<_>>(), [kept]);
+    for (kind, rest) in [("keepout_kinds", ",\"kinds\":[\"via\"]"), ("own_settings", "")] {
+        let more = format!("{{\"item\":{{\"id\":2,\"text\":\"more\"}}}}\n{{\"{kind}\":{{\"id\":2{rest}}}}}\n");
+        let all = "{\"item\":{\"id\":2,\"text\":\"all\"}}\n";
+        for (ours, theirs) in [(&more[..], all), (all, &more[..])] {
+            let m = crate::merge::merge(&file(""), &file(ours), &file(theirs));
+            assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+            let lines: Vec<serde_json::Value> = m.text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+            let kept = lines.iter().find(|l| l["item"]["text"] == "more").unwrap()["item"]["id"].clone();
+            assert_eq!(lines.iter().filter(|l| !l[kind].is_null()).map(|l| l[kind]["id"].clone()).collect::<Vec<_>>(), [kept]);
+        }
     }
+}
+
+/// What a save or an export that was stopped left behind is not recorded, and a user's file of
+/// nearly such a name is.
+#[test]
+fn a_commit_leaves_what_a_stopped_save_left() {
+    let d = scratch("leftovers");
+    let mut r = init(&d).unwrap();
+    let hash = "0a".repeat(32);
+    let ours = [
+        ".p.ccprj.old4711", ".Main.ccsch.old4711-2", ".Main.ccsch.tmp4711", ".Board.v2.ccpcb.tmp1", ".p.cceco.old9", ".p.cclib.tmp77", ".p.cclib.tmpaZ09bC",
+        ".logo.png.tmp5", &format!("images/.{hash}.png.old5"), &format!("models/.{hash}.step.tmp5"), "out/.Main.SchDoc.tmp", "out/.p.PrjPcb.tmp",
+    ];
+    let users = [
+        "p.ccprj", "Main.ccsch.old4711", ".Main.ccsch", ".Main.ccsch.old", ".Main.ccsch.older", ".Main.ccsch.old4711.bak", ".Main.ccsch.old-2", ".Main.ccsch.old4711-", ".notes.old2", ".notes.txt.tmp3",
+        ".photo.png.old5", ".box.step.tmp5", ".ccsch.old5", ".old5", ".tmp", ".tmpconfig", ".notes.tmp", ".Main.ccsch.tmp", "Main.SchDoc.tmp", ".Main.ccsch.old4711/kept.txt",
+    ];
+    for f in ours.iter().chain(&users) {
+        write(&d, f, "one\n");
+    }
+    let mut want = users.to_vec();
+    want.sort();
+    let mut seen: Vec<String> = status(&r).into_iter().map(|c| c.0).filter(|f| !f.starts_with(".git")).collect();
+    seen.sort();
+    assert_eq!(seen, want);
+    r.commit_including("first", &["out"]).unwrap();
+    let mut held: Vec<String> = git_cli(&d, &["ls-files"]).lines().map(String::from).filter(|f| !f.starts_with(".git")).collect();
+    held.sort();
+    assert_eq!(held, want);
+    assert!(ours.iter().all(|f| d.join(f).is_file()), "they stay on disk");
+    // One that was committed before this stays recorded, and is not taken for a deleted file.
+    git_cli(&d, &["add", "-f", ours[0]]);
+    git_cli(&d, &["commit", "-qm", "by git"]);
+    assert_eq!(status(&open(&d).unwrap()), []);
+    let _ = std::fs::remove_dir_all(&d);
 }

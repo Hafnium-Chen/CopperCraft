@@ -1,6 +1,6 @@
 //! Tools > Parameter Manager: Parameter Editor Options, then the Parameter Table Editor. Cells are
 //! edited freely; Accept Changes shows the change order (old to new per cell) and applies it in one
-//! undo step through sch.parameters.apply. Doc: https://www.altium.com/documentation/altium-designer/parameters
+//! undo step through sch.parameters.apply.
 
 use super::dialog::{Part, Popup, Size, button, button_when, main_button, take_enter};
 use super::Shell;
@@ -77,7 +77,7 @@ impl Shell {
 
     pub(super) fn show_param_manager(&mut self) {
         let selection = self.session.selection.iter().filter_map(|s| if let Sel::Sheet { sheet, id } = s { Some((*sheet, *id)) } else { None }).collect();
-        let sheet = self.docs.get(self.active).filter(|d| d.kind == super::DocKind::Schematic).map(|d| d.index);
+        let sheet = self.sheet_index();
         self.param_manager = Some(ParamManager { options: true, parts: true, ports: false, symbols: false, selected_only: false, exclude_system: true, this_sheet: false, sheet, selection, pending: BTreeMap::new(), review: None, filter: String::new(), new_column: String::new(), rename: None, sort: None, cache: None });
     }
 
@@ -333,7 +333,7 @@ impl Shell {
                 }
             }
             Part::Status => {
-                ui.add(egui::Label::new(format!("{} objects, {} columns. Double-click a designator to cross probe.", rows.len(), columns.len())).truncate());
+                ui.add(egui::Label::new(format!("{} objects, {} columns. Double-click a designator to go to the part.", rows.len(), columns.len())).truncate());
             }
         });
         // Enter ends a cell here; only a click starts or runs the change order.

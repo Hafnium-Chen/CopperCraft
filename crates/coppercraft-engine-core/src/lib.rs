@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 
 pub mod footprints;
 mod messages;
+pub use messages::check_summary;
 mod turn;
 use footprints::{Alone, chosen_id, is_folder};
 
@@ -64,6 +65,21 @@ impl Command {
     pub fn effect(&self) -> Effect {
         self.stated.unwrap_or(if self.edits { Effect::Edits } else { Effect::Files })
     }
+
+    /// Whether the command throws away the design that is open, so that unsaved work goes with it.
+    /// A front end with a window asks first, and an agent answers it with `discard_unsaved`.
+    pub fn drops_unsaved(&self) -> bool {
+        self.effect() == Effect::Replaces || self.id == "vcs.discard"
+    }
+
+    /// `params` without `discard_unsaved`, where the command [`drops_unsaved`](Self::drops_unsaved):
+    /// it is for the front end, and with no window there is nothing for it to do.
+    fn own_params(&self, mut params: Value) -> Value {
+        if self.drops_unsaved() && let Some(p) = params.as_object_mut() {
+            p.remove("discard_unsaved");
+        }
+        params
+    }
 }
 
 /// Define a command as a static: `cmd!(NAME, "id", "Title", "help", edits: bool, example: json, run: |s, v| ...)`.
@@ -88,8 +104,13 @@ pub struct Hooks {
     pub restore_joined_pads: fn(&Project, &mut Project),
     /// After an edit: keep the variants in step, and note it in the result.
     pub after_edit: fn(&Project, &mut Project, &mut Value),
+    /// After an edit (by its command id) that is not part of another: join the straight tracks it
+    /// left in pieces.
+    pub join_tracks: fn(&Project, &mut Session, &str, &mut Value),
     /// The revision and date that title blocks show, for the project at this path (unsaved or not).
     pub stamp: fn(Option<&std::path::Path>, bool) -> coppercraft_model::frame::Stamp,
+    /// Move a file to the system's Trash, or leave it and say why not.
+    pub trash: fn(&std::path::Path) -> std::result::Result<(), String>,
 }
 
 /// A selected object: a schematic item, a board item or component by id, or one thing inside a
@@ -112,7 +133,13 @@ impl Sel {
     }
 }
 
+mod discard;
+mod options;
+pub use options::{Unknown, refuse_unknown, unknown};
+pub use discard::{DISCARD, DiscardPlan};
 mod document_changes;
+mod make_way;
+pub use make_way::{Fate, Way, rename};
 pub use document_changes::DocumentChanges;
 mod script_checks;
 pub use script_checks::{check_fails, check_line, script_checks, script_reply};
@@ -130,6 +157,8 @@ pub const PREVIEWS: &[&str] = &["edit.move", "pcb.drag", "pcb.text.move", "sch.c
 pub struct Session {
     pub project: Project,
     document_baseline: Option<document_changes::Baseline>,
+    /// A recovery could not read the saved project, so the baseline is empty rather than the file.
+    document_baseline_unreadable: bool,
     /// Each open part as it was opened or last saved, by id.
     saved_parts: std::collections::HashMap<String, coppercraft_parts::Part>,
     project_generation: u64,
@@ -137,6 +166,10 @@ pub struct Session {
     pub path: Option<std::path::PathBuf>,
     /// What the project's files held when they were read or last saved here.
     pub on_disk: coppercraft_model::file::Seen,
+    /// Ids from here on were never in a saved file: undo does not wind the next id back past it.
+    ids_saved: u64,
+    /// What the last save changed here to keep what somebody else added on disk.
+    pub way: Option<Way>,
     pub selection: Vec<Sel>,
     pub undo: VecDeque<Step>,
     pub redo: Vec<Step>,
@@ -189,10 +222,12 @@ pub struct Session {
     /// its own under `<app data>/autosave/unsaved` (tests point it elsewhere).
     pub unsaved_autosave: std::path::PathBuf,
     /// Where copies of the Altium files behind imported projects are kept, to tell later what
-    /// changed in them. None (the default) keeps none.
+    /// changed in them, and where the originals are on this computer. None (the default) keeps none.
     pub altium_originals: Option<std::path::PathBuf>,
     /// The autosave project.open told of, while it is neither recovered nor discarded.
     pub waiting: Option<Waiting>,
+    /// Moves a file to the Trash; tests use a folder of their own instead of the system's.
+    pub trash: fn(&std::path::Path) -> std::result::Result<(), String>,
 }
 
 /// An autosave left by an earlier session, which a save must not remove.
@@ -245,30 +280,48 @@ pub fn library_cache() -> std::path::PathBuf {
     if cfg!(target_os = "macos") { home.join("Library/Application Support/Coppercraft/libraries") } else { home.join(".local/share/Coppercraft/libraries") }
 }
 
+/// The project's own library as a save writes it.
+pub struct ProjectLib {
+    pub path: std::path::PathBuf,
+    pub text: String,
+    /// The ids of the parts in it that are the design's.
+    mine: Vec<String>,
+}
+
 impl Session {
     /// A session on `project` that runs the commands of `registry`. coppercraft-engine's `session()`
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
-        let mut s = Session { project, document_baseline: None, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None };
+        options::learn(registry.iter().map(|c| ((c.example)(), c.help)));
+        let mut s = Session { project, document_baseline: None, document_baseline_unreadable: false, saved_parts: Default::default(), project_generation: 0, project_replacement: 0, path: None, on_disk: Default::default(), ids_saved: 0, way: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, editing_now: false, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, refill_pours: true, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()), altium_originals: None, waiting: None, trash: hooks.trash };
         s.refresh_stamp();
         s
     }
 
     /// Take the project's files as they are now for the ones this session read or wrote.
     pub fn see_disk(&mut self) {
-        self.on_disk = self.path.as_deref().map(coppercraft_model::file::Seen::now).unwrap_or_default();
+        use coppercraft_model::file::{Seen, kept_files};
+        self.on_disk = self.path.as_deref().map(|p| Seen::now(p).without(&kept_files(&self.project, p))).unwrap_or_default();
     }
 
-    /// The names of the project's files that something else changed since: a save would undo that.
+    /// Before a save: the ids in use go into a file, and are not given out again.
+    pub fn keep_ids(&mut self) {
+        self.ids_saved = self.ids_saved.max(self.project.next_id);
+    }
+
+    /// The project just opened with [`Session::replace`] goes on from a session that knew only
+    /// `known` of the documents on disk, and had `seen` the files: the next save asks about what
+    /// that one would have.
+    pub fn knew(&mut self, known: std::collections::BTreeSet<coppercraft_model::file::Entry>, seen: coppercraft_model::file::Seen) {
+        let Some(header) = self.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()) else { return };
+        self.project.left.knew(&header, known);
+        self.on_disk = seen;
+    }
+
+    /// The names of the project's files that something else changed since, so a save would undo
+    /// that; all of them after a recovery that cannot tell ([`Fate::unsure`]).
     pub fn changed_on_disk(&self) -> Vec<String> {
         self.on_disk.changed().iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
-    }
-
-    /// The names of the sheets and boards that a save would remove: the project on disk has them
-    /// and the design open here does not.
-    pub fn removed_by_save(&self) -> Vec<String> {
-        let gone = self.path.as_deref().map(|p| coppercraft_model::file::removed_by_save(&self.project, p)).unwrap_or_default();
-        gone.iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect()
     }
 
     /// Fill in what title blocks show by themselves: the revision from version control and the
@@ -279,6 +332,13 @@ impl Session {
         self.project.stamp = stamp;
     }
 
+    /// Find where this computer has the Altium files the project came from, which its `.ccprj` only
+    /// says when they are in its own folder. After opening, once `altium_originals` is set.
+    pub fn find_originals(&mut self) {
+        let header = self.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok());
+        self.project.altium = self.project.altium.take().map(|l| l.find(self.altium_originals.as_deref(), header.as_deref()));
+    }
+
     /// Swap in another project, keeping the library; history and selection start over.
     pub fn replace(&mut self, mut project: Project, path: Option<std::path::PathBuf>) {
         coppercraft_connect::variants::load(&mut project);
@@ -286,6 +346,13 @@ impl Session {
         self.project_replacement = self.project_replacement.wrapping_add(1);
         self.project_generation = self.project_generation.wrapping_add(1);
         self.path = path;
+        (self.way, self.ids_saved) = (None, 0);
+        if let Some(header) = self.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()) {
+            // A listed file that was not there stays listed when the project is saved.
+            let missing = coppercraft_model::file::missing_documents(&self.project, &header);
+            self.project.left.know(&header, &missing);
+        }
+        self.find_originals();
         self.see_disk();
         self.waiting = None;
         // The old project's parts must not be carried into this one.
@@ -302,6 +369,7 @@ impl Session {
         self.dirty = false;
         self.reset_history();
         self.refresh_stamp();
+        self.document_baseline_unreadable = false;
         self.record_saved_documents();
     }
 
@@ -495,24 +563,29 @@ impl Session {
         Ok(Some((parts, mine)))
     }
 
-    /// Write `<project>.cclib` (see [`Session::project_lib_parts`]), so the project opens on a
-    /// machine with no other library. The library is listed in the `.ccprj` (the caller saves it
-    /// again when this adds the entry). Nothing is written for a design that uses no parts.
-    /// Returns the file written.
-    pub fn write_project_lib(&mut self) -> Result<Option<std::path::PathBuf>> {
-        let Some(path) = self.project_lib_path() else { return Ok(None) };
+    /// What a save writes to the project's own library at `path` (see
+    /// [`Session::project_lib_parts`]), so the project opens on a machine with no other library.
+    /// `None` for a design that uses no parts.
+    pub fn project_lib(&self, path: &std::path::Path) -> Result<Option<ProjectLib>> {
+        self.project_lib_from(path, path, vec![])
+    }
+
+    /// [`Session::project_lib`] for a save to a new place, where the library goes on from what the
+    /// one at `from` holds and takes `more` footprints along.
+    pub fn project_lib_from(&self, path: &std::path::Path, from: &std::path::Path, more: Vec<coppercraft_model::pcb::Footprint>) -> Result<Option<ProjectLib>> {
         let known = |name: &str, parts: &[coppercraft_parts::Part], alone: &[coppercraft_model::pcb::Footprint]| parts.iter().map(|p| &p.footprint).chain(alone).any(|f| f.name.eq_ignore_ascii_case(name));
-        let listed = self.project_lib_parts(&path)?;
-        let on_file = match coppercraft_parts::cclib::read(&path) {
+        let listed = self.project_lib_parts(from)?;
+        let on_file = match coppercraft_parts::cclib::read(from) {
             Ok(c) => c,
             // Never written over: with parts to save, this was refused above.
-            Err(_) if path.exists() => return Ok(None),
+            Err(_) if from.exists() && more.is_empty() => return Ok(None),
+            Err(e) if from.exists() => return Err(Error::Refused(format!("nothing was saved: cannot read {}: {e}, so the project's footprints have no place there. Mend the file or move it elsewhere, then save again", from.display()))),
             Err(_) => Default::default(),
         };
         let found = on_file.footprints.len();
         let mut footprints = on_file.footprints;
         // A footprint chosen on a sheet, that no part names, goes along as the parts used do.
-        for f in self.chosen_footprints() {
+        for f in self.chosen_footprints().into_iter().chain(more) {
             if !known(&f.name, listed.as_ref().map_or(&on_file.parts, |l| &l.0), &footprints) {
                 footprints.push(f);
             }
@@ -522,17 +595,21 @@ impl Session {
             None if footprints.len() > found => (on_file.parts, vec![]),
             None => return Ok(None),
         };
-        let text = coppercraft_parts::cclib::text_with(&parts, &footprints);
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
-            coppercraft_parts::cclib::write(&path, &parts, &footprints).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
-        }
-        self.set_project_footprints(&path);
-        self.seen_parts.extend(mine.into_iter().map(|id| (path.clone(), id)));
+        Ok(Some(ProjectLib { path: path.to_path_buf(), text: coppercraft_parts::cclib::text_with(&parts, &footprints), mine }))
+    }
+
+    /// `lib` has been written.
+    pub fn wrote_project_lib(&mut self, lib: ProjectLib) {
+        self.set_project_footprints(&lib.path);
+        self.seen_parts.extend(lib.mine.into_iter().map(|id| (lib.path.clone(), id)));
+    }
+
+    /// List the project's own library, at `path`, in the project.
+    pub fn list_project_lib(&mut self, path: &std::path::Path) {
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         if !self.project.libraries.iter().any(|l| l.url.is_empty() && l.path == name) {
             self.project.libraries.push(coppercraft_model::LibraryPin { name: "project".into(), url: String::new(), rev: String::new(), path: name });
         }
-        Ok(Some(path))
     }
 
     pub fn commands(&self) -> &[&'static Command] {
@@ -548,7 +625,7 @@ impl Session {
     pub fn run_within(&mut self, id: &str, params: Value) -> Result<Value> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
         by_name(cmd, &params)?;
-        (cmd.run)(self, params)
+        (cmd.run)(self, cmd.own_params(params))
     }
 
     /// Run one command. On error the project is left as it was. An editing command that another
@@ -556,6 +633,7 @@ impl Session {
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
         by_name(cmd, &params)?;
+        let params = cmd.own_params(params);
         // Each result gets a `message` sentence for the Messages panel (messages.rs).
         let said = if messages::wants_params(id) { params.clone() } else { Value::Null };
         let picked = params.get("items").and_then(Value::as_array).map_or(self.selection.len(), Vec::len);
@@ -563,6 +641,7 @@ impl Session {
         if !cmd.edits {
             let result = (cmd.run)(self, params);
             if result.is_ok() && matches!(id, "project.save" | "project.save_as") {
+                self.document_baseline_unreadable = false;
                 self.record_saved_documents();
             }
             return result.map(said);
@@ -573,10 +652,13 @@ impl Session {
         self.editing_now = within;
         match ran {
             Ok(mut v) => {
-                if self.project_replacement == replacement {
+                if self.project_replacement == replacement && id != DISCARD {
                     // A via or pad that copper has come to join gets its pad back, however the copper came.
                     (self.hooks.restore_joined_pads)(&before, &mut self.project);
                     (self.hooks.after_edit)(&before, &mut self.project, &mut v);
+                    if !within {
+                        (self.hooks.join_tracks)(&before, self, id, &mut v);
+                    }
                 }
                 if self.project != before || self.editing != parts {
                     self.dirty |= self.project != before || self.part_edited_since(&parts);
@@ -585,6 +667,9 @@ impl Session {
                         self.redo.clear();
                         self.edits += 1;
                     }
+                }
+                if id == DISCARD {
+                    self.settle_dirty();
                 }
                 Ok(said(v))
             }
@@ -595,6 +680,11 @@ impl Session {
                 Err(e)
             }
         }
+    }
+
+    /// Whether an editing command is running, and not only its preview.
+    pub fn is_editing(&self) -> bool {
+        self.editing_now
     }
 
     /// Run an editing command on a copy of the project and return the copy, leaving the session
@@ -636,13 +726,18 @@ impl Session {
         Ok(out)
     }
 
-    /// What undo and redo leave as it is: the stamp and templates, and where the Altium originals
-    /// are now. What the originals held goes with the design that was made from them.
+    /// What undo and redo leave as it is: the stamp and templates, where the files of documents
+    /// taken out are, the ids that were saved, and where the Altium originals are now. What the originals held goes with the design that was made from them.
     /// The change orders stay in the history, marked undone or not.
     fn carry_over(&self, to: &mut Project) {
         (to.stamp, to.templates) = (self.project.stamp.clone(), self.project.templates.clone());
+        to.left.clone_from(&self.project.left);
+        to.next_id = to.next_id.max(self.ids_saved);
         if let (Some(link), Some(now)) = (&mut to.altium, &self.project.altium) {
-            link.path.clone_from(&now.path);
+            // A document that a reload took out of the design is not in `now`.
+            let mut away = if link.path == now.path { std::mem::take(&mut link.away) } else { Default::default() };
+            away.extend(now.away.clone());
+            *link = coppercraft_model::AltiumLink { files: std::mem::take(&mut link.files), away, ..now.clone() };
         }
         coppercraft_model::change_order::carry(&self.project.change_orders, &mut to.change_orders);
     }
@@ -679,10 +774,6 @@ impl Session {
         self.undo.back().map(|(t, ..)| t.as_str())
     }
 
-    pub fn can_redo(&self) -> Option<&str> {
-        self.redo.last().map(|(t, ..)| t.as_str())
-    }
-
     /// Titles of the changes that can be undone (oldest first) and redone (next first).
     pub fn history(&self) -> (Vec<&str>, Vec<&str>) {
         (self.undo.iter().map(|u| u.0.as_str()).collect(), self.redo.iter().rev().map(|r| r.0.as_str()).collect())
@@ -710,7 +801,12 @@ impl Session {
             self.project.libraries.push(pin.clone());
         }
         self.project.name.clone_from(&saved.project.name);
-        (self.path, self.on_disk, self.document_baseline, self.waiting) = (saved.path, saved.on_disk, saved.document_baseline, saved.waiting);
+        self.way = saved.way;
+        self.follow_way();
+        self.project.left = saved.project.left;
+        self.ids_saved = self.ids_saved.max(saved.ids_saved);
+        self.project.next_id = self.project.next_id.max(self.ids_saved);
+        (self.path, self.on_disk, self.document_baseline, self.document_baseline_unreadable, self.waiting) = (saved.path, saved.on_disk, saved.document_baseline, saved.document_baseline_unreadable, saved.waiting);
         (self.part_files, self.seen_parts) = (saved.part_files, saved.seen_parts);
         self.load_project_parts();
         self.move_history();
@@ -733,9 +829,33 @@ fn by_name(cmd: &Command, params: &Value) -> Result<()> {
     Err(Error::Params { command: cmd.id.into(), msg: format!("give each parameter by name in an object, such as {}, not as a list or a single value. Nothing was run", (cmd.example)()) })
 }
 
-/// Parse a command's params into its own type, with a message that names the command.
+/// Parse a command's params into its own type, with a message that names the command. An option
+/// the type does not read is refused, naming the one probably meant.
 pub fn params<T: DeserializeOwned>(command: &str, v: Value) -> Result<T> {
-    serde_json::from_value(v).map_err(|e| Error::Params { command: command.into(), msg: e.to_string() })
+    let out = parse(command, &v)?;
+    match options::unknown::<T>(&v) {
+        u if u.is_empty() => Ok(out),
+        u => Err(Error::Refused(u.iter().map(|u| options::refusal(command, &u.path, u.meant.as_deref())).collect::<Vec<_>>().join("; "))),
+    }
+}
+
+/// [`params`] for a command that reads some of its options here and hands the rest on to code
+/// that calls [`params`] on them, which is where an unknown one is refused.
+pub fn params_part<T: DeserializeOwned>(command: &str, v: &Value) -> Result<T> {
+    parse(command, v)
+}
+
+/// For a command that takes no options.
+pub fn no_params(command: &str, v: Value) -> Result<()> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct None {}
+    if v.is_null() { return Ok(()) }
+    params::<None>(command, v).map(drop)
+}
+
+fn parse<T: DeserializeOwned>(command: &str, v: &Value) -> Result<T> {
+    T::deserialize(v).map_err(|e| options::explain(command, v, e.to_string()))
 }
 
 /// Every .cclib file under `dir` (not inside `.git`), in path order. A link to a folder is not

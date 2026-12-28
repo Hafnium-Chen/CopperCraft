@@ -264,7 +264,7 @@ impl Shell {
         let press = |ui: &mut Ui| rows::button(ui, "Check the part", 13.0).clicked();
         let mut check = ui.horizontal(|ui| {
             ui.set_min_height(32.0);
-            ui.label(egui::RichText::new(name).size(14.0).strong().color(colour));
+            ui.label(egui::RichText::new(name).size(rows::text_size(ui)).strong().color(colour));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| open && beside && press(ui)).inner
         }).inner;
         rows::note(ui, &match &part.verified {
@@ -360,8 +360,8 @@ fn tool_help(tool: PeTool) -> &'static str {
         PeTool::Pin => "Click to place a pin. Space turns it.",
         PeTool::Pad | PeTool::ThPad => "Click to place. Pitch X is the step between the pads of one click.",
         PeTool::Text => "Click to place it. Space turns it.",
-        PeTool::Arc => "Click the centre, the start, then the end.",
-        PeTool::Ellipse => "Click the centre, then a corner of the box it fits, or drag from one to the other.",
+        PeTool::Arc => "Click the center, the start, then the end.",
+        PeTool::Ellipse => "Click the center, then a corner of the box it fits, or drag from one to the other.",
         PeTool::RoundRect => "Click two corners, or drag. The corners round by 20 mil.",
         PeTool::Fill => "Click two corners of a solid copper rectangle, or drag.",
         PeTool::Bezier => "Click a start, then two control points and an end for each curve. Right click to finish.",

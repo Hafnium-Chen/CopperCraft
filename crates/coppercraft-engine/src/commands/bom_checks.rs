@@ -46,14 +46,27 @@ pub(super) fn warn(s: &Session, project: &Project, board: usize, variant: Option
     Ok(())
 }
 
-/// Refuse to write a file whose bill has errors, unless it is wanted `anyway`. Each error is a line
-/// that starts with [`PROBLEM`], which the app's list of them is read from.
+/// Refuse to write a file whose bill has errors, unless it is wanted `anyway`.
 pub(super) fn stop(findings: &[Finding], anyway: bool) -> Result<()> {
-    let errors: Vec<String> = findings.iter().filter(|f| f.is_error()).map(|f| format!("{PROBLEM}{}", f.text())).collect();
+    stop_both(&[], findings, anyway)
+}
+
+/// Refuse to write copper or holes of a board with what its import could not hold (`not_held`), unless
+/// it is wanted `anyway`. One from an import too old to know has none, and is only warned of.
+pub(super) fn stop_copper(not_held: &[String], anyway: bool) -> Result<()> {
+    stop_both(not_held, &[], anyway)
+}
+
+/// [`stop_copper`] and [`stop`] in one refusal. Each error is a line that starts with [`PROBLEM`],
+/// which the app's list of them is read from.
+pub(super) fn stop_both(not_held: &[String], findings: &[Finding], anyway: bool) -> Result<()> {
+    let bill = findings.iter().filter(|f| f.is_error()).map(Finding::text);
+    let errors: Vec<String> = not_held.iter().cloned().chain(bill).map(|e| format!("{PROBLEM}{e}")).collect();
     if anyway || errors.is_empty() {
         return Ok(());
     }
-    Err(Error::Refused(format!("nothing was written, because it would build the wrong board:\n{}\nOr give `export_anyway: true` to write it as it is", errors.join("\n"))))
+    let instead = if not_held.is_empty() { "" } else { "Make the files with copper or holes in Altium or KiCad, from the original project. " };
+    Err(Error::Refused(format!("nothing was written, because it would build the wrong board:\n{}\n{instead}Or give `export_anyway: true` to write it as it is", errors.join("\n"))))
 }
 
 fn library_findings(s: &Session, project: &Project, board: Option<&Board>, rows: &Rows) -> Vec<Finding> {

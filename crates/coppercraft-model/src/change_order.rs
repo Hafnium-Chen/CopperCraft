@@ -3,7 +3,7 @@
 //! `{"order":{...}}` line for each, oldest first. An order is never taken out: one that was undone
 //! stays and says so.
 
-use crate::file::{Doc, Error, parse_doc, write_atomic};
+use crate::file::{Doc, Error, parse_doc};
 use crate::{Id, Shared};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -156,10 +156,6 @@ pub(crate) fn to_save(project: &Path, orders: &[ChangeOrder], keep: bool) -> Res
     }
     all.extend(orders.iter().map(|o| (o.id, o.clone())));
     text(&all.into_values().collect::<Vec<_>>()).map(Some)
-}
-
-pub(crate) fn write(project: &Path, text: &str) -> Result<(), Error> {
-    write_atomic(&path_of(project), text.as_bytes())
 }
 
 #[cfg(test)]

@@ -54,7 +54,7 @@ fn classic_has_the_colour_every_layer_always_had() {
     let p = palette();
     let grey = Color32::from_gray;
     assert_eq!((p.workspace(), p.grid(), p.board(), p.edge(), p.hole(), p.metal()), (grey(0x1C), [grey(0x26), grey(0x32)], grey(0), grey(0x5A), grey(0x40), grey(0xC0)));
-    assert_eq!((p.selected(), p.unrouted(), p.rule_mark(), p.rule_ground()), (rgb(0x00B4FF), rgb(0xE8E8B0), rgb(0x30FF70), None));
+    assert_eq!((p.selected(), p.unrouted(), p.rule_mark()), (rgb(0x00B4FF), rgb(0xE8E8B0), rgb(0x30FF70)));
     assert_eq!((p.open_mark(), p.thermal_mark(), p.mark_ground()), (Color32::from_rgb(255, 199, 115), Color32::from_rgb(138, 216, 254), Color32::from_rgb(22, 27, 34)));
     assert_eq!((p.dim_ground(false), p.dim_ground(true), p.pour(true), p.words_on(Color32::WHITE)), (grey(0x48), grey(0), None, grey(0xF0)));
 }

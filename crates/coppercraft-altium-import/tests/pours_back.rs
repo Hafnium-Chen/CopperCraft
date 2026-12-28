@@ -68,6 +68,31 @@ fn edited(name: &str, edit: impl Fn(&mut Vec<Point>)) -> (Vec<Point>, Vec<Outlin
 }
 
 /// How far a point of `a` is from the outline `b`, at most, in nm.
+/// A pour of no net that keeps its copper here keeps it in Altium, and when it is read back. A
+/// polygon that Altium drops the dead copper of, or has a smallest island, says so; a design from
+/// before those were read is written back with nothing to say of them.
+#[test]
+fn the_islands_of_a_polygon_are_read_and_written() {
+    let (mut p, src) = board("islands");
+    let read = |p: &mut Project| { let q = pour(p); (q.remove_islands, q.settings.remove_dead, q.settings.min_island) };
+    assert_eq!(read(&mut p), (false, false, None), "drawn here, with its copper kept");
+
+    let mut d = PcbDoc::read(&src).unwrap();
+    for (k, v) in [("REMOVEDEAD", "TRUE"), ("REMOVEISLANDSBYAREA", "TRUE"), ("AREATHRESHOLD", "250000000000.000000")] {
+        d.polygons_mut()[0].set(k, v);
+    }
+    d.to_compound().write(&src).unwrap();
+    let mut p = import(&src).unwrap().project;
+    assert_eq!(read(&mut p), (true, true, Some(1_612_900_000_000)));
+    let (_, now) = render(&p, &src).unwrap();
+    let mut old = p.clone();
+    old.boards[0].imported = coppercraft_altium_import::ISLANDS_REV - 1;
+    pour(&mut old).settings = PourSettings { min_width: pour(&mut p).settings.min_width, ..Default::default() };
+    let (_, then) = render(&old, &src).unwrap();
+    assert_eq!(then.warnings, now.warnings);
+    assert!(!now.warnings.iter().any(|w| w.contains("GND")), "{:?}", now.warnings);
+}
+
 fn off(a: &[Point], b: &[Point]) -> f64 {
     let to = |p: Point, a: Point, b: Point| {
         let (d, q) = (b - a, p - a);
@@ -210,7 +235,7 @@ fn a_new_file_names_the_pours_whose_own_settings_it_leaves_out() {
     let base = coppercraft_pour::Settings::default();
     // What changes nothing is not said.
     assert_eq!(said(own, &gap), None);
-    assert_eq!(said(PourSettings { clearance: Some(MM * 3 / 10), min_width: Some(base.min_width), edge_clearance: Some(base.edge_clearance), pads: Some(base.pads.to_model()), vias: Some(PourConnect::Direct) }, &gap), None);
+    assert_eq!(said(PourSettings { clearance: Some(MM * 3 / 10), min_width: Some(base.min_width), edge_clearance: Some(base.edge_clearance), pads: Some(base.pads.to_model()), vias: Some(PourConnect::Direct), ..own }, &gap), None);
     assert_eq!(said(PourSettings { clearance: Some(MM / 5), ..own }, &gap), None, "a smaller one than the rule's does nothing");
     assert_eq!(said(PourSettings { pads: Some(PourConnect::Direct), ..own }, &direct), None);
     // What does is named, with its value.

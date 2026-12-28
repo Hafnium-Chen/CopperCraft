@@ -16,7 +16,7 @@ pub(super) static CLASSIC: Palette = Palette {
     pour: None,
     selected: 0x00B4FF,
     unrouted: 0xE8E8B0,
-    marks: MarkColors { rule: 0x30FF70, thermal: 0x8AD8FE, open: 0xFFC773, ground: 0x161B22, backed: false },
+    marks: MarkColors { rule: 0x30FF70, thermal: 0x8AD8FE, open: 0xFFC773, ground: 0x161B22 },
     layers: LayerColors {
         outer: [0xFF0000, 0x0000FF],
         mid: &[0xBC8E00, 0x70DBFA, 0x00CC66, 0x9966FF, 0x00FFFF, 0x800080, 0xFF00FF, 0x808000],
@@ -45,7 +45,7 @@ pub(super) static COPPER_TEAL: Palette = Palette {
     pour: Some([0.42, 0.08]),
     selected: 0x25DDFD,
     unrouted: 0xFEE73F,
-    marks: MarkColors { rule: 0xFF388E, thermal: 0xFF388E, open: 0xFF388E, ground: 0x14171C, backed: true },
+    marks: MarkColors { rule: 0xFF388E, thermal: 0xFF388E, open: 0xFF388E, ground: 0x14171C },
     layers: LayerColors {
         outer: [0xEE9020, 0x419C9D],
         mid: &[0xC0EAA3, 0x9C83FA, 0x668000, 0xE00000, 0x0073BF, 0xFFA6ED, 0x9E7267, 0xFFB8A6],
@@ -74,7 +74,7 @@ pub(super) static MINT_PLUM: Palette = Palette {
     pour: Some([0.42, 0.08]),
     selected: 0xFFFFFF,
     unrouted: 0xF7EB30,
-    marks: MarkColors { rule: 0xEA596E, thermal: 0xEA596E, open: 0xEA596E, ground: 0x19151D, backed: true },
+    marks: MarkColors { rule: 0xEA596E, thermal: 0xEA596E, open: 0xEA596E, ground: 0x19151D },
     layers: LayerColors {
         outer: [0x75E8A6, 0xB1659E],
         mid: &[0xD7A22F, 0x668EF3, 0x008000, 0x008080, 0x806E53, 0xFF6600, 0x26D4FF, 0xFFB8A6],
@@ -103,7 +103,7 @@ pub(super) static DAYLIGHT: Palette = Palette {
     pour: Some([0.42, 0.08]),
     selected: 0x4B25CA,
     unrouted: 0x090607,
-    marks: MarkColors { rule: 0x5C0001, thermal: 0x5C0001, open: 0x5C0001, ground: 0xD5D9DD, backed: true },
+    marks: MarkColors { rule: 0x5C0001, thermal: 0x5C0001, open: 0x5C0001, ground: 0xD5D9DD },
     layers: LayerColors {
         outer: [0x804002, 0x105E72],
         mid: &[0x838100, 0x9963D5, 0x004C1F, 0xAD7171, 0x8C155D, 0x008C70, 0x4C4732, 0xAD721A],

@@ -119,8 +119,8 @@ fn listen(ctx: &egui::Context) -> Result<(u16, String, Receiver<ControlRequest>)
 /// Returns whether there was one.
 fn guard_unsaved(s: &Session, id: &str, params: &mut Value) -> Result<bool, Error> {
     // project.recover with `discard` only throws away an autosave.
-    let swaps = s.command(id).is_some_and(|c| c.effect() == coppercraft_engine::Effect::Replaces) && !(id == "project.recover" && params["discard"] == true);
-    if !swaps && id != "vcs.discard" {
+    let loses = s.command(id).is_some_and(|c| c.drops_unsaved()) && !(id == "project.recover" && params["discard"] == true);
+    if !loses {
         return Ok(false);
     }
     let discard = params.as_object_mut().and_then(|p| p.remove("discard_unsaved")).is_some_and(|v| v == true);
@@ -221,6 +221,7 @@ impl Shell {
                     r
                 });
                 self.refresh_project_references(previous_generation, previous_replacement);
+                self.libraries_changed(id);
                 if let (Some(seen), Ok(v)) = (check, &r) {
                     self.keep_check(board, seen, v);
                 }
@@ -230,6 +231,9 @@ impl Shell {
                     Err(e) => self.messages.push(format!("Agent: {id}: {e}")),
                 }
                 self.rebuild_docs();
+                if let Ok(v) = &r {
+                    self.show_recovered(v);
+                }
                 r.map_err(|e| e.to_string())
             }
             "command.script" => {
@@ -244,9 +248,13 @@ impl Shell {
                 autosave_again(&self.session, had);
                 // A failing script can still have replaced the project in an earlier step.
                 self.refresh_project_references(previous_generation, previous_replacement);
+                for step in p["steps"].as_array().into_iter().flatten() {
+                    self.libraries_changed(step["command"].as_str().unwrap_or(""));
+                }
                 self.rebuild_docs();
                 match r {
                     Ok(out) => {
+                        out.iter().for_each(|v| self.show_recovered(v));
                         self.messages.push(format!("Agent: ran {} steps", out.len()));
                         Ok(coppercraft_engine::script_reply(&p["steps"], &out))
                     }
@@ -340,6 +348,7 @@ mod tests {
             ("project.new", json!({"name": "Other"})),
             ("project.open", json!({"path": dir.join("Work.ccprj")})),
             ("project.import_altium", json!({"path": dir.join("Board.PrjPcb")})),
+            ("project.import_kicad", json!({"path": dir.join("Board.kicad_pro")})),
             ("project.recover", json!({})),
             ("vcs.open", json!({"rev": "HEAD"})),
             ("vcs.discard", json!({})),

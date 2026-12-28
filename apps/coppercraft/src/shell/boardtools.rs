@@ -3,9 +3,12 @@
 //! Every change is an engine command.
 
 use super::Shell;
+use super::prop_rows as rows;
+use super::tool_rows;
 use super::tools::{Click, Tool, len, xy};
 use crate::view::{self, on_board};
 use coppercraft_engine::Sel;
+use coppercraft_keymap::Context;
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::pcb;
 use egui::{Align2, Color32, FontId, Shape, Stroke};
@@ -205,70 +208,79 @@ impl Shell {
 
     /// Properties for a board tool. False when the tool is not one of these.
     pub(super) fn board_tool_props(&mut self, ui: &mut egui::Ui) -> bool {
-        let nets: Vec<String> = self.board_index().and_then(|b| self.session.project.boards.get(b)).map(|b| b.nets.iter().map(|n| n.name.clone()).collect()).unwrap_or_default();
-        let layer = self.layers[self.active_layer].name;
-        let (title, hint) = match &self.tool {
-            Tool::Shape { rect: true, .. } => ("Board Shape", "Click two opposite corners, or drag from one to the other"),
-            Tool::Shape { .. } => ("Board Shape", "Click each corner; click the first again, or right click, to close"),
-            Tool::Pour { .. } => ("Polygon Pour", "Click each corner; click the first again, press Enter or right click to pour"),
-            Tool::Arrange { .. } => ("Arrange Within Rectangle", "Select the parts first, then click two opposite corners of the area"),
-            Tool::Text => ("String", "Click to place; Space rotates"),
-            Tool::Hole => ("Hole", "Click to place a non-plated hole"),
-            _ => return false,
-        };
-        ui.strong(title);
-        ui.weak(hint);
-        // A pour goes on the active layer, or the top layer when that is not copper (board_finish).
-        let coppers: Vec<(usize, &'static str)> = self.layers.iter().enumerate().filter(|(_, l)| matches!(l.id, pcb::Layer::Copper(_))).map(|(i, l)| (i, l.name)).collect();
-        let mut active = self.active_layer;
-        let opts = &mut self.opts;
-        egui::Grid::new("board_tool_props").num_columns(2).show(ui, |ui| {
-            match &self.tool {
-                Tool::Shape { .. } => {
-                    ui.label("Corner Radius");
-                    ui.text_edit_singleline(&mut opts.corner_radius);
-                }
-                Tool::Pour { .. } => {
-                    ui.label("Net");
-                    if let Some(n) = super::net_pick::combo(ui, "pour_net", opts.pour_net.as_deref(), &nets, Some("No Net")) {
-                        opts.pour_net = n;
-                    }
-                    ui.end_row();
-                    ui.label("Layer");
-                    let shown = coppers.iter().find(|c| c.0 == active).or(coppers.first()).map_or(layer, |c| c.1);
-                    egui::ComboBox::from_id_salt("pour_layer").selected_text(shown).show_ui(ui, |ui| {
-                        for &(i, name) in &coppers {
-                            ui.selectable_value(&mut active, i, name);
+        if matches!(self.tool, Tool::Shape { .. }) {
+            let (title, hint) = if matches!(self.tool, Tool::Shape { rect: true, .. }) {
+                ("Board Shape", "Click two opposite corners, or drag from one to the other")
+            } else {
+                ("Board Shape", "Click each corner; click the first again, or right click, to close")
+            };
+            let mm = self.units_mm;
+            let mut radius = self.opts.corner_radius.clone();
+            tool_rows::panel(ui, title, hint, |ui| {
+                rows::section(ui, |ui| {
+                    tool_rows::length(ui, "Radius", "Corner radius of the board outline", &mut radius, "", mm);
+                });
+            });
+            self.opts.corner_radius = radius;
+            return true;
+        }
+        if matches!(self.tool, Tool::Pour { .. }) {
+            let nets: Vec<String> = self.board_index().and_then(|b| self.session.project.boards.get(b)).map(|b| b.nets.iter().map(|n| n.name.clone()).collect()).unwrap_or_default();
+            let mut net = self.opts.pour_net.clone();
+            tool_rows::panel(ui, "Polygon Pour", "Click each corner; click the first again or right click to pour", |ui| {
+                rows::section(ui, |ui| {
+                    super::areas::net_row(ui, "pour_net", "The net it is on", "No Net", &mut net, &nets);
+                    // A pour goes on a copper layer, or the top layer when the active layer is not copper (board_finish).
+                    self.tool_layer(ui, "The copper layer the pour goes on", |l| matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_)));
+                });
+                self.pour_props(ui);
+            });
+            self.opts.pour_net = net;
+            return true;
+        }
+        if matches!(self.tool, Tool::Arrange { .. }) {
+            tool_rows::panel(ui, "Arrange Within Rectangle", "Select the parts first, then click two opposite corners of the area", |_| {});
+            return true;
+        }
+        if matches!(self.tool, Tool::Text) {
+            let mm = self.units_mm;
+            let mut text = self.opts.text.clone();
+            let mut height = self.opts.text_height.clone();
+            let mut rotation = self.opts.text_rotation;
+            let turn = match self.keys.shortcut("edit.rotate", Context::Pcb) {
+                Some(key) => format!("Turn the text ({key})"),
+                None => "Turn the text".into(),
+            };
+            tool_rows::panel(ui, "String", "Click to place the string", |ui| {
+                rows::section(ui, |ui| {
+                    tool_rows::text(ui, "Text", "The text to place", &mut text, "", false);
+                    self.tool_layer(ui, "The layer the text goes on", |_| true);
+                    tool_rows::length(ui, "Height", "Height of the characters", &mut height, "", mm);
+                    rows::row(ui, "Rotation", &turn, |ui| {
+                        let choices = [(0.0, "0", "Upright"), (90.0, "90", "A quarter turn"), (180.0, "180", "A half turn"), (270.0, "270", "Three quarters of a turn")];
+                        if let Some(a) = rows::segmented(ui, ui.available_width(), rotation, &choices) {
+                            rotation = a;
                         }
                     });
-                }
-                Tool::Text => {
-                    ui.label("Layer");
-                    ui.label(format!("{layer} (the active layer)"));
-                    ui.end_row();
-                    ui.label("Text");
-                    ui.text_edit_singleline(&mut opts.text);
-                    ui.end_row();
-                    ui.label("Height");
-                    ui.text_edit_singleline(&mut opts.text_height);
-                    ui.end_row();
-                    ui.label("Rotation");
-                    ui.label(format!("{:.0}", opts.text_rotation));
-                }
-                Tool::Hole => {
-                    ui.label("Diameter");
-                    ui.text_edit_singleline(&mut opts.hole);
-                }
-                _ => {}
-            }
-            ui.end_row();
-        });
-        self.active_layer = active;
-        if matches!(self.tool, Tool::Pour { .. }) {
-            self.pour_props(ui);
+                });
+            });
+            self.opts.text = text;
+            self.opts.text_height = height;
+            self.opts.text_rotation = rotation;
+            return true;
         }
-        ui.add_space(8.0);
-        true
+        if matches!(self.tool, Tool::Hole) {
+            let mm = self.units_mm;
+            let mut hole = self.opts.hole.clone();
+            tool_rows::panel(ui, "Hole", "Click to place a non-plated hole", |ui| {
+                rows::section(ui, |ui| {
+                    tool_rows::length(ui, "Diameter", "Diameter of the hole through the board", &mut hole, "", mm);
+                });
+            });
+            self.opts.hole = hole;
+            return true;
+        }
+        false
     }
 
     /// Keys that act on what is being placed, dragged or routed, before their usual meaning.
@@ -299,11 +311,11 @@ impl Shell {
                 }
             }
             ("edit.cycle_corner_mode", Tool::Route { .. }) => {
-                self.opts.corner = (self.opts.corner + 1) % CORNERS.len() as u8;
-                self.messages.push(format!("Corner mode: {}", self.route_posture()));
-                self.live_restyle();
+                let next = (self.opts.corner + 1) % CORNERS.len() as u8;
+                self.set_route_corner(next);
             }
             ("pcb.route.cycle_conflict_mode", _) if board.is_some() => self.cycle_route_mode(),
+            ("pcb.route.replace_old", _) if board.is_some() => self.toggle_replace_old_routes(),
             ("pcb.route.choose_width", _) if board.is_some() => self.size_pick_open(false),
             ("pcb.route.choose_via_size", _) if board.is_some() => self.size_pick_open(true),
             ("place.backspace", Tool::Route { points, .. }) if !points.is_empty() => self.live_back(),

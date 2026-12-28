@@ -37,7 +37,8 @@ impl Shell {
         docs.extend(self.st_docs());
         docs.extend(self.bom_docs());
         docs.extend(crate::shell::gerber_doc::docs());
-        docs.extend(crate::shell::outjob_doc::docs(crate::shell::outjob_doc::project_dir(self.session.path.as_deref()).as_deref()));
+        let dir = crate::shell::outjob_doc::project_dir(self.session.path.as_deref());
+        docs.extend(self.oj.docs(dir.as_deref()));
         // Keep a backing document when there are no actual tabs.
         if docs.is_empty() {
             docs.extend(all.into_iter().take(1).map(|d| (d.0, d.1, d.2)));
@@ -76,6 +77,11 @@ impl Shell {
     /// its first board. The Projects tree opens the others.
     pub(in crate::shell) fn pn_show_first(&mut self) {
         self.pn_opened();
+        self.pn_open_first();
+    }
+
+    /// Show the project's first schematic, or its first board.
+    pub(in crate::shell) fn pn_open_first(&mut self) {
         let kind = if self.session.project.sheets.is_empty() { DocKind::Pcb } else { DocKind::Schematic };
         self.pn_open_doc(kind, 0);
     }

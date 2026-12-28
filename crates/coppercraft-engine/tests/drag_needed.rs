@@ -36,10 +36,19 @@ fn hub() -> Session {
     session(HUB.get_or_init(|| built("usb-hub", include_str!("../../../examples/usb-hub/design.json"))))
 }
 
+const FOUR: &str = include_str!("../../../examples/usb-4layer/design.json");
+
 /// The 4-layer USB board, built once.
 fn four() -> Session {
-    static FOUR: OnceLock<Project> = OnceLock::new();
-    session(FOUR.get_or_init(|| built("usb-4layer", include_str!("../../../examples/usb-4layer/design.json"))))
+    static BUILT: OnceLock<Project> = OnceLock::new();
+    session(BUILT.get_or_init(|| built("usb-4layer", FOUR)))
+}
+
+/// The same board, its bumps with square corners.
+fn four_square() -> Session {
+    let script = FOUR.replace(r#"{"pair": "USB_D", "#, r#"{"corners": "square", "pair": "USB_D", "#);
+    static BUILT: OnceLock<Project> = OnceLock::new();
+    session(BUILT.get_or_init(|| built("usb-4layer", &script)))
 }
 
 /// What the board looks like while `id` is dragged by `d`, as the app asks for it.
@@ -84,8 +93,19 @@ fn clash(p: &(Option<u32>, Kind), q: &(Option<u32>, Kind)) -> bool {
 /// dragged and all else that moved. A line (tracks joined end to end) moves as one, and with a via.
 fn needless(s: &mut Session, id: Id, d: Point) -> Result<(usize, Vec<Id>), String> {
     let pushed = copper(&dragged(s, id, d, "shove")?);
-    let before = copper(&dragged(s, id, d, "ignore")?);
     let start = copper(&s.project.boards[0]);
+    let mut before = copper(&dragged(s, id, d, "ignore")?);
+    // Pushing, a pair with bumps stops at what cannot move and with pushing off it does not: look at
+    // what was there with the pair in the same place.
+    if let (Some(from), Some(now), Some(on)) = (start.get(&id), pushed.get(&id), before.get(&id))
+        && now != on
+        && !group(&mut session(&s.project), &[id.0], (d.x, d.y), "shove")?["note"].is_null()
+    {
+        let ((_, a, b, _), (_, p, ..)) = (line(&from.1), line(&now.1));
+        let n = pt(a.y - b.y, b.x - a.x);
+        let t = (p - a).dot(n) as f64 / (n.dot(n) as f64).max(1.0);
+        before = copper(&dragged(s, id, pt((n.x as f64 * t).round() as Coord, (n.y as f64 * t).round() as Coord), "ignore")?);
+    }
     let moved: Vec<Id> = before.iter().filter(|(i, k)| pushed.get(i) != Some(k)).map(|(i, _)| *i).collect();
     let new: Vec<_> = pushed.iter().filter(|(i, k)| start.get(i) != Some(k)).map(|(_, k)| k).collect();
     let mut ok: HashSet<Id> = moved.iter().copied().filter(|i| new.iter().any(|n| clash(&before[i], n))).collect();
@@ -196,11 +216,24 @@ fn faults(s: &Session) -> HashSet<(Id, Id)> {
     found.filter_map(|v| if let [ItemRef::Item(p), ItemRef::Item(q)] = v.items[..] { Some((p, q)) } else { None }).filter(|(p, q)| free.contains_key(p) && free.contains_key(q)).collect()
 }
 
+/// The id of the track that starts at `a` and ends at `b`.
+fn track(s: &Session, a: Point, b: Point) -> u64 {
+    s.project.boards[0].items.iter().find(|i| matches!(i.kind, Kind::Track { a: p, b: q, .. } if (p, q) == (a, b))).unwrap().id.0
+}
+
+/// Two boards, each with two tracks of two nets and a drag that puts one on what stretches with the other.
+fn two_nets() -> [(Session, [u64; 2], (i64, i64)); 2] {
+    let (h, f) = (hub(), four_square());
+    let on_hub = [track(&h, pt(10_175_000, 47_250_000), pt(11_500_000, 48_575_000)), track(&h, pt(7_755_000, 46_716_402), pt(12_615_000, 46_716_402))];
+    let on_four = [track(&f, pt(20_000_000, 11_825_000), pt(18_247_178, 11_825_000)), track(&f, pt(18_385_206, 12_959_532), pt(18_607_795, 12_736_944))];
+    [(h, on_hub, (350_000, 450_000)), (f, on_four, (-3_000_000, 1_100_000))]
+}
+
 /// Two tracks of two nets dragged so that one lands on what stretches with the other: what
 /// stretched goes round. With pushing off they still short.
 #[test]
 fn tracks_dragged_onto_each_other_stay_apart() {
-    for (mut s, ids, d) in [(hub(), [767, 569], (350_000, 450_000)), (four(), [88, 69], (-3_000_000, 1_100_000))] {
+    for (mut s, ids, d) in two_nets() {
         assert!(faults(&s).is_empty());
         let start = s.project.clone();
         group(&mut s, &ids, d, "shove").unwrap();
@@ -241,7 +274,7 @@ fn a_group_drag_with_no_way_round_is_refused() {
 /// they move together as they are, and out of it.
 #[test]
 fn a_group_drag_with_room_goes_and_one_out_of_a_short_too() {
-    for (mut s, ids, d) in [(hub(), [767, 569], (350_000, 450_000)), (four(), [88, 69], (-3_000_000, 1_100_000))] {
+    for (mut s, ids, d) in two_nets() {
         let start = s.project.clone();
         group(&mut s, &ids, (d.0 / 20, d.1 / 20), "shove").unwrap();
         assert!(faults(&s).is_empty());

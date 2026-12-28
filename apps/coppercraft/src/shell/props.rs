@@ -13,7 +13,7 @@ use super::panels::{cell_lines, eye, len_number, trust_badge, with_unit};
 use super::panel_parts::{Col, Table};
 use super::panel_rows::ROW;
 use super::prop_rows::{self as rows, Shown};
-use super::{Shell, font_pick, net_pick, panel_fields, soon};
+use super::{Shell, font_pick, net_pick, panel_fields, soon, tool_rows};
 use coppercraft_model::geom::Coord;
 use coppercraft_model::pcb::TextFont;
 use egui::{Color32, Id, Ui};
@@ -49,6 +49,8 @@ pub enum Ed {
     /// The part's "Verified" parameter.
     Trust,
     Info,
+    /// A color as #RRGGBB beside a swatch of its default `Color32`.
+    Color(Color32),
 }
 
 /// Which of [`Lists`].
@@ -157,6 +159,14 @@ pub fn field_row(ui: &mut Ui, id: &str, f: &Field, tip: &str) -> Option<Value> {
         Ed::Check => rows::toggle(ui, label, tip, (f.now != MIXED).then_some(f.now == "true")).map(|on| json!(on)),
         Ed::Pick(choices) => rows::row(ui, label, tip, |ui| pick(ui, choices, &f.now)),
         Ed::Seg(choices) => rows::row(ui, label, tip, |ui| rows::segmented(ui, ui.available_width(), f.now.as_str(), choices)).and_then(|v| serde_json::from_str(v).ok()),
+        Ed::Color(default) => rows::row(ui, label, tip, |ui| {
+            let (value, hint) = match f.now.as_str() {
+                MIXED => ("", "Mixed"),
+                now => (now, "Default"),
+            };
+            tool_rows::color_swatch(ui, value, default);
+            rows::field(ui, format!("{id}.{}", f.prop), ui.available_width(), Shown { value, hint, unit }).map(|t| json!(t))
+        }),
         ed => rows::row(ui, label, tip, typed).map(|t| json!(if ed == Ed::Len { with_unit(&t, false) } else { t })),
     }
 }
@@ -220,7 +230,7 @@ fn short(label: &str) -> &str {
         "Override Text" => "Override",
         "Column Spacing" => "Column gap",
         "Row Spacing" => "Row gap",
-        "Border Colour" => "Border",
+        "Border Color" => "Border",
         "Hole Size" => "Hole",
         "Stroke Width" => "Stroke",
         "Harness Type" => "Harness",
@@ -300,7 +310,7 @@ impl Look<'_> {
         let mut set = |ed, value: Value| out.push(Set { prop: f.prop.clone(), ed, value });
         let boxed = |ui: &mut Ui, less: f32, now: &str, unit| text(ui, &format!("{}.{}", self.id, f.prop), ui.available_width() - less, now, unit);
         match f.ed {
-            Ed::Check | Ed::Pick(_) | Ed::Seg(_) => {
+            Ed::Check | Ed::Pick(_) | Ed::Seg(_) | Ed::Color(_) => {
                 if let Some(v) = field_row(ui, self.id, &Field { label: label.into(), ..f.clone() }, tip) {
                     set(f.ed, v);
                 }
@@ -312,11 +322,11 @@ impl Look<'_> {
                     _ => (f.now.as_str(), ""),
                 };
                 if let Some(v) = rows::row(ui, label, tip, |ui| boxed(ui, 0.0, now, unit)) {
-                    set(f.ed, json!(v));
+                    set(f.ed, if f.prop == "mask_expansion" && v.trim().is_empty() { Value::Null } else { json!(v) });
                 }
             }
             Ed::Lines => {
-                let v = rows::row(ui, label, tip, |ui| cell_lines(ui, cells, format!("{}:{}", self.id, f.prop), &f.now, ui.available_width() - 10.0));
+                let v = rows::row(ui, label, tip, |ui| cell_lines(ui, cells, format!("{}:{}", self.id, f.prop), &f.now));
                 if let Some(v) = v.filter(|v| v != MIXED) {
                     set(f.ed, json!(v));
                 }
@@ -408,6 +418,8 @@ fn hint(prop: &str) -> &'static str {
         "violation" => "What this marker keeps out of the electrical check",
         "locked" => "Clicks and drags leave it alone",
         "plated" => "Copper goes through the hole",
+        "mask" => "Where solder mask leaves a via or pad bare",
+        "mask_expansion" => "How far the solder mask opening reaches past the pad; negative shrinks it, empty follows the board rules",
         _ => "",
     }
 }
@@ -415,7 +427,7 @@ fn hint(prop: &str) -> &'static str {
 /// A fold that remembers whether it is open under `key`, with a link at its right while it is open.
 /// True when the link was clicked.
 pub fn fold(ui: &mut Ui, (key, title): (&str, &str), summary: (&str, Color32), open: bool, link: Option<&str>, add: impl FnOnce(&mut Ui)) -> bool {
-    let id = Id::unique(("prop-fold", key));
+    let id = rows::window_id(ui, Id::unique(("prop-fold", key)));
     let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(open);
     let r = rows::fold_in(ui, title, if open && link.is_some() { ("", summary.1) } else { summary }, open);
     let linked = open && link.is_some_and(|text| rows::fold_link(ui, &r, text));
@@ -465,6 +477,9 @@ pub fn table(ui: &mut Ui, id: &str, heads: [&str; 2], rows: &[[String; 2]]) {
 impl Shell {
     /// Properties while the Select tool is in hand and something is selected. False when nothing is.
     pub(super) fn selection_props(&mut self, ui: &mut Ui) -> bool {
+        if !self.doc_open() {
+            return false;
+        }
         rows::body(ui, |ui| self.sheet_entry_props(ui) || self.pn_part_text_props(ui) || self.view_props(ui))
     }
 }

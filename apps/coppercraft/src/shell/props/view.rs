@@ -92,6 +92,8 @@ pub struct View {
     pub note: Option<(&'static str, String)>,
     /// A few words below everything.
     pub foot: String,
+    /// The help behind the closed Editing corners fold.
+    pub corner_help: String,
     pub extra: Extra,
     pub(super) soon: Option<&'static str>,
     /// The pour can never fill.
@@ -188,6 +190,12 @@ impl Shell {
     fn draw_view(&mut self, ui: &mut Ui, v: &mut View) -> Vec<(Option<usize>, Set)> {
         let count: usize = v.groups.iter().map(|g| g.items.len()).sum();
         self.view_header(ui, v, count);
+        if let [Group { run: Run::Pours(_), .. }] = &v.groups[..] {
+            self.pour_actions(ui);
+        }
+        if count == 1 && matches!(v.extra, Extra::Part { .. } | Extra::Placed { .. }) {
+            self.show_other_button(ui);
+        }
         if let Some(w) = &v.blocked {
             self.blocked_band(ui, w);
         } else if let [Group { run: Run::Pours(board), items, .. }] = &v.groups[..]
@@ -224,6 +232,11 @@ impl Shell {
             }
             if let Some(kind) = v.soon {
                 coming_soon(ui, kind);
+            }
+            if !v.corner_help.is_empty() {
+                fold(ui, ("corners", "Editing corners"), ("", dim()), false, None, |ui| {
+                    v.corner_help.lines().for_each(|l| rows::note(ui, l));
+                });
             }
         }
         out
@@ -264,6 +277,23 @@ impl Shell {
         ui.add_space(14.0);
     }
 
+    /// Actions for one or several selected polygon pours, under their heading.
+    fn pour_actions(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for (label, tip, command) in [
+                ("Repour", "Fill the selected pours again", "pcb.tools.polygon_pours.repour_selected"),
+                ("Shelve", "Put the selected pours on the shelf until you unshelve them", "pcb.tools.polygon_pours.shelve_selected"),
+                ("Polygon Manager...", "Tools > Polygon Pours > Polygon Manager: every pour in its order", "pcb.tools.polygon_pours.polygon_manager"),
+            ] {
+                if rows::button(ui, label, 14.0).on_hover_text(tip).clicked() {
+                    self.dispatch(command);
+                }
+            }
+        });
+        ui.add_space(14.0);
+    }
+
     fn view_extra(&mut self, ui: &mut Ui, v: &View) {
         match &v.extra {
             Extra::Net { board, name, about } => rows::section(ui, |ui| {
@@ -285,7 +315,7 @@ impl Shell {
             }),
             Extra::Placed { pads, params } => {
                 // The first few, as a part can have hundreds.
-                let all = egui::Id::unique("prop-pads-all");
+                let all = rows::window_id(ui, egui::Id::unique("prop-pads-all"));
                 let every = ui.data(|d| d.get_temp::<bool>(all)).unwrap_or(false);
                 let more = format!("Show all {}", pads.len());
                 if !pads.is_empty() {
@@ -367,6 +397,17 @@ impl Shell {
         // Text of the sheet's own, such as "100mil", is read by its command.
         let value = if matches!(g.run, Run::Sheet) && set.ed == Ed::Len { set.value.as_str().map(|t| json!(super::with_unit(t, self.units_mm))) } else { self.typed(set) };
         let Some(value) = value else { return };
+        if matches!(g.run, Run::Sheet)
+            && matches!(set.prop.as_str(), "width" | "height")
+            && let [Sel::Sheet { sheet, id }] = &g.items[..]
+            && let Some(item) = self.session.project.sheets.get(*sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == *id))
+            && let sch::Kind::CompileMask { a, b } = &item.kind
+        {
+            let (w, h) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+            let size = if set.prop == "width" { json!([&value, h]) } else { json!([w, &value]) };
+            self.engine("sch.resize", json!({"sheet": *sheet, "id": *id, "size": size}));
+            return;
+        }
         let items = v.items(group);
         let prop = set.prop.as_str();
         let mut p = match (set.ed, value) {

@@ -65,7 +65,15 @@ pub struct Dev {
     shooting: bool,
     /// A step the run could not read, and what to write instead; a shot run exits on it.
     pub refused: Option<String>,
+    /// Since when a timing run has waited for background work without a break.
+    waiting: Option<std::time::Instant>,
 }
+
+/// The board that is still opening, as `dev_busy` names it.
+const OPENING: &str = "opening the document";
+
+/// The longest a timing run waits for background work.
+const BUSY_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A shot run shoots by this many seconds after its first frame even if something still holds
 /// it (`COPPERCRAFT_SHOT_DEADLINE` overrides), and the process exits 30 s after that if even the
@@ -198,7 +206,7 @@ impl Dev {
         let keys = std::env::var("COPPERCRAFT_KEYS").map(|k| k.split(',').map(str::to_string).collect()).unwrap_or_default();
         let clicks = std::env::var("COPPERCRAFT_CLICKS").map(|k| k.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
         let fps = std::env::var("COPPERCRAFT_FPS").ok().and_then(|n| n.parse().ok()).map(|n| timing(n, std::env::var("COPPERCRAFT_FPS_MODE").unwrap_or_else(|_| "pan".into())));
-        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, shift: false, ctrl: false, frame: 0, fps, raw: None, quiet: 0, clicked: None, start: None, last_ui: None, held: false, warned: false, shooting: false, refused: None }
+        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, shift: false, ctrl: false, frame: 0, fps, raw: None, quiet: 0, clicked: None, start: None, last_ui: None, held: false, warned: false, shooting: false, refused: None, waiting: None }
     }
 }
 
@@ -264,12 +272,44 @@ impl Shell {
     /// A project or board is being opened in the background, and the run shows it, not the notice
     /// (`COPPERCRAFT_SHOT_OPENING=1` takes the picture of the notice).
     fn dev_opening(&self, ctx: &egui::Context) -> bool {
-        let task = self.job_running() || super::outjob_doc::checking() || self.sheet_marks.busy() || self.blocked.busy() || self.project_options.as_ref().is_some_and(|o| o.busy());
+        let busy = self.dev_busy(ctx);
+        let task = busy.iter().any(|&b| b != OPENING);
         match std::env::var("COPPERCRAFT_SHOT_OPENING").as_deref() {
-            Ok("task") => self.board_open.busy(ctx) || (task && !self.dev.clicks.is_empty()),
+            Ok("task") => busy.contains(&OPENING) || (task && !self.dev.clicks.is_empty()),
             Ok(_) => false,
-            Err(_) => task || self.board_open.busy(ctx),
+            Err(_) => !busy.is_empty(),
         }
+    }
+
+    /// What is still being worked out in the background, by name.
+    fn dev_busy(&self, ctx: &egui::Context) -> Vec<&'static str> {
+        let all = [
+            (self.board_open.busy(ctx), OPENING),
+            (self.job_running(), "a background task"),
+            (self.oj.checking(), "the output job check"),
+            (self.sheet_marks.busy(), "the sheet marks"),
+            (self.blocked.busy(), "the marks of the poured copper"),
+            (self.project_options.as_ref().is_some_and(|o| o.busy()), "Project Options"),
+        ];
+        all.into_iter().filter_map(|(on, name)| on.then_some(name)).collect()
+    }
+
+    /// Whether a timing run waits for background work. After `BUSY_LIMIT` in one go it gives up
+    /// and says what is still busy, so a run always ends.
+    fn fps_waits(&mut self, ctx: &egui::Context) -> bool {
+        if !self.dev_opening(ctx) {
+            self.dev.waiting = None;
+            return false;
+        }
+        if self.dev.waiting.get_or_insert_with(std::time::Instant::now).elapsed() >= BUSY_LIMIT {
+            let busy = self.dev_busy(ctx).join(", ");
+            self.dev_refuse(format!("gave up after {} s: still busy with {busy}", BUSY_LIMIT.as_secs()));
+            if let Some(f) = self.dev.fps.as_mut() {
+                f.left = 0;
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        true
     }
 
     fn dev_refuse(&mut self, why: String) {
@@ -424,8 +464,10 @@ impl Shell {
             f.last = None;
             return;
         }
-        // The steps need the document that is still opening.
-        if self.dev.frame == 4 && self.dev_opening(ctx) {
+        // The steps need the document that is still opening. Asked every frame, so that the limit
+        // also covers the waits between steps.
+        let busy = self.fps_waits(ctx);
+        if busy && (self.dev.frame == 4 || self.dev.refused.is_some()) {
             return;
         }
         self.dev.frame += 1;
@@ -445,7 +487,7 @@ impl Shell {
             return;
         }
         // A 3D timing run counts its frames once the models are in.
-        if self.dev.frame < self.dev.quiet + 5 || super::view3d::loading() || self.dev_opening(ctx) {
+        if self.dev.frame < self.dev.quiet + 5 || super::view3d::loading() || busy {
             return;
         }
         let Some(f) = self.dev.fps.as_mut() else { return };
@@ -732,6 +774,21 @@ mod tests {
             run(&mut s, &format!("ctrl:on;{step}"));
             assert!(!s.dev.ctrl && s.dev.refused.is_some(), "{step}: nothing runs before a bad step");
         }
+    }
+
+    #[test]
+    fn a_timing_run_gives_up_on_work_that_never_ends_and_names_it() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.dev.fps = Some(super::timing(3, "pan".into()));
+        s.job_demo(false);
+        s.fps_frame(&ctx);
+        assert!(s.dev.refused.is_none(), "it waits first");
+        s.dev.waiting = std::time::Instant::now().checked_sub(super::BUSY_LIMIT);
+        s.fps_frame(&ctx);
+        let why = s.dev.refused.clone().unwrap_or_default();
+        assert!(why.contains("still busy with a background task"), "{why}");
+        assert_eq!(s.dev.fps.as_ref().unwrap().left, 0, "the run is over");
     }
 
     #[test]

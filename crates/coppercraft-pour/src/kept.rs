@@ -17,12 +17,13 @@ pub fn kept_off(board: &Board, layer: Layer) -> Vec<Polygon> {
     if keep.is_empty() {
         return out;
     }
-    let mut pours: Vec<(u32, usize)> = board.items.iter().enumerate().filter_map(|(i, it)| if let Kind::Pour(p) = &it.kind { (p.layer == layer).then_some((p.order, i)) } else { None }).collect();
-    pours.sort_unstable();
     // The area of the pours before, which have their own gaps to the keep-outs.
     let mut before: Vec<Contour> = vec![];
-    for (_, idx) in pours {
+    for idx in order::sequence(board) {
         let Kind::Pour(p) = &board.items[idx].kind else { continue };
+        if p.layer != layer {
+            continue;
+        }
         let (gaps, s, net) = (book.gaps(idx, &base), base.with_pour(&p.settings), p.net.or(board.items[idx].net));
         let outline = geo::polygon(std::slice::from_ref(&p.outline));
         let earlier = geo::union(&before);

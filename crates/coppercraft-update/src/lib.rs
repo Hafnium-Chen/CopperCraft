@@ -1,9 +1,8 @@
 //! Which builds an installed copy updates to, and how: through Sparkle in the packaged Mac app, and
-//! with [`fetch`] on Windows. On Linux the system's own updater installs the package, and [`apt`] reads
-//! what it knows.
+//! with [`fetch`] on Windows. On Linux [`apt`] asks the system's package manager,
+//! which also checks the signatures and installs.
 
-/// An address under the one place updates come from. `packaging/downloads` answers there, and
-/// `DOWNLOADS_ADDRESS` in `.ci/workflows/beta.yml` is the same place for the scripts that publish.
+/// An address under the one place updates come from.
 macro_rules! downloads {
     ($path:literal) => {
         concat!("https://downloads.coppercraft.app/", $path)
@@ -42,7 +41,7 @@ impl Channel {
         Self::ALL.into_iter().find(|c| c.id() == id)
     }
 
-    /// The only addresses an update is looked for at. `scripts/ci/beta_release.py` writes them.
+    /// The only addresses an update is looked for at.
     pub const fn feed(self) -> &'static str {
         match self {
             Self::Staging => downloads!("staging.xml"),
@@ -70,6 +69,12 @@ pub enum State {
     Ready(String),
     /// This version is out, but not here yet.
     Offered(String),
+    /// Linux: this version is being installed, after the password.
+    Installing(String),
+    /// Linux: this version is installed, and runs from the next start.
+    Installed(String),
+    /// Linux: this version is out and could not be installed.
+    NotInstalled { version: String, why: String },
     /// Why the last check failed.
     Failed(String),
 }
