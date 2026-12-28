@@ -82,7 +82,7 @@ impl Shell {
         (self.live, self.drag, self.drag_view) = (None, None, None);
         self.tool = tools::Tool::Select;
         planning::forget();
-        jump::forget();
+        self.jumps.forget();
     }
 
     fn reset_project_references(&mut self) {

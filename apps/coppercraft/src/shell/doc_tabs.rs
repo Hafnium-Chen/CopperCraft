@@ -156,7 +156,7 @@ impl Shell {
             return self.oj.oj_path(index).map(DocKey::OutputJob);
         }
         if index >= super::gerber_doc::GERBER_DOC {
-            return super::gerber_doc::gv_path(index).map(DocKey::Gerber);
+            return self.gv.gv_path(index).map(DocKey::Gerber);
         }
         if index >= super::drc_doc::DRC_DOC {
             let report = self.check_reports.get(index - super::drc_doc::DRC_DOC)?;
