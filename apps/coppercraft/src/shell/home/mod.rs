@@ -593,8 +593,8 @@ fn start_button(ui: &mut Ui, s: &Start, main: bool) -> bool {
 fn learn(ui: &mut Ui) -> Option<Act> {
     let t = Tokens::get();
     let mut act = None;
-    let rows: [(&str, &str, &str, fn() -> Act); 2] = [("guide", "Getting Started", "From an empty project to fab files, step by step", || Act::Guide), ("notes", "Release Notes", "Everything that is new, release by release", || Act::Notes)];
-    for (glyph, title, about, what) in rows {
+    let rows = [("guide", "Getting Started", "From an empty project to fab files, step by step"), ("notes", "Release Notes", "Everything that is new, release by release")];
+    for (glyph, title, about) in rows {
         let resp = button_area(ui, vec2(ui.available_width(), 40.0), title);
         let r = resp.rect;
         if resp.hovered() || resp.has_focus() {
@@ -605,7 +605,7 @@ fn learn(ui: &mut Ui) -> Option<Act> {
         line(ui, r.left() + 36.0, r.top() + 29.0, about, FontId::proportional(12.5), t.file_dim, r.width() - 62.0);
         ui.painter().text(pos2(r.right() - 10.0, r.center().y), Align2::CENTER_CENTER, ">", FontId::proportional(14.0), t.file_dim);
         if resp.on_hover_text(about).clicked() {
-            act = Some(what());
+            act = Some(if glyph == "guide" { Act::Guide } else { Act::Notes });
         }
     }
     act
