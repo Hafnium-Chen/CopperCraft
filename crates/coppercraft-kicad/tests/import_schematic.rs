@@ -105,11 +105,11 @@ fn part<'a>(got: &'a Imported, name: &str) -> &'a Component {
 }
 
 /// A placed symbol with its designator and unit for each use of its sheet.
-fn part_units(p: &mut Page, lib: &str, at: (f64, f64), uses: &[(&str, &str, u32)]) -> &mut Page {
+fn part_units(p: &mut Page, lib: &str, at: (f64, f64), uses: &[(&str, &str, u32)]) {
     let (x, y) = ((at.0 * 254.0).round() / 100.0, (at.1 * 254.0).round() / 100.0);
     let paths: String = uses.iter().map(|(path, name, unit)| format!("(path \"{path}\" (reference \"{name}\") (unit {unit}))")).collect();
     let fields: String = [("Reference", uses[0].1), ("Value", lib)].iter().map(|(n, v)| format!("(property \"{n}\" \"{v}\" (at {x} {y} 0) {})", page::FONT)).collect();
-    p.add(&format!("(symbol (lib_id \"T:{lib}\") (at {x} {y} 0) (unit {}) (exclude_from_sim no) (in_bom yes) (on_board yes) (dnp no) (uuid \"{}\") {fields} (instances (project \"p\" {paths})))", uses[0].2, page::uuid()))
+    p.add(&format!("(symbol (lib_id \"T:{lib}\") (at {x} {y} 0) (unit {}) (exclude_from_sim no) (in_bom yes) (on_board yes) (dnp no) (uuid \"{}\") {fields} (instances (project \"p\" {paths})))", uses[0].2, page::uuid()));
 }
 
 #[test]
@@ -327,10 +327,10 @@ fn a_sheet_used_with_other_units_gets_a_sheet_of_its_own() {
     sub.save(&dir.join("sub.kicad_sch"), &lib);
     let got = import_project(&dir.join("p.kicad_sch")).unwrap();
     assert_eq!(got.project.sheets.iter().map(|s| s.file.as_str()).collect::<Vec<_>>(), ["p.kicad_sch", "sub.kicad_sch", "sub (2).kicad_sch"]);
-    let active = |c: &Component| c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part).map(|p| p.number.as_str()).collect::<Vec<_>>();
+    let active = |c: &Component| c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part).map(|p| p.number.to_string()).collect::<Vec<_>>();
     let (u1, u2) = (part(&got, "U1"), part(&got, "U2"));
-    assert_eq!((u1.part, active(u1)), (1, vec!["1"]));
-    assert_eq!((u2.part, active(u2)), (2, vec!["2"]));
+    assert_eq!((u1.part, active(u1)), (1, vec!["1".to_string()]));
+    assert_eq!((u2.part, active(u2)), (2, vec!["2".to_string()]));
     let ours = our_nets(&got.project);
     let net_of = |d: &str, pin: &str| ours.iter().find(|(_, pins)| pins.contains(&(d.into(), pin.into()))).map(|(n, _)| n.as_str()).unwrap_or_else(|| panic!("no {d}.{pin}"));
     assert!(net_of("U1", "1").contains("ONE") && net_of("U2", "2").contains("TWO") && net_of("U1", "1") != net_of("U2", "2"), "{} {}", net_of("U1", "1"), net_of("U2", "2"));
