@@ -1,4 +1,4 @@
-//! Storage Manager: the project's revisions, change orders and releases in one history, and what
+//! History: the project's revisions, change orders and releases in one history, and what
 //! the one picked changed. Everything it does to the repository is a `vcs.*` command.
 
 mod detail;
@@ -92,14 +92,14 @@ impl Shell {
         self.pn.marks.git_changed();
     }
 
-    /// Every change order, for View All ECOs.
+    /// Every change order, for View All Review Changes.
     pub(super) fn store_show_orders(&mut self) {
         (self.store.chip, self.store.picked) = (Kind::Order, None);
         self.store.find.clear();
         self.show_panel("view.panel.storage_manager");
     }
 
-    /// Project > Version Control and Project > Release Project: Storage Manager opens, with the
+    /// Project > Version Control and Project > Release Project: History opens, with the
     /// window that asks for the message, name or address.
     pub(super) fn vc_command(&mut self, command: &str) -> bool {
         let item = if command == "project.release_project" { "release" } else { command.strip_prefix("project.version_control.").unwrap_or("") };

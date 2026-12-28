@@ -1,4 +1,4 @@
-//! What the Output Job editor says: categories, output names and icons, the readiness strip and run results.
+//! What the Export Set editor says: categories, output names and icons, the readiness strip and run results.
 
 use super::*;
 
