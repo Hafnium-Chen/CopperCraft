@@ -214,7 +214,7 @@ impl Shell {
             fit(doc, project, rect, rect, how);
         }
         doc.drawn = Some((rect, docking::uncovered().map_or(rect, |f| f.intersect(rect))));
-        let (xf, kind) = (doc.xf(rect), doc.kind);
+        let (xf, kind, index) = (doc.xf(rect), doc.kind, doc.index);
         let pane = self.tiles.panes.entry(doc.key.clone()).or_default();
         match kind {
             DocKind::Schematic if design => {
@@ -277,7 +277,7 @@ impl Shell {
                 return;
             }
         }
-        self.variant_marks(&p, &xf, kind, doc.index);
+        self.variant_marks(&p, &xf, kind, index);
     }
 
     /// The objects lit up on document `i`: those selected there, and the same parts as those
