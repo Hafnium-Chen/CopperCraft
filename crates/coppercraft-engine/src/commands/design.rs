@@ -612,6 +612,9 @@ cmd!(PCB_OUTLINE_RECT, "pcb.outline.rect", "Board Shape: Rectangle", "Make the b
         let a: A = params("pcb.outline.rect", v)?;
         let r = Rect::new(a.a.pt(), a.b.pt());
         let rad: Coord = a.corner_radius.map(|l| l.0).unwrap_or(0);
+        if rad < 0 {
+            return Err(Error::Refused("corner_radius cannot be negative (use 0 or a positive length)".into()));
+        }
         if r.width() <= 2 * rad || r.height() <= 2 * rad || r.width() == 0 {
             return Err(Error::Refused("that rectangle is too small".into()));
         }
@@ -1255,5 +1258,23 @@ mod area_tests {
         assert!(area[0][0].is_array() && area[0][0].as_array().unwrap().len() == 2);
         // It can be waived as it came.
         s.run("pcb.drc.waive", json!({"board": 0, "violation": clr, "reason": "meant"})).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod outline_tests {
+    use super::*;
+
+    #[test]
+    fn pcb_outline_rect_refuses_negative_corner_radius() {
+        let mut s = crate::session();
+        s.run("project.new", json!({"name": "t"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"], "corner_radius": "1mm"})).unwrap();
+        let before = s.project.clone();
+        let err = s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"], "corner_radius": "-1mm"})).unwrap_err().to_string();
+        assert!(err.contains("negative") && err.contains("0"), "{err}");
+        assert_eq!(s.project, before);
+        assert_eq!(s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"], "corner_radius": "0mm"})).unwrap()["edges"], 4);
     }
 }
